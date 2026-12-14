@@ -434,6 +434,21 @@ static void dump_frame(device *d, uint64_t n) {
 }
 static uint64_t g_total_frames;
 uint64_t pe2_frame_no(void) { return g_total_frames; }
+/* A frame rate limit. Games of the Direct3D 9 years ran at the 60 Hz of their screens with vertical sync; on a Mac
+   the layer syncs to the display (120 Hz with ProMotion) or not at all, and a game made for 60 can misbehave far
+   above it (Battle vs Chess at 400 frames per second: menus that stop taking keys) while it keeps a core and the GPU
+   busy for nothing. With vertical sync asked (any interval but IMMEDIATE) frames are held to 60 per second;
+   PE2_MAX_FPS sets another limit (30, 120...) or, at 0, none; it applies to a game that asked for no sync too. */
+static void frame_cap(device *d) {
+    static double cap = -1, next;
+    if (cap < 0) { const char *e = getenv("PE2_MAX_FPS"); cap = e ? atof(e) : -2; if (e) fprintf(stderr, "d3d: frame rate limit %g\n", cap); }
+    double fps = cap >= 0 ? cap : (d->pp[13] != 0x80000000u ? 60 : 0);
+    if (fps <= 0) { next = 0; return; }
+    double per = 1.0 / fps, now = CACurrentMediaTime();
+    if (next == 0 || now > next + per) next = now;   /* late by more than a frame: start again from now, no catching up */
+    next += per;
+    if (next > now) usleep((useconds_t)((next - now) * 1e6));
+}
 static uint32_t present(device *d) {
     @autoreleasepool {
         enc_end(d); cmd_begin(d);
@@ -464,6 +479,7 @@ static uint32_t present(device *d) {
         wait_for(d, d->ring_use[d->ring_idx]);
         cmd_begin(d);
         g_frames++;
+        frame_cap(d);
         double now = CACurrentMediaTime();
         if (!g_t0) g_t0 = now;
         if (now - g_t0 >= 5.0) { fprintf(stderr, "d3d: %.1f fps, %llu draws/frame\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1)); g_frames = 0; d->draws = 0; g_t0 = now; }
@@ -478,7 +494,10 @@ COM(D3DSwap, Present, 6) { return present(g_dev); }
 COM(IDirect3DDevice9, GetBackBuffer, 5) { DEV; d->bb->ref++; PUTOBJ(a[4], d->bb->obj); return D3D_OK; }
 COM(IDirect3DDevice9, Reset, 2) {
     @autoreleasepool { DEV; uint32_t ppv[14]; pp_in(ppv, P(a[1])); uint32_t *pp = ppv;
-    fprintf(stderr, "d3d: Reset %ux%u fmt %u windowed %u\n", pp[0], pp[1], pp[2], pp[8]);
+    fprintf(stderr, "d3d: Reset %ux%u fmt %u windowed %u interval %#x\n", pp[0], pp[1], pp[2], pp[8], pp[13]);
+    /* the presentation interval of the new parameters: a game that made its device without vertical sync (a small
+       windowed device to read the adapter, Battle vs Chess) and Reset it for the screen with it kept running unsynced */
+    d->layer.displaySyncEnabled = pp[13] != 0x80000000u && !getenv("PE2_NO_VSYNC");
     cmd_commit(d, 1);
     memcpy(d->pp, pp, 56);
     cmd_begin(d);
