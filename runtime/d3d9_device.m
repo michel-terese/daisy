@@ -348,7 +348,18 @@ COM(IDirect3D9, CreateDevice, 7) {
 }
 
 #define DEV device *d = g_dev; (void)d
-COM(IDirect3DDevice9, QueryInterface, 3) { PUTOBJ(a[2], a[0]); return 0; }
+/* The device answers only as itself (IUnknown, IDirect3DDevice9). It answered yes to everything, and D3DX asks for
+   IDirect3DDevice9Ex before it makes a texture: on a 9Ex device D3DPOOL_MANAGED does not exist, so every managed
+   texture (all of Battle vs Chess's .dds files: logos, fonts, interface, cursor) failed with D3DERR_INVALIDCALL and
+   the screen stayed black. A yes also took a reference, as COM wants: the caller releases what it got. */
+COM(IDirect3DDevice9, QueryInterface, 3) {
+    static const uint8_t IUNK[16] = {0,0,0,0, 0,0, 0,0, 0xc0,0,0,0,0,0,0,0x46};
+    static const uint8_t IDEV9[16] = {0x96,0x3b,0x22,0xd0, 0x7a,0xbf, 0xfd,0x43, 0x92,0xbd,0xa4,0x3b,0x0d,0x82,0xb9,0xeb};
+    const uint8_t *iid = a[1] ? P(a[1]) : 0;
+    if (iid && (!memcmp(iid, IUNK, 16) || !memcmp(iid, IDEV9, 16))) { PUTOBJ(a[2], a[0]); ((uint32_t *)P(a[0]))[CO_REF]++; return 0; }
+    if (a[2]) *(uint32_t *)P(a[2]) = 0;
+    return E_NOINTERFACE;
+}
 COM(IDirect3DDevice9, AddRef, 1) { return ++((uint32_t *)P(a[0]))[CO_REF]; }
 COM(IDirect3DDevice9, Release, 1) { uint32_t *o = P(a[0]); return o[CO_REF] ? --o[CO_REF] : 0; }
 COM(IDirect3DDevice9, TestCooperativeLevel, 1) { return D3D_OK; }
