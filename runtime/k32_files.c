@@ -111,9 +111,9 @@ static uint32_t create_file(const char *wp, uint32_t access, uint32_t disp, uint
     case 4: fl |= O_CREAT; break;
     case 5: fl |= O_TRUNC; break;
     }
-    int fd = isdir ? open(h, O_RDONLY) : open(h, fl, 0644);
+    int fd = isdir ? open(h, O_RDONLY) : open(h, fl, 0644), oe = errno;
     if (trace()) fprintf(stderr, "pe2: CreateFile %s -> %s fd=%d\n", wp, h, fd);
-    if (fd < 0) { host_errno_to_win(); free(h); return 0xffffffff; }
+    if (fd < 0) { errno = oe; host_errno_to_win_path(h); free(h); return 0xffffffff; }
     (void)flags;
     fobj *f = calloc(1, sizeof *f); f->fd = fd; f->isdir = isdir; f->path = h;
     { char full[1024];   /* a relative name is relative to the current folder, like Windows' own record of it */
@@ -261,7 +261,12 @@ NATIVE(kernel32, SetFileAttributesW, 2) { return 1; }
     NATIVE(kernel32, nameW, 1) { char *p = w2u(P(a[0])); uint32_t r = op_##nameA(p); free(p); return r; }
 PATHOP(DeleteFileA, DeleteFileW, unlink(h))
 PATHOP(RemoveDirectoryA, RemoveDirectoryW, rmdir(h))
-static uint32_t mkdir_w(const char *wp) { char *h = win2host(wp); int r = mkdir(h, 0755); free(h); if (r) { host_errno_to_win(); if (errno == EEXIST) set_last_error(183); return 0; } return 1; }
+static uint32_t mkdir_w(const char *wp) {
+    char *h = win2host(wp); int r = mkdir(h, 0755), e = errno;
+    if (trace()) fprintf(stderr, "pe2: CreateDirectory %s -> %s %s\n", wp, h, r ? strerror(e) : "ok");
+    if (r) { errno = e; host_errno_to_win_path(h); if (e == EEXIST) set_last_error(183); }
+    free(h); return r ? 0 : 1;
+}
 NATIVE(kernel32, CreateDirectoryA, 2) { return mkdir_w(P(a[0])); }
 NATIVE(kernel32, CreateDirectoryW, 2) { char *p = w2u(P(a[0])); uint32_t r = mkdir_w(p); free(p); return r; }
 static uint32_t move_w(const char *x, const char *y) { char *a = win2host(x), *b = win2host(y); int r = rename(a, b); free(a); free(b); if (r) { host_errno_to_win(); return 0; } return 1; }

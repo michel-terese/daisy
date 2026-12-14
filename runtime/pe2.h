@@ -160,6 +160,7 @@ static inline int win_console_name(const char *p) {
     return !strcasecmp(p, "CONIN$") ? 1 : !strcasecmp(p, "CONOUT$") ? 2 : !strcasecmp(p, "CON") ? 3 : 0;
 }
 void     host_errno_to_win(void);
+void     host_errno_to_win_path(const char *host);   /* ENOENT with a missing folder: ERROR_PATH_NOT_FOUND */
 
 /* handles */
 enum { H_FILE = 1, H_EVENT, H_MUTEX, H_SEM, H_THREAD, H_FIND, H_CONSOLE, H_PROCESS, H_MAPPING, H_CHANGE };

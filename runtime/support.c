@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <string.h>
+#include <sys/stat.h>
 
 typedef struct { int type; void *obj; } hslot;
 static hslot g_h[65536]; static uint32_t g_hnext = 1;
@@ -72,6 +74,18 @@ char *win2host(const char *w) {
     return o;
 }
 
+/* A name Windows cannot find is "file not found" (2) when its folder exists and "path not found" (3) when its folder
+   does not: programs tell the two apart. Battle vs Chess opens its log, settings and profiles first and makes their
+   folders only on 3; with 2 it never made them, wrote no log and kept no settings. */
+void host_errno_to_win_path(const char *host) {
+    host_errno_to_win();
+    if (errno != ENOENT || !host) return;
+    const char *sl = strrchr(host, '/');
+    if (!sl || sl == host) return;
+    char *dir = strndup(host, sl - host); struct stat st;
+    if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) set_last_error(3);
+    free(dir);
+}
 void host_errno_to_win(void) {
     uint32_t e;
     switch (errno) {
