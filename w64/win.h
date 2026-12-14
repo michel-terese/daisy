@@ -107,6 +107,10 @@ U(DeferWindowPos, void *, void *d, void *h, void *a, int x, int y, int cx, int c
 U(EndDeferWindowPos, int, void *d) { free(d); return 1; }
 int w_bring(w64win *w) { return setpos(w, 0, 0, 0, 0, 0, 3); }
 U(BringWindowToTop, int, void *h) { fwin *f_ = FWL(h); if (f_) { fw_activate(f_); return 1; } return w_bring(W(h)); }
+/* Direct3D on a window made hidden off the main thread (lazy: no NSWindow yet) needs its view now, before it is
+   shown: the device is created first and the window shown after. w64_realize makes the NSWindow without showing it. */
+void w64_realize(void *h) { w64win *w = W(h); if (w && w->lazy) { w->lazy = 0; mkns(w, w->lstyle, w->ex, w->lx, w->ly, w->lw, w->lh); } }
+int w64_is_window(void *h) { return W(h) != 0; }
 static void showwin(w64win *o, int cmd) { if (trace()) fprintf(stderr, "win: show %p %s %d\n", o, o->cls, cmd); if (o->msgonly) return; if (o->lazy && cmd) { o->lazy = 0; mkns(o, o->lstyle, o->ex, o->lx, o->ly, o->lw, o->lh); } int was = o->parent ? (o->style & 0x10000000) != 0 : o->shown;
     if (o->parent) { if ((cmd != 0) == was) return; wsend(o, 0x18, cmd != 0, 0); if (cmd) { o->style |= 0x10000000; o->shown = 1; invalall(o); under(o); } else { o->style &= ~0x10000000; o->shown = 0; under(o); if (W(g_focus) && (g_focus == o)) setfocus(o->parent); } return; }
     if (!cmd) { if (!was) return; wsend(o, 0x18, 0, 0); o->shown = 0; o->style &= ~0x10000000; on_main(^{ [o->win orderOut:nil]; }); if (W(g_focus) && top(g_focus) == o) { w64win *ow = W(o->owner); if (ow && ow->shown) activate(ow); } return; }
@@ -164,7 +168,16 @@ static void destroywin(w64win *w) { if (!W(w) || w->dying) return; w->dying = 1;
 U(DestroyWindow, int, void *h) { if (!W(h)) return 0; destroywin(W(h)); return 1; }
 /* The desktop window: a real handle (Qt wraps it for its Desktop widget and gives up on 0), with no Mac window of
    its own; its rectangles are the screen's */
-static w64win g_desk = {.magic = 0x57363457, .msgonly = 1, .cls = "#32769", .style = 0x96000000, .shown = 1};
+static w64win g_desk0 = {.magic = 0x57363457, .msgonly = 1, .cls = "#32769", .style = 0x96000000, .shown = 1};
+#ifdef DAISY_W32
+/* a 32-bit program keeps a window handle in 32 bits: the desktop lives in the low heap like every other window (a
+   static one was above 4 GB, so GetDesktopWindow gave a cut pointer and GetWindowRect on it failed: Battle vs Chess
+   read a 0 x 0 screen and could not start Direct3D) */
+static w64win *desk(void) { static w64win *d; static dispatch_once_t once; dispatch_once(&once, ^{ d = calloc(1, sizeof *d); *d = g_desk0; }); return d; }
+#else
+static w64win *desk(void) { return &g_desk0; }
+#endif
+#define g_desk (*desk())
 U(IsWindow, int, void *h) { return W(h) != 0 || FWL(h) != 0; }
 U(IsWindowVisible, int, void *h) { if (FW(h)) return FWL(h) != 0; w64win *w = W(h); return w && shown(w); }
 U(IsWindowEnabled, int, void *h) { if (FW(h)) return FWL(h) != 0; w64win *w = W(h); return w && !(w->style & 0x08000000); }

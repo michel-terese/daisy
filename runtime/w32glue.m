@@ -766,8 +766,18 @@ NATIVE(gdi32, GetObjectA, 3) { return getobj(a, "GetObjectA"); }
 /* ================= Direct3D 9 and the classic runtime's window hooks ================= */
 NSView *w64_view(void *h);
 void w64_client_size(void *p, int *a, int *b);
+void w64_realize(void *h);
+int w64_is_window(void *h);
 CAMetalLayer *pe2_window_layer(uint32_t h) {
-    NSView *v = w64_view(P(h)); if (!v) return nil;
+    w64_realize(P(h));
+    NSView *v = w64_view(P(h));
+    if (!v) {
+        /* a window with no view of its own (the desktop, a message-only window): a device made on it only to read
+           the adapter's capabilities, as Windows allows. It draws into a layer that is never shown. */
+        if (!w64_is_window(P(h))) return nil;
+        fprintf(stderr, "d3d: window %#x has no view; the device draws off screen\n", h);
+        return [CAMetalLayer layer];
+    }
     __block CAMetalLayer *ly = nil;
     void (^b)(void) = ^{ if ([v.layer isKindOfClass:[CAMetalLayer class]]) { ly = (CAMetalLayer *)v.layer; return; } ly = [CAMetalLayer layer];
         [CATransaction begin]; [CATransaction setDisableActions:YES]; v.layer = ly; v.wantsLayer = YES; [CATransaction commit]; };
