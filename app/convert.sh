@@ -121,6 +121,22 @@ d["com.apple.security.temporary-exception.files.%s.read-write" % ek] = [ev + "/"
 open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS:-}" "$ent" && plok "$ent" || { echo "FAILED: the sandbox settings for $1 could not be written"; exit 1; }
         local se; se=$(codesign -s - -f --deep --entitlements "$ent" "$APPS/$1.app" 2>&1) || se=$(codesign -s - -f --entitlements "$ent" "$APPS/$1.app" 2>&1) \
             || { echo "FAILED: $1 could not be signed (macOS will not open it): $(printf '%s' "$se" | tail -1)"; exit 1; }
+        # the tools the program starts (Contents/Helpers: shtool, conv12, the plug-in hosts) run in the app's sandbox,
+        # which they inherit: --deep gave them the app's own entitlements, and a command-line tool with
+        # app-sandbox but no inherit and no bundle of its own is ended by macOS as it starts. shtool never ran, no
+        # Direct3D 9 shader was made and every draw was skipped (Battle vs Chess: a black screen, 0 draws/frame)
+        local hent="$2/.helper-entitlements.plist"
+        "$PY" -I -c 'import plistlib, sys; open(sys.argv[1], "wb").write(plistlib.dumps({"com.apple.security.app-sandbox": True, "com.apple.security.inherit": True}))' "$hent" && plok "$hent" \
+            || { echo "FAILED: the sandbox settings for $1's tools could not be written"; exit 1; }
+        local hn=0
+        for h in "$APPS/$1.app/Contents/Helpers"/*; do
+            [ -f "$h" ] && file -b "$h" | grep -q Mach-O || continue
+            codesign -s - -f --entitlements "$hent" "$h" >/dev/null 2>&1 || { echo "FAILED: $(basename "$h") in $1 could not be signed"; exit 1; }
+            hn=$((hn + 1))
+        done
+        # the app is sealed again over its re-signed tools (without --deep: that would undo them)
+        [ $hn -gt 0 ] && { se=$(codesign -s - -f --entitlements "$ent" "$APPS/$1.app" 2>&1) \
+            || { echo "FAILED: $1 could not be signed (macOS will not open it): $(printf '%s' "$se" | tail -1)"; exit 1; }; }
         if [ -n "$FLAGGED_ALLOWED" ]; then echo "NOTE It runs in a sandbox: its own files${net:+ and the network}, and files you choose."
         else echo "NOTE It runs in a sandbox: its own files${net:+ and the network}, and files you choose. If it needs more, mark it for full access in DAISY."; fi
     else
