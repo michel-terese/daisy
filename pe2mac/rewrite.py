@@ -56,7 +56,7 @@ JCC = {'je', 'jne', 'ja', 'jae', 'jb', 'jbe', 'jg', 'jge', 'jl', 'jle', 'jo', 'j
 # Instructions that do not exist in 64-bit mode or change the meaning of rcx/rsp upper halves. Reaching one is an
 # error the rewriter reports by name instead of emitting something subtly wrong.
 UNSUPPORTED = {'aaa', 'aas', 'daa', 'das', 'aam', 'aad', 'bound', 'into', 'lds', 'les', 'arpl', 'salc',
-               'jcxz', 'pushaw', 'popaw', 'in', 'out', 'insb', 'insd',
+               'jcxz', 'in', 'out', 'insb', 'insd',
                'outsb', 'outsd', 'sysenter', 'retf', 'iretd', 'lcall', 'ljmp'}
 LOOPS = {'loop', 'loope', 'loopne'}
 
@@ -897,6 +897,17 @@ class Rewriter:
             return ['mov edi, dword ptr [esp]', 'mov esi, dword ptr [esp + 4]', 'mov ebp, dword ptr [esp + 8]',
                     'mov ebx, dword ptr [esp + 16]', 'mov edx, dword ptr [esp + 20]', 'mov ecx, dword ptr [esp + 24]',
                     'mov eax, dword ptr [esp + 28]', 'lea esp, [esp + 32]']
+        if m == 'pushaw':
+            # the 16-bit pusha (66 60): ax, cx, dx, bx, the sp before it, bp, si, di as words, 16 bytes (CPU detection
+            # code of the 2000s saves the registers around cpuid with it: Battle vs Chess)
+            return ['mov r11d, esp', 'lea esp, [esp - 16]', 'mov word ptr [esp + 14], ax', 'mov word ptr [esp + 12], cx',
+                    'mov word ptr [esp + 10], dx', 'mov word ptr [esp + 8], bx', 'mov word ptr [esp + 6], r11w',
+                    'mov word ptr [esp + 4], bp', 'mov word ptr [esp + 2], si', 'mov word ptr [esp], di']
+        if m == 'popaw':
+            # its pair: the low halves come back, the upper halves stay, the saved sp is skipped
+            return ['mov di, word ptr [esp]', 'mov si, word ptr [esp + 2]', 'mov bp, word ptr [esp + 4]',
+                    'mov bx, word ptr [esp + 8]', 'mov dx, word ptr [esp + 10]', 'mov cx, word ptr [esp + 12]',
+                    'mov ax, word ptr [esp + 14]', 'lea esp, [esp + 16]']
         if m == 'enter':
             if ops[1].imm != 0:
                 raise ValueError('enter with nesting level')

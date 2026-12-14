@@ -915,6 +915,19 @@ class Lifter:
         return ['edi = LD32(M, esp); esi = LD32(M, esp + 4); ebp = LD32(M, esp + 8); ebx = LD32(M, esp + 16);',
                 'edx = LD32(M, esp + 20); ecx = LD32(M, esp + 24); eax = LD32(M, esp + 28); esp += 32;']
 
+    def i_pushaw(self, i, o):
+        # the 16-bit pusha (66 60, 32-bit code only): the low halves of eax, ecx, edx, ebx, esp before it, ebp, esi, edi
+        return ['{ uint32_t s0 = esp; esp -= 16; ST16(M, esp + 14, (uint16_t)eax); ST16(M, esp + 12, (uint16_t)ecx);',
+                'ST16(M, esp + 10, (uint16_t)edx); ST16(M, esp + 8, (uint16_t)ebx); ST16(M, esp + 6, (uint16_t)s0);',
+                'ST16(M, esp + 4, (uint16_t)ebp); ST16(M, esp + 2, (uint16_t)esi); ST16(M, esp, (uint16_t)edi); }']
+
+    def i_popaw(self, i, o):
+        # its pair: only the low halves are restored (the upper halves stay), and the saved sp is skipped
+        return ['edi = (edi & 0xffff0000u) | LD16(M, esp); esi = (esi & 0xffff0000u) | LD16(M, esp + 2);',
+                'ebp = (ebp & 0xffff0000u) | LD16(M, esp + 4); ebx = (ebx & 0xffff0000u) | LD16(M, esp + 8);',
+                'edx = (edx & 0xffff0000u) | LD16(M, esp + 10); ecx = (ecx & 0xffff0000u) | LD16(M, esp + 12);',
+                'eax = (eax & 0xffff0000u) | LD16(M, esp + 14); esp += 16;']
+
     def i_pushfd(self, i, o): return self.push(f'({EFL}) | 0x202u | (c->df << 10) | c->idf')
     i_pushfq = i_pushfd
     def i_popfd(self, i, o):
