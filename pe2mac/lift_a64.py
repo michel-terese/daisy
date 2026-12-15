@@ -1281,6 +1281,9 @@ class Lifter:
             return [f'{self.xr(o[0])}.q[0] = {self.xr(o[1])}.q[0];']
         return self.string(i, o)
 
+    def i_cvtpi2ps(self, i, o): return self.mmx(i, o)          # from memory no operand is an mm register: FMOD Ex's SSE mixer
+    def i_cvtpi2pd(self, i, o): return self.i_cvtdq2pd(i, o)   # (with one, mmx() is called first)
+
     def i_movd(self, i, o):
         if o[0].type == X.X86_OP_REG and self.rname(o[0]).startswith('xmm') and o[1].size == 8:
             return [f'{{ xmm_t v = {{0}}; v.q[0] = {self.rd(o[1])}; {self.xr(o[0])} = v; }}']

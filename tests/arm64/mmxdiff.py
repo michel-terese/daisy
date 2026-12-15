@@ -37,17 +37,24 @@ FORMS += [('pshufw', 'mm0', 'mm1', n) for n in (0x1b, 0xe4, 0x00, 0xff)]
 FORMS += [('pextrw', 'eax', 'mm1', n) for n in range(4)] + [('pinsrw', 'mm0', 'eax', n) for n in range(4)]
 FORMS += [('pmovmskb', 'eax', 'mm1'), ('movd', 'eax', 'mm1'), ('movd', 'mm0', 'eax'), ('movq2dq', 'xmm0', 'mm1'),
           ('movdq2q', 'mm0', 'xmm1'), ('cvtps2pi', 'mm0', 'xmm1'), ('cvttps2pi', 'mm0', 'xmm1'), ('cvtpd2pi', 'mm0', 'xmm1'),
-          ('cvttpd2pi', 'mm0', 'xmm1'), ('cvtpi2pd', 'xmm0', 'mm1'), ('cvtpi2ps', 'xmm0', 'mm1')]
+          ('cvttpd2pi', 'mm0', 'xmm1'), ('cvtpi2pd', 'xmm0', 'mm1'), ('cvtpi2ps', 'xmm0', 'mm1'),
+          ('cvtpi2pd', 'xmm0', 'mem'), ('cvtpi2ps', 'xmm0', 'mem')]   # mem: mm1's value in memory (no mm operand)
+class Mem:
+    """qword ptr at guest address 8, which holds mm1's value"""
+    type = L.X.X86_OP_MEM; size = 8
+    mem = types.SimpleNamespace(base=0, index=0, scale=1, disp=8, segment=0)
+
+
 SIZE = {'mm0': 8, 'mm1': 8, 'xmm0': 16, 'xmm1': 16, 'eax': 4}
 
 
 def lift(form, lf, wrong=False):
     m, *ops = form
-    o = [L.Imm(x) if isinstance(x, int) else L.Reg(x, SIZE[x]) for x in ops]
+    o = [L.Imm(x) if isinstance(x, int) else Mem() if x == 'mem' else L.Reg(x, SIZE[x]) for x in ops]
     if wrong and m == 'paddb': m = 'paddw'
     i = types.SimpleNamespace(mnemonic=m, operands=o, prefix=[0, 0, 0, 0], address=0, size=3, op_str='')
     lf.cur = i
-    return lf.mmx(i, o)
+    return lf.mmx(i, o) if any(lf.is_mm(x) for x in o) else getattr(lf, 'i_' + m)(i, o)   # as Lifter.insn chooses
 
 
 def inputs(n):
@@ -67,12 +74,12 @@ def inputs(n):
 
 def asm_text(form):
     m, *ops = form
-    return f'{m} ' + ', '.join(str(x) for x in ops)
+    return f'{m} ' + ', '.join('qword ptr [%0+8]' if x == 'mem' else str(x) for x in ops)
 
 
 def lifter():
     lf = object.__new__(L.Lifter); lf.bits = 32; lf.xloc = (); lf.nolock = False
-    # the attributes Lifter.__init__ sets that these handlers read (no rw: the operands are made by hand)
+    # the attributes Lifter.__init__ sets that these handlers read (an empty rw: the operands are made by hand)
     lf.W, lf.T, lf.A = 4, 'uint32_t', 'uint32_t'
     lf.gpr = ['eax', 'ecx', 'edx', 'ebx', 'esp', 'ebp', 'esi', 'edi']
     names = {}
@@ -83,7 +90,7 @@ def lifter():
     lf.names = names; lf.reg_index = {r_: k for k, r_ in enumerate(lf.gpr)}
     lf.AX, lf.CX, lf.DX, lf.SP, lf.SI, lf.DI, lf.BP, lf.BX = 'eax', 'ecx', 'edx', 'esp', 'esi', 'edi', 'ebp', 'ebx'
     lf.order, lf.unaligned, lf.precise = 'none', False, False
-    lf.pe = types.SimpleNamespace(base=0)
+    lf.pe = types.SimpleNamespace(base=0); lf.rw = types.SimpleNamespace()
     return lf
 
 
@@ -99,11 +106,11 @@ def build(work, forms, ins, wrong=False):
         a.append(f'static void t{k}(cpu_t *c) {{ {load} {" ".join(body)} {sync} (void)eax; }}')
     a.append('int main(void) { static const uint64_t in[][7] = {')
     for mm0, mm1, x0, x1, eax in ins: a.append(f'  {{{mm0:#x}ull, {mm1:#x}ull, {x0[0]:#x}ull, {x0[1]:#x}ull, {x1[0]:#x}ull, {x1[1]:#x}ull, {eax:#x}ull}},')
-    a.append('}; cpu_t c;')
+    a.append('}; cpu_t c; static uint64_t mem[2]; pe2_mem = (uint8_t *)mem;')
     a.append(f'  for (unsigned j = 0; j < {len(ins)}; j++) {{')
     for k, f in enumerate(forms):
         a.append(f'    memset(&c, 0, sizeof c); c.mxcsr = 0x1f80; c.mm[0] = in[j][0]; c.mm[1] = in[j][1]; c.x[0].q[0] = in[j][2]; c.x[0].q[1] = in[j][3]; '
-                 f'c.x[1].q[0] = in[j][4]; c.x[1].q[1] = in[j][5]; c.r[0] = (uint32_t)in[j][6]; t{k}(&c); show("{asm_text(f)}", &c);')
+                 f'c.x[1].q[0] = in[j][4]; c.x[1].q[1] = in[j][5]; c.r[0] = (uint32_t)in[j][6]; mem[1] = in[j][1]; t{k}(&c); show("{asm_text(f)[:24]}", &c);')
     a.append('  } return 0; }')
     x = ['#include <stdio.h>', '#include <inttypes.h>', '#include <string.h>',
          'typedef struct { uint64_t mm0, mm1, x0[2], x1[2]; uint32_t eax; } st_t;',
@@ -118,7 +125,7 @@ def build(work, forms, ins, wrong=False):
     x.append(f'  for (unsigned j = 0; j < {len(ins)}; j++) {{')
     for k, f in enumerate(forms):
         x.append(f'    s.mm0 = in[j][0]; s.mm1 = in[j][1]; s.x0[0] = in[j][2]; s.x0[1] = in[j][3]; s.x1[0] = in[j][4]; s.x1[1] = in[j][5]; '
-                 f's.eax = (uint32_t)in[j][6]; t{k}(&s); show("{asm_text(f)}", &s);')
+                 f's.eax = (uint32_t)in[j][6]; t{k}(&s); show("{asm_text(f)[:24]}", &s);')
     x.append('  } return 0; }')
     return '\n'.join(a) + '\n', '\n'.join(x) + '\n'
 
