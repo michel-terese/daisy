@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include "pe2.h"
+#include "d3d9_modes.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -36,13 +37,17 @@ COM(IDirect3D9, GetAdapterIdentifier, 4) {
     v[2] = 0x10de; v[3] = 0x0091; v[4] = 0; v[5] = 0xa1;
     return D3D_OK;
 }
-static const uint32_t MODES[][2] = {{640,480},{800,600},{1024,768},{1152,864},{1280,720},{1280,768},{1280,800},{1280,960},
-                                    {1280,1024},{1360,768},{1440,900},{1600,900},{1600,1200},{1680,1050},{1920,1080}};
-#define NMODES (sizeof MODES / sizeof *MODES)
-COM(IDirect3D9, GetAdapterModeCount, 3) { return a[2] == 22 || a[2] == 23 ? NMODES : 0; }
+static uint32_t modes(const uint32_t *out[]) {
+    CGDirectDisplayID id = CGMainDisplayID(); CGSize p = CGDisplayBounds(id).size; size_t xw = p.width, xh = p.height;
+    CGDisplayModeRef m = CGDisplayCopyDisplayMode(id);
+    if (m) { xw = CGDisplayModeGetPixelWidth(m); xh = CGDisplayModeGetPixelHeight(m); CGDisplayModeRelease(m); }
+    return d9_modes(p.width, p.height, (uint32_t)xw, (uint32_t)xh, out);
+}
+COM(IDirect3D9, GetAdapterModeCount, 3) { const uint32_t *l[sizeof D9MODES / sizeof *D9MODES]; return a[2] == 22 || a[2] == 23 ? modes(l) : 0; }
 COM(IDirect3D9, EnumAdapterModes, 5) {
-    if (a[3] >= NMODES) return D3DERR_INVALIDCALL;
-    uint32_t *m = P(a[4]); m[0] = MODES[a[3]][0]; m[1] = MODES[a[3]][1]; m[2] = 60; m[3] = a[2]; return D3D_OK;
+    const uint32_t *l[sizeof D9MODES / sizeof *D9MODES];
+    if (a[3] >= modes(l)) return D3DERR_INVALIDCALL;
+    uint32_t *m = P(a[4]); m[0] = l[a[3]][0]; m[1] = l[a[3]][1]; m[2] = 60; m[3] = a[2]; return D3D_OK;
 }
 COM(IDirect3D9, GetAdapterDisplayMode, 3) {
     CGRect b = CGDisplayBounds(CGMainDisplayID()); uint32_t *m = P(a[2]);
