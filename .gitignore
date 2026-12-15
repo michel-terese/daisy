@@ -8,4 +8,5 @@ __pycache__/
 .scratch/
 tests/m32smoke/work/
 .idea
-daisy-patches
+daisy-patches/
+CLAUDE.md
