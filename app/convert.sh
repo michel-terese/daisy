@@ -897,7 +897,8 @@ cp "$B/build.log" "$K/last-build.log" 2>/dev/null   # kept for a failed conversi
 # uses for the first time is recorded there, rewritten to Metal source by the tool and compiled by the system, so no
 # Metal compiler is needed and nothing has to be learned ahead of time.
 mkdir -p "$B/learn/d3d9" "$B/$n.app/Contents/Helpers"; [ -d "$D/learn" ] && cp -R "$D/learn/." "$B/learn/" 2>/dev/null
-clang -arch x86_64 -arch arm64 -O1 -w -DDAISY_BUILDER -o "$B/$n.app/Contents/Helpers/shtool" "$K/kit/tools/shtool.c" "$K/kit/runtime/d3d9_shader.c" "$K/kit/runtime/d3d9_ff.c" 2>>"$B/build.log" \
+# for the macOS the app itself asks for: built for this Mac's, the tool did not start on an older one and nothing was drawn
+clang -arch x86_64 -arch arm64 -mmacosx-version-min=13.0 -O1 -w -DDAISY_BUILDER -o "$B/$n.app/Contents/Helpers/shtool" "$K/kit/tools/shtool.c" "$K/kit/runtime/d3d9_shader.c" "$K/kit/runtime/d3d9_ff.c" 2>>"$B/build.log" \
     || { echo "FAILED: could not build the shader tool"; exit 1; }
 # Direct3D 11: the same idea. Its shader rewriter is a Python tool, so a program that uses Direct3D 11 also gets the
 # interpreter (the Intel one: the converted program is Intel code) and the tool; "dxshader" runs them.
