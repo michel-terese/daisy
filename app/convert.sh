@@ -794,6 +794,8 @@ fi
 # one protected against copying, stops here with the tool's name rather than deep in the rewrite with none
 why=$("$PY" -I -B "$K/kit/tools/intake.py" --packer-stop "$f" "$exe" 2>&1)
 [ -z "$why" ] || { echo "FAILED: $why"; exit 1; }
+# libraries the program needs that are neither in its folder nor DAISY's: named now, and in the app's last message
+[ -n "$(get managed)" ] || { need=$("$PY" -I -B "$K/kit/tools/needdlls.py" --note "$top" "$f/$exe" 2>/dev/null); [ -z "$need" ] || echo "NOTE $need"; }
 echo "PROGRESS 12"
 
 # the app's name is the program's own (intake.py title): its version resource (ProductName, FileDescription), a Unity

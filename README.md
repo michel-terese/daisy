@@ -45,6 +45,9 @@ that folder too. If the app was downloaded or sent by AirDrop, macOS blocks it t
 Privacy & Security, and choose Open Anyway. The files of other programs (64-bit, .NET, Linux, old Mac apps) are still in
 the folder above or tied to the Mac that converted them.
 
+If a program needs a library that is neither in its folder nor part of DAISY (`msvcp90.dll`, `d3dx9_42.dll`: their own
+installers put those in Windows' folders), DAISY names it when the conversion ends and says where to get it.
+
 ### Steam games
 
 Steam for Mac only offers the Mac version of a game, so get the Windows version's folder another way: copy it from a
