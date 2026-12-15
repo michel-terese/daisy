@@ -65,11 +65,13 @@ static int64_t wsend_t(w64win *w, uint32_t m, uint64_t wp, int64_t lp, uint32_t 
         qwait(10); }
     int64_t res = q->res; free(q); pthread_mutex_unlock(&g_m); return res; }
 static int64_t wsend(w64win *w, uint32_t m, uint64_t wp, int64_t lp) { return wsend_t(w, m, wp, lp, ~0u, 0); }
+static void d3dcur_rects(NSView *v);
 @interface W64View : NSView @end
 @implementation W64View
 - (BOOL)acceptsFirstResponder { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)e { return YES; }
 - (void)keyDown:(NSEvent *)e {}
+- (void)resetCursorRects { d3dcur_rects(self); }
 @end
 @interface W64Win : NSWindow @end
 @implementation W64Win
@@ -109,12 +111,50 @@ static void autoclick(void) { static const char *c; static int init; static doub
 /* The mouse is the game's only while it is the active app and the player has not reached for Command, as with a Mac
    game: switching away (Cmd-Tab, a click on another app) or holding Command gives the pointer back, and a click in the
    game's window takes it again. Games re-centre the pointer every frame, which otherwise froze it for the whole Mac. */
-static int g_clip, g_letgo, g_cursor_hidden; static volatile int g_owned = 1;
+static int g_clip, g_letgo, g_cursor_hidden; static volatile int g_owned = 1; static int32_t g_cliprc[4];
+/* The Direct3D 9 cursor (runtime/d3d9_device.m): the picture a game gave SetCursorProperties, shown by the system as
+   Windows does. It is there whatever the Win32 ShowCursor count says (Battle vs Chess hides the Win32 cursor and shows
+   this one). A game with such a cursor reads where the pointer is, also while it hides it (a camera turned by a drag):
+   ClipCursor then keeps the pointer in the rectangle instead of holding it still, which is for games that read only
+   the mouse's motion. */
+static NSCursor *g_d3dcur; static int g_d3dcur_on;
+static int d3dcur_shown(void) { return g_d3dcur && g_d3dcur_on && g_owned; }
 static void mouse_apply(void) {   /* main thread */
     int own = NSApp.isActive && !g_letgo; if (own != g_owned && getenv("W64_TRACE")) fprintf(stderr, "w64: mouse %s\n", own ? "taken by the game" : "given back"); g_owned = own;
-    CGAssociateMouseAndMouseCursorPosition(!(own && g_clip));
-    int hide = own && g_hide; if (hide != g_cursor_hidden) { if (hide) [NSCursor hide]; else [NSCursor unhide]; g_cursor_hidden = hide; }
+    NSWindow *kw = NSApp.keyWindow; if (kw) [kw invalidateCursorRectsForView:kw.contentView];
+    static int was; int cur = d3dcur_shown(); if (!cur && was) [[NSCursor arrowCursor] set]; was = cur;
+    CGAssociateMouseAndMouseCursorPosition(!(own && g_clip && !g_d3dcur));
+    int hide = own && g_hide && !cur; if (hide != g_cursor_hidden) { if (hide) [NSCursor hide]; else [NSCursor unhide]; g_cursor_hidden = hide; }
 }
+static void d3dcur_rects(NSView *v) { if (d3dcur_shown()) [v addCursorRect:v.bounds cursor:g_d3dcur]; }   /* AppKit shows it over the game's picture and its own arrows over the window's edges; a cursor only set was lost at the first edge */
+/* a pointer that comes in fast from another program's window: that program or the system still puts its arrow after AppKit
+   has set ours, and AppKit, which holds ours already, does not set it again. For a second after it came in it is set
+   anew, by way of the arrow, as setting the cursor AppKit holds does nothing. */
+static void d3dcur_enter(void) {   /* main thread */
+    static int was; static double until; if (!d3dcur_shown()) { was = 0; return; }
+    NSWindow *n = NSApp.keyWindow; NSPoint m = [NSEvent mouseLocation]; double t = CFAbsoluteTimeGetCurrent(); int in = n && NSPointInRect(m, [n contentRectForFrameRect:n.frame]);
+    if (in && !was) { if ([NSWindow windowNumberAtPoint:m belowWindowWithWindowNumber:0] != n.windowNumber) return; until = t + 1; }
+    was = in; if (in && t < until) { [[NSCursor arrowCursor] set]; [g_d3dcur set]; }
+}
+static void d3dcur_moved(void) {   /* main thread, after the pointer moved */
+    d3dcur_enter();
+    if (!g_d3dcur || !g_clip || !g_owned) return;
+    NSPoint m = [NSEvent mouseLocation]; double x = m.x, y = w64_screen().height - m.y; double cx = fmax(g_cliprc[0], fmin(x, g_cliprc[2] - 1)), cy = fmax(g_cliprc[1], fmin(y, g_cliprc[3] - 1));
+    if (fabs(cx - x) > 1 || fabs(cy - y) > 1) { CGWarpMouseCursorPosition(CGPointMake(cx, cy)); CGAssociateMouseAndMouseCursorPosition(true);   /* the second call ends the pause a warp puts on the mouse */ }
+}
+static CGImageRef g_d3dim; static double g_d3dhx, g_d3dhy, g_d3dk;
+static void d3dcur_make(void) {   /* main thread: the cursor at the size it has on the game's screen */
+    if (!g_d3dim) return; double k = g_d3dk;
+    NSImage *i = [[NSImage alloc] initWithCGImage:g_d3dim size:NSMakeSize(CGImageGetWidth(g_d3dim) * k, CGImageGetHeight(g_d3dim) * k)]; NSCursor *c = [[NSCursor alloc] initWithImage:i hotSpot:NSMakePoint(g_d3dhx * k, g_d3dhy * k)];
+    [i release]; [g_d3dcur release]; g_d3dcur = c; mouse_apply();
+}
+void pe2_d3d_cursor(const uint32_t *px, int w, int h, int hx, int hy, double scale) {   /* A8R8G8B8 pixels; scale: points per game pixel */
+    CFDataRef d = CFDataCreate(0, (const UInt8 *)px, (CFIndex)w * h * 4); CGDataProviderRef p = CGDataProviderCreateWithCFData(d); CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef im = CGImageCreate(w, h, 8, 32, (size_t)w * 4, cs, kCGImageAlphaFirst | kCGBitmapByteOrder32Little, p, 0, true, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(cs); CGDataProviderRelease(p); CFRelease(d); if (!im) return;
+    on_main(^{ if (g_d3dim) CGImageRelease(g_d3dim); g_d3dim = im; g_d3dhx = hx; g_d3dhy = hy; g_d3dk = scale; d3dcur_make(); });
+}
+void pe2_d3d_cursor_show(int on) { on_main(^{ g_d3dcur_on = on; mouse_apply(); }); }
 static void mouse_watch(void) {   /* main thread, once */
     static int once; if (once) return; once = 1; NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; mouse_apply(); }];
@@ -128,7 +168,7 @@ static void mouse_watch(void) {   /* main thread, once */
 static void klay_refresh(void);   /* the keyboard layout, read here on the main thread (end of this file) */
 static void events_until(double secs) {   /* Cocoa's events until one comes or secs pass; 0: only those waiting */
     if (!g_main_tid) { g_main_tid = self(); klay_refresh(); } __atomic_store_n(&g_wakeq, 0, __ATOMIC_RELEASE);
-    @autoreleasepool { autoclick(); mouse_watch(); NSEvent *e; NSDate *until = secs > 0 ? [NSDate dateWithTimeIntervalSinceNow:secs] : nil;
+    @autoreleasepool { autoclick(); mouse_watch(); d3dcur_enter(); NSEvent *e; NSDate *until = secs > 0 ? [NSDate dateWithTimeIntervalSinceNow:secs] : nil;
     while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES])) { until = nil; w64win *w = of(e.window); if (!w && !(e.window && (NSEventMaskFromType(e.type) & W64_MOUSE_EVENTS))) w = g_focus; int fwd = 1;
         if (w) { NSPoint p = e.window == w->win ? e.locationInWindow : [w->win convertPointFromScreen:[NSEvent mouseLocation]]; double H = w->win.contentView.bounds.size.height;
             switch (e.type) {
@@ -144,7 +184,7 @@ static void events_until(double secs) {   /* Cocoa's events until one comes or s
             case NSEventTypeScrollWheel: { int d = (int)(e.hasPreciseScrollingDeltas ? e.scrollingDeltaY * 12 : e.scrollingDeltaY * 120); g_mx = p.x; g_my = H - p.y; if (d) { mouse(w, 0x20a, 0, 0, 0x400, (uint64_t)(uint16_t)d << 16); if (w64_input_tap) w64_input_tap(3, d, 0); } break; }
             default: break; } }
         else if (getenv("PE2_INPUTLOG") && (e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeKeyDown)) fprintf(stderr, "w64: event %d with no window of ours\n", (int)e.type);
-        if (fwd) [NSApp sendEvent:e]; } } }
+        if (fwd) [NSApp sendEvent:e]; if (NSEventMaskFromType(e.type) & W64_MOUSE_EVENTS) d3dcur_moved(); } } }
 static void events(int wait) { events_until(wait ? 0.5 : 0); }
 /* Core Animation sends the main thread's layer changes to the screen when the run loop goes to sleep; this loop polls for
    events and may never sleep, so it flushes them itself. Without it a Metal layer added for a game never reached the
@@ -203,9 +243,9 @@ static uint8_t keyst(int k) { k &= 255; uint8_t v = g_key[k] & 0x80; if (k == 0x
 U(GetKeyState, int16_t, int k) { uint8_t v = keyst(k); return (int16_t)((v & 0x80 ? 0x8000 : 0) | (v & 1)); }
 U(GetKeyboardState, int, uint8_t *o) { for (int i = 0; i < 256; i++) o[i] = keyst(i); return 1; }
 U(GetCursorPos, int, int32_t *p) { if (g_tcur_on) { p[0] = g_tcur[0]; p[1] = g_tcur[1]; return 1; } NSPoint m = [NSEvent mouseLocation]; p[0] = m.x; p[1] = w64_screen().height - m.y; return 1; }
-U(SetCursorPos, int, int x, int y) { if (g_tcur_on) { g_tcur[0] = x; g_tcur[1] = y; return 1; } { static int n; if (getenv("W64_TRACE") && n++ < 3) fprintf(stderr, "w64: SetCursorPos %d,%d owned %d\n", x, y, g_owned); } if (!g_owned) return 1; CGWarpMouseCursorPosition(CGPointMake(x, y)); return 1; }
+U(SetCursorPos, int, int x, int y) { if (g_tcur_on) { g_tcur[0] = x; g_tcur[1] = y; return 1; } { static int n; if (getenv("W64_TRACE") && n++ < 3) fprintf(stderr, "w64: SetCursorPos %d,%d owned %d\n", x, y, g_owned); } if (!g_owned) return 1; CGWarpMouseCursorPosition(CGPointMake(x, y)); if (g_d3dcur) CGAssociateMouseAndMouseCursorPosition(true); return 1; }
 U(ShowCursor, int, int s) { static int c; c += s ? 1 : -1; int h = c < 0; if (h != g_hide) { g_hide = h; on_main(^{ mouse_apply(); }); } return c; }
-U(ClipCursor, int, const int32_t *r) { int k = r != 0; if (k != g_clip) { g_clip = k; on_main(^{ mouse_apply(); }); } return 1; }
+U(ClipCursor, int, const int32_t *r) { int k = r != 0; if (r) memcpy(g_cliprc, r, 16); if (k != g_clip) { g_clip = k; on_main(^{ mouse_apply(); }); } return 1; }
 U(GetDesktopWindow, void *, void) { return &g_desk; }
 /* Windows' 96-dpi defaults. Frame, border, caption and edge sizes stay 0: a DAISY window has no Windows frame
    (AdjustWindowRect adds nothing), so a program sizing its window from them gets the client size it asked for. Every

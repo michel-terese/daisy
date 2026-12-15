@@ -307,6 +307,18 @@ static void set_default_viewport(device *d) {
     d->s.vp[0] = d->s.vp[1] = 0; d->s.vp[2] = t ? t->w : 640; d->s.vp[3] = t ? t->h : 480; d->s.vpz[0] = 0; d->s.vpz[1] = 1;
     d->s.scissor[0] = d->s.scissor[1] = 0; d->s.scissor[2] = d->s.vp[2]; d->s.scissor[3] = d->s.vp[3];
 }
+/* The device's cursor: its picture becomes the Mac's pointer (w64/user32.m, the window layer; a build without it has
+   none), so it moves with the mouse at once, whatever the game's frame rate. The pointer is where the mouse is:
+   SetCursorPosition, which games call from their mouse messages, has nothing to move. */
+__attribute__((weak)) void pe2_d3d_cursor(const uint32_t *px, int w, int h, int hx, int hy, double scale) { (void)px; (void)w; (void)h; (void)hx; (void)hy; (void)scale; }
+__attribute__((weak)) void pe2_d3d_cursor_show(int on) { (void)on; }
+static struct { uint32_t *px, w, h, hx, hy; } g_cur;
+static void cursor_show(device *d) {   /* at the size it has on the game's screen, which is scaled to the window */
+    if (!g_cur.px) return;
+    CGSize v = d->layer.bounds.size; double k = d->pp[0] && d->pp[1] ? fmin(v.width / d->pp[0], v.height / d->pp[1]) : 1; if (!(k > 0.1 && k < 10)) k = 1;
+    TR("d3d: cursor %ux%u, hot spot %u,%u, scale %.2f\n", g_cur.w, g_cur.h, g_cur.hx, g_cur.hy, k);
+    pe2_d3d_cursor(g_cur.px, (int)g_cur.w, (int)g_cur.h, (int)g_cur.hx, (int)g_cur.hy, k);
+}
 static void make_backbuffer(device *d) {
     uint32_t w = d->pp[0], h = d->pp[1];
     if (!w || !h) { int cw, ch; pe2_window_size(d->hwnd, &cw, &ch); w = cw; h = ch; d->pp[0] = w; d->pp[1] = h; }
@@ -317,6 +329,7 @@ static void make_backbuffer(device *d) {
     d->layer.drawableSize = CGSizeMake(w, h); [CATransaction flush];   /* this thread never sleeps in a run loop: send the change now */
     extern void pe2_set_mode(gp, int, int);
     if (!d->pp[8]) pe2_set_mode(d->hwnd, w, h);      /* exclusive fullscreen: the display is now this mode */
+    cursor_show(d);
     set_default_viewport(d);
 }
 COM(IDirect3D9, CreateDevice, 7) {
@@ -370,9 +383,14 @@ COM(IDirect3DDevice9, GetDirect3D, 2) { PUTOBJ(a[1], pe2_d3d9_obj); if (pe2_d3d9
 COM(IDirect3DDevice9, GetDeviceCaps, 2) { pe2_d3d_caps(P(a[1])); return D3D_OK; }
 COM(IDirect3DDevice9, GetDisplayMode, 3) { DEV; uint32_t *m = P(a[2]); m[0] = d->pp[0]; m[1] = d->pp[1]; m[2] = 60; m[3] = 22; return D3D_OK; }
 COM(IDirect3DDevice9, GetCreationParameters, 2) { DEV; uint32_t *c = P(a[1]); c[0] = 0; c[1] = 1; PUTPTR(A32(c + 2), d->hwnd); c[2 + sizeof(gp) / 4] = 0x40; return D3D_OK; }
-COM(IDirect3DDevice9, SetCursorProperties, 4) { return D3D_OK; }
+COM(IDirect3DDevice9, SetCursorProperties, 4) { @autoreleasepool { DEV;   /* (device, hot spot x, y, surface) */
+    res *s = R(a[3]); if (!s || !s->parent || (s->parent->fmt != 21 && s->parent->fmt != 22)) return D3DERR_INVALIDCALL;
+    uint32_t w, h, dd, pitch; level_dims(s->parent, s->level, &w, &h, &dd); if (w > 256 || h > 256) return D3DERR_INVALIDCALL;
+    const uint8_t *m = lock_sub(d, s->parent, s->level, s->face, &pitch, 0); uint32_t *px = malloc(w * h * 4); if (!px) return D3DERR_INVALIDCALL;
+    for (uint32_t y = 0; y < h; y++) { memcpy(px + y * w, m + y * pitch, w * 4); if (s->parent->fmt == 22) for (uint32_t x = 0; x < w; x++) px[y * w + x] |= 0xff000000u; }
+    free(g_cur.px); g_cur.px = px; g_cur.w = w; g_cur.h = h; g_cur.hx = a[1]; g_cur.hy = a[2]; cursor_show(d); return D3D_OK; } }
 COM(IDirect3DDevice9, SetCursorPosition, 4) { return 0; }
-COM(IDirect3DDevice9, ShowCursor, 2) { return 0; }
+COM(IDirect3DDevice9, ShowCursor, 2) { static uint32_t on; uint32_t was = on; on = a[1] != 0; if (on != was) pe2_d3d_cursor_show((int)on); return was; }   /* games call it every frame */
 COM(IDirect3DDevice9, GetNumberOfSwapChains, 1) { return 1; }
 COM(IDirect3DDevice9, SetDialogBoxMode, 2) { return D3D_OK; }
 COM(IDirect3DDevice9, SetGammaRamp, 4) { return 0; }
