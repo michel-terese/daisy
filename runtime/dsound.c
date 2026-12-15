@@ -143,7 +143,12 @@ static void audio_start(void) {
 }
 
 /* ---------------- IDirectSound8 ---------------- */
+/* PE2_NO_SOUND=1: the machine has no sound device, as Windows says it with no card. DirectSound finds no device and
+   will not make one (waveOut already lists none), so a game starts without sound by its own path (FMOD falls back
+   to no output, a game shows its "no sound" case) instead of running a sound engine nobody listens to. */
+static int no_sound(void) { static int v = -1; if (v < 0) { v = getenv("PE2_NO_SOUND") && *getenv("PE2_NO_SOUND") != '0'; if (v) fprintf(stderr, "dsound: no sound device (PE2_NO_SOUND)\n"); } return v; }
 static uint32_t ds_create(gp pp) {
+    if (no_sound()) { if (pp) PUTOBJ(pp, 0); return 0x88780078u; }   /* DSERR_NODRIVER */
     if (!vt_ds) {
         vt_ds = com_vtable("IDirectSound8", DS_M, 12); vt_dsb = com_vtable("IDirectSoundBuffer8", DSB_M, 24);
         vt_3db = com_vtable("IDirectSound3DBuffer", D3B_M, 21); vt_3dl = com_vtable("IDirectSound3DListener", D3L_M, 18);
@@ -157,6 +162,7 @@ static uint32_t ds_create(gp pp) {
 NATIVE_ORD(dsound, DirectSoundCreate, 1, 3) { return ds_create(a[1]); }
 NATIVE_ORD(dsound, DirectSoundCreate8, 11, 3) { return ds_create(a[1]); }
 NATIVE_ORD(dsound, DirectSoundEnumerateA, 2, 2) {
+    if (no_sound()) return DS_OK;
     /* one device: the default output (NULL GUID) */
     char *desc = lo_strdup("Primary Sound Driver"), *mod = lo_strdup("");
 #ifdef DAISY_W64
@@ -168,6 +174,7 @@ NATIVE_ORD(dsound, DirectSoundEnumerateA, 2, 2) {
     return DS_OK;
 }
 NATIVE_ORD(dsound, DirectSoundEnumerateW, 3, 2) {
+    if (no_sound()) return DS_OK;
     static const uint16_t desc[] = {'P','r','i','m','a','r','y',' ','S','o','u','n','d',' ','D','r','i','v','e','r',0};
     uint16_t *d = lo_alloc(sizeof desc, 1), *mod = lo_alloc(2, 1); memcpy(d, desc, sizeof desc);
 #ifdef DAISY_W64
