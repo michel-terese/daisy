@@ -75,10 +75,15 @@ static void reserve_region(void) {
 
 /* sizes come from game code: anything that would wrap the 32-bit rounding below is refused */
 #define MAX_ALLOC 0x7fff0000u
+/* Ranges are handed out in the Mac's own pages: 16 KB on Apple silicon, not Windows' 4 KB. mmap works on whole host
+   pages: freeing a range that ended inside one also zeroed the range after it (Battle vs Chess: freeing a 32 KB block
+   wiped the Lua scripts' memory, and its menus stopped answering), and one that began inside one was refused, so its
+   next owner got old bytes where zeros are promised. */
+static uint32_t host_round(uint32_t size) { uint32_t m = (uint32_t)vm_page_size - 1; return (size + m) & ~m; }
 static uint32_t pages_alloc_locked(uint32_t size) {
     if (!g_free) reserve_region();
     if (size == 0 || size > MAX_ALLOC) return 0;
-    size = (size + 0xfff) & ~0xfffu;
+    size = host_round(size);
     for (uint32_t i = 0; i < g_nfree; i++)
         if (g_free[i].len >= size) {
             uint32_t a = g_free[i].start;
@@ -96,9 +101,18 @@ uint32_t pages_alloc(uint32_t size) {
     return a;   /* fresh from the reservation or zeroed on free, so always zero */
 }
 
+/* zero part of a range that stays allocated: whole host pages by remapping (their memory goes back to the system),
+   the rest of a host page by hand, as its other bytes are still in use */
+void pages_zero(uint32_t addr, uint32_t size) {
+    uint32_t lo = host_round(addr), end = addr + size, hi = end & ~((uint32_t)vm_page_size - 1);
+    if (lo >= hi) { memset(P(addr), 0, size); return; }
+    memset(P(addr), 0, lo - addr); memset(P(hi), 0, end - hi);
+    if (mmap(P(lo), hi - lo, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0) == MAP_FAILED) memset(P(lo), 0, hi - lo);
+}
+
 void pages_free(uint32_t addr, uint32_t size) {
     if (!size || size > MAX_ALLOC || addr < PE2_HEAP_LO || addr + size > PE2_HEAP_HI || addr + size < addr) return;
-    size = (size + 0xfff) & ~0xfffu;
+    size = host_round(size);
     /* zero by remapping, so the next pages_alloc hands out zeroed memory */
     mmap(P(addr), size, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0);
     pthread_mutex_lock(&g_lock);
