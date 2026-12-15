@@ -61,5 +61,5 @@ void pe2_set_mode(gp hwnd, int w, int h);
 void pe2_pump_events(void);
 void pe2_autoclick_frame(uint64_t f);
 static inline void set_last_error(uint32_t e) { (void)e; }
-void d9_callback4(gp fn, gp a, gp b, gp c, gp d);   /* call a program function (Windows calling convention) */
+int d9_callback4(gp fn, gp a, gp b, gp c, gp d);   /* call a program function (Windows calling convention) */
 #define NATIVE_ORD(dll, nm, o, n) PE2_REG(dll, nm)

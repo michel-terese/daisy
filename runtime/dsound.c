@@ -161,33 +161,32 @@ static uint32_t ds_create(gp pp) {
 }
 NATIVE_ORD(dsound, DirectSoundCreate, 1, 3) { return ds_create(a[1]); }
 NATIVE_ORD(dsound, DirectSoundCreate8, 11, 3) { return ds_create(a[1]); }
-NATIVE_ORD(dsound, DirectSoundEnumerateA, 2, 2) {
+/* The devices, as Windows lists them: "Primary Sound Driver" with no GUID, the choice for "whatever is the default", then
+   the device itself under its own GUID. A program that keeps only devices with a GUID (FMOD Ex) found none when the
+   first was the only one, and played nothing. DirectSoundCreate takes either: both are the Mac's output. */
+static const uint8_t DEV_GUID[16] = {0x44, 0x41, 0x49, 0x53, 0x59, 0x00, 0x00, 0x40, 0x80, 0x00, 'M', 'a', 'c', 'O', 'u', 't'};
+static uint32_t ds_enum(gp cb, gp ctx, int wide) {
     if (no_sound()) return DS_OK;
-    /* one device: the default output (NULL GUID) */
-    char *desc = lo_strdup("Primary Sound Driver"), *mod = lo_strdup("");
+    static const char *name[2] = {"Primary Sound Driver", "Speakers (Mac output)"}, *mod[2] = {"", "{0.0.0.00000000}.{53494144-0059-4000-8000-4d61634f7574}"};
+    for (int i = 0; i < 2; i++) {
+        static uint8_t *mem[2][2]; uint8_t *m = mem[wide][i]; if (!m) m = mem[wide][i] = lo_alloc(16 + 2 * 128, 1);   /* kept: a program may keep the pointers */
+        char *t[2] = {(char *)m + 16, (char *)m + 144}; const char *f[2] = {name[i], mod[i]};
+        memcpy(m, DEV_GUID, 16);
+        for (int k = 0; k < 2; k++) for (int c = 0; f[k][c]; c++) { if (wide) ((uint16_t *)t[k])[c] = (uint8_t)f[k][c]; else t[k][c] = f[k][c]; }
 #ifdef DAISY_W64
-    d9_callback4(a[0], 0, A32(desc), A32(mod), a[1]);
+        int go = d9_callback4(cb, i ? A32(m) : 0, A32(t[0]), A32(t[1]), ctx);
 #else
-    uint32_t args[4] = {0, A32(desc), A32(mod), a[1]};
-    pe2_callback(a[0], args, 4);
+        uint32_t args[4] = {i ? A32(m) : 0, A32(t[0]), A32(t[1]), ctx}; int go = (int)pe2_callback(cb, args, 4);
 #endif
+        if (!go) break;   /* the program has the one it wants */
+    }
     return DS_OK;
 }
-NATIVE_ORD(dsound, DirectSoundEnumerateW, 3, 2) {
-    if (no_sound()) return DS_OK;
-    static const uint16_t desc[] = {'P','r','i','m','a','r','y',' ','S','o','u','n','d',' ','D','r','i','v','e','r',0};
-    uint16_t *d = lo_alloc(sizeof desc, 1), *mod = lo_alloc(2, 1); memcpy(d, desc, sizeof desc);
-#ifdef DAISY_W64
-    d9_callback4(a[0], 0, A32(d), A32(mod), a[1]);
-#else
-    uint32_t args[4] = {0, A32(d), A32(mod), a[1]};
-    pe2_callback(a[0], args, 4);
-#endif
-    return DS_OK;
-}
+NATIVE_ORD(dsound, DirectSoundEnumerateA, 2, 2) { return ds_enum(a[0], a[1], 0); }
+NATIVE_ORD(dsound, DirectSoundEnumerateW, 3, 2) { return ds_enum(a[0], a[1], 1); }
 NATIVE_ORD(dsound, DirectSoundCaptureCreate, 6, 3) { return 0x88780078u; }
 NATIVE_ORD(dsound, DirectSoundCaptureEnumerateA, 7, 2) { return DS_OK; }
-NATIVE_ORD(dsound, GetDeviceID, 9, 2) { memset(P(a[1]), 0, 16); return DS_OK; }
+NATIVE_ORD(dsound, GetDeviceID, 9, 2) { memcpy(P(a[1]), DEV_GUID, 16); return DS_OK; }
 
 COM(IDirectSound8, QueryInterface, 3) { PUTOBJ(a[2], a[0]); return DS_OK; }
 COM(IDirectSound8, AddRef, 1) { return ++((uint32_t *)P(a[0]))[CO_REF]; }
