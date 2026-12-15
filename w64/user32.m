@@ -10,7 +10,7 @@ typedef WINAPI64 int64_t (*wndproc)(void *, uint32_t, uint64_t, int64_t);
 typedef struct { void *h; uint32_t m, pad; uint64_t w; int64_t l; uint32_t t; int32_t x, y; } msg64;
 typedef struct { int min, max, page, pos, track, drag; } sbar; struct gobj; struct gdc;
 typedef struct w64win { uint32_t magic; NSWindow *win; wndproc proc; int lcw, lch, lcset;   /* lc*: the client size the last WM_SIZE said */ uint32_t style, ex, cs; char cls[64]; int shown; uint32_t tid; int msgonly; struct w64win *parent, *owner, *kid, *next, *lastf; int rx, ry, rw, rh; uint16_t *t16; uint64_t id; void *inst; uint8_t *xb; int nx, klass, ansi; int64_t ud; struct gobj *br; struct gobj *font; struct gdc *ownDC; int dirty, erase, ncdirty, whole, dying, clear, trk, extra, cblis; int32_t dr[4]; sbar sb[2]; int sbon[2]; void *ctl; struct hm *menu; void *subs, *subold;
-    int lazy, lx, ly, lw, lh; uint32_t lstyle; int fs, mw, mh; } w64win;   /* lazy: a hidden top-level window made off the main thread has no NSWindow until shown (win.h mkns) */
+    int lazy, lx, ly, lw, lh; uint32_t lstyle; int fs, mw, mh, veiled, la; } w64win;   /* lazy: a hidden top-level window made off the main thread has no NSWindow until shown (win.h mkns) */
 #define NWIN 8192
 #include <wctype.h>
 #include <ctype.h>
@@ -167,6 +167,15 @@ static void fs_map(w64win *w) {   /* main thread: where the picture is now, afte
     NSRect c = fs_content(w); double k = fmin(c.size.width / w->mw, c.size.height / w->mh); if (!(k > 0)) return; int same = g_fs == w && k == g_fsk;
     g_fsk = k; g_fsx = c.origin.x + (c.size.width - w->mw * k) / 2; g_fsy = w64_screen().height - NSMaxY(c) + (c.size.height - w->mh * k) / 2; g_fs = w; if (!same) d3dcur_make();
 }
+/* A game's full-screen picture covers every window on Windows, topmost ones too. Its own topmost windows without a frame
+   are taken off the Mac's screen while it has a display mode, and come back when it leaves it; the program is not told.
+   Battle vs Chess fades the screen to black in such a window as it loads, and the window's thread then sleeps in
+   GetMessage until a mouse move wakes it to close the window: a black square stayed over the game. */
+static void fs_veil(w64win *g) {   /* main thread; g 0: no display mode */
+    for (int i = 0; i < g_nw; i++) { w64win *v = g_w[i]; if (!v || v == g || v->parent || v->owner || !v->win) continue;
+        int on = g && (v->ex & 8) && (v->style & 0xc00000) != 0xc00000; if (on == v->veiled) continue;
+        v->veiled = on; if (v->shown) { if (on) [v->win orderOut:nil]; else [v->win orderFront:nil]; } }
+}
 static void fs_place(w64win *w) {   /* main thread */
     NSWindow *n = w->win; NSScreen *s = n.screen ?: [NSScreen mainScreen]; CALayer *ly = n.contentView.layer; ly.contentsGravity = kCAGravityResizeAspect; ly.backgroundColor = CGColorGetConstantColor(kCGColorBlack); n.backgroundColor = [NSColor blackColor];
     NSRect f = s.frame;
@@ -207,7 +216,10 @@ static void events_until(double secs) {   /* Cocoa's events until one comes or s
             case NSEventTypeKeyUp: keyev(w, e.keyCode, 0, 0); fwd = 0; break;
             case NSEventTypeFlagsChanged: if ((e.modifierFlags & NSEventModifierFlagCommand) && (g_clip || g_hide) && !g_letgo) { g_letgo = 1; mouse_apply(); }   /* Command gives the pointer back */
                 { uint32_t vk = km[e.keyCode & 127][0]; if ((vk == 0x5b || vk == 0x5c) && (w->kid || w->menu || w->owner)) { int dn = (e.modifierFlags & NSEventModifierFlagCommand) != 0; g_key[0x11] = g_key[0xa2] = dn ? 0x80 : 0; post(w, dn ? 0x100 : 0x101, 0x11, 1 | 0x1dll << 16 | (dn ? 0 : 3ll << 30)); } else if (vk) keyev(w, e.keyCode, !g_key[vk], 0); break; }
-            case NSEventTypeMouseMoved: case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: g_mx = p.x; g_my = H - p.y; { static double fx, fy; fx += e.deltaX; fy += e.deltaY; int ix = (int)fx, iy = (int)fy; fx -= ix; fy -= iy; if (ix || iy) { rawpush(0, ix, iy, 0, 0, 0, 0, 0); if (w64_input_tap) w64_input_tap(2, ix, iy); } } mouse(w, 0x200, 0, 0, 0, 0); break;
+            case NSEventTypeMouseMoved: if (w->fs) for (int i = 0; i < g_nw; i++) { w64win *v = g_w[i]; int x = (int)p.x + w->rx, y = (int)(H - p.y) + w->ry;   /* a window the game covers is still the topmost one under the pointer (fs_veil) */
+                    if (v && v->veiled && v->shown && x >= v->rx && y >= v->ry && x < v->rx + v->rw && y < v->ry + v->rh) post(v, 0x200, 0, (int64_t)((uint32_t)(uint16_t)(y - v->ry) << 16 | (uint16_t)(x - v->rx))); }
+                /* fall through */
+            case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: g_mx = p.x; g_my = H - p.y; { static double fx, fy; fx += e.deltaX; fy += e.deltaY; int ix = (int)fx, iy = (int)fy; fx -= ix; fy -= iy; if (ix || iy) { rawpush(0, ix, iy, 0, 0, 0, 0, 0); if (w64_input_tap) w64_input_tap(2, ix, iy); } } mouse(w, 0x200, 0, 0, 0, 0); break;
             case NSEventTypeLeftMouseDown: if (g_letgo) { g_letgo = 0; mouse_apply(); }   /* a click in the game takes it again */
                 if (getenv("PE2_INPUTLOG")) fprintf(stderr, "w64: left down in window %p (ours %d) at %.0f,%.0f\n", (void *)e.window, of(e.window) != 0, p.x, H - p.y);
                 g_mx = p.x; g_my = H - p.y; mouse(w, e.clickCount == 2 ? 0x203 : 0x201, 1, 1, 1, 0); break; case NSEventTypeLeftMouseUp: g_mx = p.x; g_my = H - p.y; mouse(w, 0x202, 1, 0, 2, 0); break;
@@ -397,7 +409,10 @@ U(UnhookWindowsHookEx, int, void *h) { uintptr_t k = (uintptr_t)h - 0x4b00; if (
 U(CallNextHookEx, int64_t, void *h, int c, uint64_t w, int64_t l) { return 0; }
 U(GetRawInputDeviceList, uint32_t, void *l, uint32_t *n, uint32_t s) { *n = 0; return 0; }
 U(DestroyCursor, int, void *i) { return 1; }
-U(SetLayeredWindowAttributes, int, w64win *w, uint32_t c, uint8_t a, uint32_t f) { if (f & 2) on_main(^{ w->win.alphaValue = a / 255.0; }); return 1; }
+/* WS_EX_LAYERED: such a window is not on the screen until it is given its opacity or its picture (la: 1 + opacity, 0 not
+   yet; its NSWindow may be made later, win.h mkns) */
+static void layered(w64win *w, int a) { w->la = 1 + a; on_main(^{ if (w->win) w->win.alphaValue = a / 255.0; }); }
+U(SetLayeredWindowAttributes, int, w64win *w, uint32_t c, uint8_t a, uint32_t f) { if (!w) return 0; layered(w, f & 2 ? a : 255); return 1; }
 /* A layered window's whole picture handed over at once (Qt: translucent windows and tool tips; Qt refuses to start
    when user32 lacks it). The position and size are applied, the source picture is copied into the window, and the
    blend's constant alpha becomes the window's. */
@@ -410,7 +425,7 @@ U(UpdateLayeredWindow, int, w64win *w, void *dst, const int32_t *pt, const int32
         if (dc && blt) blt(dc, 0, 0, sz[0], sz[1], srcdc, spt ? spt[0] : 0, spt ? spt[1] : 0, 0xcc0020);
         if (dc) w_user32_ReleaseDC(w, dc);
     }
-    if (blend && (f & 2) == 0) { uint8_t al = blend[2]; on_main(^{ w->win.alphaValue = al / 255.0; }); }
+    if (blend && (f & 2) == 0) layered(w, blend[2]); else if (!w->la) layered(w, 255);
     return 1;
 }
 /* UPDATELAYEREDWINDOWINFO: cbSize, hdcDst, pptDst, psize, hdcSrc, pptSrc, crKey, pblend, dwFlags, prcDirty (Qt splash screens) */
