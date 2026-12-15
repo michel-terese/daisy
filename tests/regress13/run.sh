@@ -443,7 +443,7 @@ check_program() {   # check_program <item folder> <category> <app> <sidecar> -> 
     local IT="$1" cat="$2" app="$3" sc="$4" exe bin root shot ev keys n
     exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist" 2>/dev/null)
     bin="$app/Contents/MacOS/$exe"; [ -x "$bin" ] || { F="$F; no program in $app"; return; }
-    root=$(cat "$app/Contents/Resources/daisy-root" 2>/dev/null)
+    root=$(cat "$app/Contents/Resources/daisy-root" 2>/dev/null); case "$root" in "~/"*) root="$REAL_HOME/${root#"~/"}"; mkdir -p "$root";; esac
     shot=""; incat "$cat" "$WINCATS" && [ -d "$root" ] && { shot="$root/.regress-frame.bgra"; rm -f "$shot" "$shot.size"; }
     keys=$(side "$sc" keys)
     local -a E=(HOME="$IT/home" PATH="$PATH0" USER="$(id -un)" LOGNAME="$(id -un)" LANG=en_US.UTF-8 TMPDIR="$IT/tmp/")

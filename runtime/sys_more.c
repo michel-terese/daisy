@@ -122,10 +122,11 @@ NATIVE(kernel32, GetFileTime, 4) {
     return 1;
 }
 static char *hostw(uint32_t w) { char *u = w2u(P(w)); if (!u) return 0; char *h = win2host(u); free(u); return h; }
-NATIVE(kernel32, DeleteFileW, 1) { char *h = hostw(a[0]); if (!h) { set_last_error(2); return 0; } int r = unlink(h); free(h); if (r) { host_errno_to_win(); return 0; } return 1; }
-NATIVE(kernel32, DeleteFileA, 1) { char *h = win2host(P(a[0])); int r = unlink(h); free(h); if (r) { host_errno_to_win(); return 0; } return 1; }
-NATIVE(kernel32, RemoveDirectoryW, 1) { char *h = hostw(a[0]); if (!h) { set_last_error(3); return 0; } int r = rmdir(h); free(h); if (r) { host_errno_to_win(); return 0; } return 1; }
-NATIVE(kernel32, RemoveDirectoryA, 1) { char *h = win2host(P(a[0])); int r = rmdir(h); free(h); if (r) { host_errno_to_win(); return 0; } return 1; }
+static uint32_t path_op(char *w, int (*op)(const char *), uint32_t none) { if (!w) { set_last_error(none); return 0; } int r = op(w), e = errno; free(w); errno = e; if (r) { host_errno_to_win(); return 0; } return 1; }
+NATIVE(kernel32, DeleteFileW, 1) { return path_op(w2u(P(a[0])), pe2_unlink, 2); }
+NATIVE(kernel32, DeleteFileA, 1) { return path_op(strdup(P(a[0])), pe2_unlink, 2); }
+NATIVE(kernel32, RemoveDirectoryW, 1) { return path_op(w2u(P(a[0])), pe2_rmdir, 3); }
+NATIVE(kernel32, RemoveDirectoryA, 1) { return path_op(strdup(P(a[0])), pe2_rmdir, 3); }
 NATIVE(kernel32, GetDiskFreeSpaceW, 5) { static pe2_fn f; if (!f) f = pe2_native_fn("kernel32.dll", "GetDiskFreeSpaceA"); uint32_t t[4]; uint32_t b[5] = {0, A32(&t[0]), A32(&t[1]), A32(&t[2]), A32(&t[3])}; uint32_t r = (uint32_t)f(b); for (int i = 0; i < 4; i++) if (a[i + 1]) *(uint32_t *)P(a[i + 1]) = t[i]; return r; }
 static uint32_t tempname(char *dir, char *pre, uint32_t unique, char *win);
 NATIVE(kernel32, GetTempFileNameW, 4) { char win[600]; uint32_t r = tempname(w2u(P(a[0])), a[1] ? w2u(P(a[1])) : strdup(""), a[2], win); if (r) u2w(win, P(a[3]), 260); return r; }
@@ -142,7 +143,7 @@ static uint32_t tempname(char *dir, char *pre, uint32_t unique, char *win) {   /
     if (u) { snprintf(win, 600, "%s%s%s%X.tmp", dir, sep, pre, u); r = u; }
     else for (int tries = 0; tries < 65535 && !r; tries++) {
         uint32_t n = (arc4random() & 0xffff) | 1; snprintf(win, 600, "%s%s%s%X.tmp", dir, sep, pre, n);
-        char *h = win2host(win); int fd = open(h, O_CREAT | O_EXCL | O_WRONLY, 0644); free(h);
+        char *h = win2host_w(win); int fd = open(h, O_CREAT | O_EXCL | O_WRONLY, 0644); free(h);
         if (fd >= 0) { close(fd); r = n; } else if (errno != EEXIST) { host_errno_to_win(); break; }
     }
     free(dir); free(pre);
@@ -1010,7 +1011,7 @@ NATIVE(kernel32, SetConsoleTextAttribute, 2) {
 NATIVE(kernel32, WritePrivateProfileStringW, 4) {
     char *sec = a[0] ? w2u(P(a[0])) : 0, *key = a[1] ? w2u(P(a[1])) : 0, *val = a[2] ? w2u(P(a[2])) : 0, *fn = a[3] ? w2u(P(a[3])) : 0;
     if (!sec || !fn) { free(sec); free(key); free(val); free(fn); set_last_error(87); return 0; }
-    char win[700]; snprintf(win, sizeof win, "%s%s", strchr(fn, '\\') || strchr(fn, ':') ? "" : "C:\\WINDOWS\\", fn); char *h = win2host(win);
+    char win[700]; snprintf(win, sizeof win, "%s%s", strchr(fn, '\\') || strchr(fn, ':') ? "" : "C:\\WINDOWS\\", fn); char *h = win2host_w(win);
     FILE *f = fopen(h, "r"); size_t cap = 1 << 16, len = 0; char *out = malloc(cap); out[0] = 0;
 #define EMIT(...) do { int k_ = snprintf(0, 0, __VA_ARGS__); while (len + k_ + 1 > cap) out = realloc(out, cap *= 2); snprintf(out + len, cap - len, __VA_ARGS__); len += k_; } while (0)
     int in = 0, done = 0, seen = 0; char line[4096];

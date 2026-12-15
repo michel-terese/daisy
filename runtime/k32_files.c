@@ -1,6 +1,5 @@
 /* kernel32: files, directories, find, console. */
 #include "pe2.h"
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -50,8 +49,8 @@ static void norm_win(const char *in, char *out, size_t cap) {
     for (char *p = tmp; *p; p++) if (*p == '/') *p = '\\';
     /* resolve . and .. components */
     char *parts[256]; int np = 0; char drive[3] = {tmp[0], ':', 0};
-    char *s = tmp + 2;
-    for (char *tok = strtok(s, "\\"); tok; tok = strtok(0, "\\")) {
+    char *s = tmp + 2, *sv;   /* strtok_r: file names are resolved on every thread */
+    for (char *tok = strtok_r(s, "\\", &sv); tok; tok = strtok_r(0, "\\", &sv)) {
         if (!strcmp(tok, ".")) continue;
         if (!strcmp(tok, "..")) { if (np) np--; continue; }
         if (np < 256) parts[np++] = tok;
@@ -61,6 +60,7 @@ static void norm_win(const char *in, char *out, size_t cap) {
     if (np == 0 && k < cap) snprintf(out + k, cap - k, "\\");
     if (in[0] && (in[strlen(in) - 1] == '\\' || in[strlen(in) - 1] == '/') && np && k + 1 < cap) strcat(out, "\\");
 }
+char *pe2_full_win(const char *w) { char f[2048]; norm_win(w, f, sizeof f); return strdup(f); }
 void pe2_set_cwd_win(const char *w) { snprintf(g_cwd, sizeof g_cwd, "%s", w); char *h = win2host(w); if (chdir(h)) perror(h); free(h); }
 NATIVE(kernel32, GetCurrentDirectoryA, 2) { uint32_t n = strlen(g_cwd); if (a[0] <= n) return n + 1; strcpy(P(a[1]), g_cwd); return n; }
 NATIVE(kernel32, GetCurrentDirectoryW, 2) { uint32_t n = strlen(g_cwd); if (a[0] <= n) return n + 1; return u2w(g_cwd, P(a[1]), a[0]); }
@@ -93,7 +93,7 @@ NATIVE(kernel32, GetSystemDirectoryA, 2) { const char *s = "C:\\WINDOWS\\system3
 NATIVE(kernel32, GetWindowsDirectoryA, 2) { const char *s = "C:\\WINDOWS"; if (a[1] <= strlen(s)) return strlen(s) + 1; strcpy(P(a[0]), s); return strlen(s); }
 /* The temporary folder a program is told about must exist: a Clickteam Fusion game unpacks its runtime there at
    start and quits without a word when it cannot (C:\TEMP maps into the game's own folder, made on first use). */
-void pe2_temp_ready(void) { static int done; if (done) return; char *h = win2host("C:\\TEMP"); if (h) { mkdir(h, 0755); free(h); } done = 1; }
+void pe2_temp_ready(void) { static int done; if (done) return; char *h = win2host_w("C:\\TEMP"); if (h) { mkdir(h, 0755); free(h); } done = 1; }
 NATIVE(kernel32, GetTempPathA, 2) { pe2_temp_ready(); const char *s = "C:\\TEMP\\"; if (a[0] <= strlen(s)) return strlen(s) + 1; strcpy(P(a[1]), s); return strlen(s); }
 
 /* --- create / open --- */
@@ -104,6 +104,7 @@ static uint32_t create_file(const char *wp, uint32_t access, uint32_t disp, uint
     struct stat st; int exists = stat(h, &st) == 0, isdir = exists && S_ISDIR(st.st_mode);
     int fl = (access & 0x40000000) || (access & 0x10000000) ? ((access & 0x80000000) || (access & 0x10000000) ? O_RDWR : O_WRONLY) : O_RDONLY;
     if (access & 2) fl = O_RDWR;    /* FILE_WRITE_DATA */
+    if (disp == 1 ? !exists : fl != O_RDONLY || disp == 2 || disp == 5 || (!exists && disp == 4)) { free(h); h = win2host_w(wp); }
     switch (disp) {
     case 1: if (exists) { free(h); set_last_error(80); return 0xffffffff; } fl |= O_CREAT; break;
     case 2: fl |= O_CREAT | O_TRUNC; break;
@@ -256,24 +257,24 @@ NATIVE(kernel32, GetFileAttributesW, 1) { char *p = w2u(P(a[0])); uint32_t r = g
 NATIVE(kernel32, SetFileAttributesA, 2) { return 1; }
 NATIVE(kernel32, SetFileAttributesW, 2) { return 1; }
 #define PATHOP(nameA, nameW, expr)                                                          \
-    static uint32_t op_##nameA(const char *wp) { char *h = win2host(wp); int r = (expr); free(h); if (r) { host_errno_to_win(); return 0; } return 1; } \
+    static uint32_t op_##nameA(const char *wp) { int r = (expr); if (r) { host_errno_to_win(); return 0; } return 1; } \
     NATIVE(kernel32, nameA, 1) { return op_##nameA(P(a[0])); }                               \
     NATIVE(kernel32, nameW, 1) { char *p = w2u(P(a[0])); uint32_t r = op_##nameA(p); free(p); return r; }
-PATHOP(DeleteFileA, DeleteFileW, unlink(h))
-PATHOP(RemoveDirectoryA, RemoveDirectoryW, rmdir(h))
+PATHOP(DeleteFileA, DeleteFileW, pe2_unlink(wp))
+PATHOP(RemoveDirectoryA, RemoveDirectoryW, pe2_rmdir(wp))
 static uint32_t mkdir_w(const char *wp) {
-    char *h = win2host(wp); int r = mkdir(h, 0755), e = errno;
+    char *h = win2host_w(wp); int r = mkdir(h, 0755), e = errno;
     if (trace()) fprintf(stderr, "pe2: CreateDirectory %s -> %s %s\n", wp, h, r ? strerror(e) : "ok");
     if (r) { errno = e; host_errno_to_win_path(h); if (e == EEXIST) set_last_error(183); }
     free(h); return r ? 0 : 1;
 }
 NATIVE(kernel32, CreateDirectoryA, 2) { return mkdir_w(P(a[0])); }
 NATIVE(kernel32, CreateDirectoryW, 2) { char *p = w2u(P(a[0])); uint32_t r = mkdir_w(p); free(p); return r; }
-static uint32_t move_w(const char *x, const char *y) { char *a = win2host(x), *b = win2host(y); int r = rename(a, b); free(a); free(b); if (r) { host_errno_to_win(); return 0; } return 1; }
+static uint32_t move_w(const char *x, const char *y) { int r = pe2_rename(x, y); if (r) { host_errno_to_win(); return 0; } return 1; }
 NATIVE(kernel32, MoveFileA, 2) { return move_w(P(a[0]), P(a[1])); }
 NATIVE(kernel32, MoveFileW, 2) { char *x = w2u(P(a[0])), *y = w2u(P(a[1])); uint32_t r = move_w(x, y); free(x); free(y); return r; }
 NATIVE(kernel32, CopyFileW, 3) {
-    char *x = w2u(P(a[0])), *y = w2u(P(a[1])); char *hx = win2host(x), *hy = win2host(y);
+    char *x = w2u(P(a[0])), *y = w2u(P(a[1])); char *hx = win2host(x), *hy = win2host_w(y);
     int in = open(hx, O_RDONLY), out = in >= 0 ? open(hy, O_WRONLY | O_CREAT | (a[2] ? O_EXCL : O_TRUNC), 0644) : -1;
     char buf[65536]; ssize_t n; int ok = in >= 0 && out >= 0;
     while (ok && (n = read(in, buf, sizeof buf)) > 0) ok = write(out, buf, n) == n;
@@ -298,7 +299,8 @@ NATIVE(kernel32, GetVolumeInformationA, 8) {
 }
 
 /* --- find --- */
-typedef struct { DIR *d; char *dir; char pat[260]; } findobj;
+typedef struct { char **names; int n, at; char *dir; char pat[260]; } findobj;   /* dir: the pe2_root path, whichever layer the names came from */
+static void find_free(findobj *f) { if (f->n > 0) pe2_listdir_free(f->names, f->n); free(f->dir); free(f); }
 static int wild(const char *p, const char *s) {
     if (!strcmp(p, "*.*") || !strcmp(p, "*")) return 1;
     for (; *p; p++, s++) {
@@ -309,31 +311,30 @@ static int wild(const char *p, const char *s) {
     return !*s;
 }
 static int find_next(findobj *fo, uint8_t *out, int wide) {
-    struct dirent *e;
-    while ((e = readdir(fo->d))) {
-        if (!wild(fo->pat, e->d_name)) continue;
-        char full[2048]; snprintf(full, sizeof full, "%s/%s", fo->dir, e->d_name);
-        struct stat s; if (stat(full, &s)) continue;
+    while (fo->at < fo->n) {
+        const char *name = fo->names[fo->at++]; if (!wild(fo->pat, name)) continue;
+        char full[2048]; snprintf(full, sizeof full, "%s/%s", fo->dir, name);
+        struct stat s; if (!pe2_visible(full, &s)) continue;
         uint32_t *o = (uint32_t *)out; memset(out, 0, wide ? 592 : 320);
-        o[0] = attrs_of(&s, e->d_name);
+        o[0] = attrs_of(&s, name);
         uint64_t c = ft_of(s.st_birthtimespec), ac = ft_of(s.st_atimespec), m = ft_of(s.st_mtimespec);
         memcpy(o + 1, &c, 8); memcpy(o + 3, &ac, 8); memcpy(o + 5, &m, 8);
         o[7] = (uint32_t)(s.st_size >> 32); o[8] = (uint32_t)s.st_size;
-        if (wide) u2w(e->d_name, (uint16_t *)(out + 44), 260); else snprintf((char *)out + 44, 260, "%s", e->d_name);
+        if (wide) u2w(name, (uint16_t *)(out + 44), 260); else snprintf((char *)out + 44, 260, "%s", name);
         return 1;
     }
     return 0;
 }
 static uint32_t find_first(const char *wp, uint8_t *out, int wide) {
-    char *h = win2host(wp); char *sl = strrchr(h, '/');
+    char *h = pe2_host_root(wp); char *sl = strrchr(h, '/');
     findobj *fo = calloc(1, sizeof *fo);
     if (sl) { *sl = 0; fo->dir = strdup(*h ? h : "/"); snprintf(fo->pat, sizeof fo->pat, "%s", sl + 1); }
     else { fo->dir = strdup("."); snprintf(fo->pat, sizeof fo->pat, "%s", h); }
     free(h);
-    fo->d = opendir(fo->dir);
-    if (trace()) fprintf(stderr, "pe2: FindFirstFile %s -> dir %s pat %s %s\n", wp, fo->dir, fo->pat, fo->d ? "" : "(no dir)");
-    if (!fo->d) { host_errno_to_win(); free(fo->dir); free(fo); return 0xffffffff; }
-    if (!find_next(fo, out, wide)) { closedir(fo->d); free(fo->dir); free(fo); set_last_error(2); return 0xffffffff; }
+    fo->n = pe2_listdir(fo->dir, &fo->names);
+    if (trace()) fprintf(stderr, "pe2: FindFirstFile %s -> dir %s pat %s %s\n", wp, fo->dir, fo->pat, fo->n >= 0 ? "" : "(no dir)");
+    if (fo->n < 0) { host_errno_to_win(); find_free(fo); return 0xffffffff; }
+    if (!find_next(fo, out, wide)) { find_free(fo); set_last_error(2); return 0xffffffff; }
     return h_new(H_FIND, fo);
 }
 NATIVE(kernel32, FindFirstFileA, 2) { return find_first(P(a[0]), P(a[1]), 0); }
@@ -341,7 +342,7 @@ NATIVE(kernel32, FindFirstFileExA, 6) { return find_first(P(a[0]), P(a[2]), 0); 
 NATIVE(kernel32, FindFirstFileW, 2) { char *p = w2u(P(a[0])); uint32_t r = find_first(p, P(a[1]), 1); free(p); return r; }
 NATIVE(kernel32, FindNextFileA, 2) { findobj *f = h_get(a[0], H_FIND); if (!f || !find_next(f, P(a[1]), 0)) { set_last_error(18); return 0; } return 1; }
 NATIVE(kernel32, FindNextFileW, 2) { findobj *f = h_get(a[0], H_FIND); if (!f || !find_next(f, P(a[1]), 1)) { set_last_error(18); return 0; } return 1; }
-NATIVE(kernel32, FindClose, 1) { findobj *f = h_get(a[0], H_FIND); if (!f) return 0; closedir(f->d); free(f->dir); free(f); h_close(a[0]); return 1; }
+NATIVE(kernel32, FindClose, 1) { findobj *f = h_get(a[0], H_FIND); if (!f) return 0; find_free(f); h_close(a[0]); return 1; }
 NATIVE(kernel32, FindFirstChangeNotificationA, 3) { return h_new(H_CHANGE, 0); }
 NATIVE(kernel32, FindNextChangeNotification, 1) { return 1; }
 NATIVE(kernel32, FindCloseChangeNotification, 1) { h_close(a[0]); return 1; }

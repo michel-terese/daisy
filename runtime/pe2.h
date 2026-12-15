@@ -144,6 +144,7 @@ void     pe2_guest_leave(int prev);
 void     pe2_safepoint(void);
 void     pe2_run(const char *exe);
 extern const char *pe2_root;      /* host directory that is drive C: */
+extern const char *pe2_base;      /* the app's own read-only files below drive C:, or 0 (overlay.c) */
 extern const char *pe2_program_exe;  /* the program's exe name (generated) */
 extern const char *pe2_gamedir_win;  /* e.g. C:\BF2 */
 
@@ -151,7 +152,20 @@ extern const char *pe2_gamedir_win;  /* e.g. C:\BF2 */
 char    *w2u(const uint16_t *w);                 /* malloc'd UTF-8 */
 uint32_t u2w(const char *s, uint16_t *out, uint32_t cap);   /* returns chars written excl NUL */
 uint32_t wlen(const uint16_t *w);
-char    *win2host(const char *winpath);          /* malloc'd host path */
+char    *win2host(const char *winpath);          /* malloc'd host path, to read: pe2_root's file, else pe2_base's */
+char    *win2host_w(const char *winpath);        /* malloc'd host path, to write or create: always below pe2_root */
+int      pe2_unlink(const char *winpath);        /* 0, or -1 with errno, as the calls they are named after */
+int      pe2_rmdir(const char *winpath);
+int      pe2_rename(const char *from, const char *to);
+struct stat;
+int      pe2_visible(const char *host, struct stat *st);      /* stat of a pe2_root path in either layer: 1 if there */
+int      pe2_listdir(const char *host, char ***names);        /* both layers' names; -1: no such directory */
+void     pe2_listdir_free(char **names, int n);
+const char *pe2_c_part(const char *host);        /* what follows C: in a host path of either layer, or 0 */
+int      pe2_mkdirs(const char *dir);
+char    *pe2_host_root(const char *winpath);     /* the pe2_root path, whether or not there is a file */
+char    *pe2_win2host_plain(const char *winpath);
+char    *pe2_full_win(const char *winpath);      /* k32_files.c: the full Windows name, malloc'd */
 /* The console's device names (any case, also behind \\.\): 1 CONIN$, 2 CONOUT$, 3 CON; 0 for anything else. They
    are the process's own input and output, never a file: Dungeon Crawl reopens its output onto CONOUT$, and as a file
    of that name in the game's folder it swallowed every later line, the crash report too. */

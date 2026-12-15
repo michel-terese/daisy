@@ -505,9 +505,7 @@ static const char *csidl_path(uint32_t c) {
     }
 }
 static void mkdirs_host(const char *win) {
-    char *h = win2host(win);
-    for (char *p = h + 1; *p; p++) if (*p == '/') { *p = 0; mkdir(h, 0755); *p = '/'; }
-    mkdir(h, 0755); free(h);
+    char *h = win2host_w(win); pe2_mkdirs(h); free(h);
 }
 NATIVE(shell32, SHGetFolderPathW, 5) { const char *p = csidl_path(a[1]); mkdirs_host(p); u2w(p, P(a[4]), 260); return 0; }
 NATIVE(shell32, SHGetFolderPathA, 5) { const char *p = csidl_path(a[1]); mkdirs_host(p); snprintf(P(a[4]), 260, "%s", p); return 0; }

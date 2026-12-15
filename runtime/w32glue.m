@@ -1077,8 +1077,8 @@ NATIVE(shell32, SHBrowseForFolderW, 1) {
         if ([p runModal] == NSModalResponseOK) path = [p.URL.path copy]; } });
     if (!path) return 0;
     /* the Mac path as the program sees it: below the C: drive if it is inside it, else through the root */
-    const char *u = path.UTF8String; size_t rl = strlen(pe2_root); char win[1100];
-    if (!strncmp(u, pe2_root, rl) && (u[rl] == '/' || !u[rl])) snprintf(win, sizeof win, "C:%s", u + rl); else snprintf(win, sizeof win, "Z:%s", u);
+    const char *u = path.UTF8String, *c_ = pe2_c_part(u); char win[1100];
+    if (c_) snprintf(win, sizeof win, "C:%s", c_); else snprintf(win, sizeof win, "Z:%s", u);
     for (char *c = win; *c; c++) if (*c == '/') *c = '\\';
     if (win[2] == 0) strcat(win, "\\");
     uint16_t w[1100]; u2w(win, w, 1100);

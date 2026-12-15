@@ -56,7 +56,7 @@ uint32_t u2w(const char *s, uint16_t *out, uint32_t cap) {
 }
 
 /* ---- paths: drive C: is pe2_root on the host; '\' becomes '/'; relative paths stay relative to the cwd ---- */
-char *win2host(const char *w) {
+char *pe2_win2host_plain(const char *w) {   /* win2host itself, which knows the app's own files: overlay.c */
     char *o = malloc(strlen(w) + strlen(pe2_root) + 16), *p = o;
     if (!strncmp(w, "\\\\?\\", 4)) w += 4;
     if (isalpha((unsigned char)w[0]) && w[1] == ':') {
@@ -83,7 +83,7 @@ void host_errno_to_win_path(const char *host) {
     const char *sl = strrchr(host, '/');
     if (!sl || sl == host) return;
     char *dir = strndup(host, sl - host); struct stat st;
-    if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) set_last_error(3);
+    if (!pe2_visible(dir, &st) || !S_ISDIR(st.st_mode)) set_last_error(3);
     free(dir);
 }
 void host_errno_to_win(void) {

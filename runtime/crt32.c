@@ -596,8 +596,13 @@ static int hmode(const char *m, char *o) {
 }
 /* a console name opens the process's own descriptor (/dev/fd/N opens a copy of it); runtime/pe2.h win_console_name */
 static char *con_path(int con) { return strdup(con == 1 ? "/dev/fd/0" : "/dev/fd/1"); }
-static char *hpath(uint32_t p) { int c = win_console_name(P(p)); return c ? con_path(c) : win2host(P(p)); }
-static char *hwpath(uint32_t p) { char *u = w2u(P(p)); int c = win_console_name(u); char *h = c ? con_path(c) : win2host(u); free(u); return h; }
+static char *mpath(const char *w, char *(*map)(const char *)) { int c = win_console_name(w); return c ? con_path(c) : map(w); }
+static char *mwpath(uint32_t p, char *(*map)(const char *)) { char *u = w2u(P(p)), *h = mpath(u, map); free(u); return h; }
+static char *hpath(uint32_t p) { return mpath(P(p), win2host); }
+static char *hwpath(uint32_t p) { return mwpath(p, win2host); }
+/* a name to open with an fopen mode: anything but a plain "r" writes */
+static char *mode_path(const char *w, const char *mode) { return mpath(w, *mode == 'r' && !memchr(mode, '+', strcspn(mode, ",")) ? win2host : win2host_w); }
+static char *mode_wpath(uint32_t p, const char *mode) { char *u = w2u(P(p)), *h = mode_path(u, mode); free(u); return h; }
 /* freopen of a standard stream onto the console it already is: nothing to do (freopen would close descriptor 0/1/2
    first, and /dev/fd/N then names a closed descriptor) */
 /* Reopening the program's stdout or stderr onto a file (SDL 1.2's main makes stdout.txt and stderr.txt) gives the
@@ -614,14 +619,14 @@ static uint32_t do_fopen(char *path, const char *mode) {
     char m[8]; int text = hmode(mode, m); FILE *h = path ? fopen(path, m) : 0; int e = errno; free(path);
     if (!h) { errno = e; fail(); return 0; } return newf(h, text);
 }
-CRT(fopen) { return do_fopen(hpath(a[0]), S(1)); }
-CRT(_fsopen) { return do_fopen(hpath(a[0]), S(1)); }
-CRT(_wfopen) { char m[32]; wmode(a[1], m); return do_fopen(hwpath(a[0]), m); }
-CRT(_wfsopen) { char m[32]; wmode(a[1], m); return do_fopen(hwpath(a[0]), m); }
-CRT(fopen_s) { uint32_t f = do_fopen(hpath(a[1]), S(2)); *(uint32_t *)P(a[0]) = f; return f ? 0 : *perr(); }
-CRT(_wfopen_s) { char m[32]; wmode(a[2], m); uint32_t f = do_fopen(hwpath(a[1]), m); *(uint32_t *)P(a[0]) = f; return f ? 0 : *perr(); }
-CRT(freopen) { int i = fslot(a[2]); if (i < 0) return 0; char m[8]; int text = hmode(S(1), m); if (con_same(P(a[0]), i)) { g_text[i] = (uint8_t)text; return a[2]; } char *p = hpath(a[0]); FILE *h = std_reopen(p, m, i); free(p); if (!h) { fail(); freef(i); return 0; } g_hf[i] = h; g_text[i] = (uint8_t)text; return a[2]; }
-CRT(_wfreopen) { int i = fslot(a[2]); if (i < 0) return 0; char m[32], hm[8]; wmode(a[1], m); int text = hmode(m, hm); { char *u = w2u(P(a[0])); int same = con_same(u, i); free(u); if (same) { g_text[i] = (uint8_t)text; return a[2]; } } char *p = hwpath(a[0]); FILE *h = std_reopen(p, hm, i); free(p); if (!h) { fail(); freef(i); return 0; } g_hf[i] = h; g_text[i] = (uint8_t)text; return a[2]; }
+CRT(fopen) { return do_fopen(mode_path(S(0), S(1)), S(1)); }
+CRT(_fsopen) { return do_fopen(mode_path(S(0), S(1)), S(1)); }
+CRT(_wfopen) { char m[32]; wmode(a[1], m); return do_fopen(mode_wpath(a[0], m), m); }
+CRT(_wfsopen) { char m[32]; wmode(a[1], m); return do_fopen(mode_wpath(a[0], m), m); }
+CRT(fopen_s) { uint32_t f = do_fopen(mode_path(S(1), S(2)), S(2)); *(uint32_t *)P(a[0]) = f; return f ? 0 : *perr(); }
+CRT(_wfopen_s) { char m[32]; wmode(a[2], m); uint32_t f = do_fopen(mode_wpath(a[1], m), m); *(uint32_t *)P(a[0]) = f; return f ? 0 : *perr(); }
+CRT(freopen) { int i = fslot(a[2]); if (i < 0) return 0; char m[8]; int text = hmode(S(1), m); if (con_same(P(a[0]), i)) { g_text[i] = (uint8_t)text; return a[2]; } char *p = mode_path(S(0), m); FILE *h = std_reopen(p, m, i); free(p); if (!h) { fail(); freef(i); return 0; } g_hf[i] = h; g_text[i] = (uint8_t)text; return a[2]; }
+CRT(_wfreopen) { int i = fslot(a[2]); if (i < 0) return 0; char m[32], hm[8]; wmode(a[1], m); int text = hmode(m, hm); { char *u = w2u(P(a[0])); int same = con_same(u, i); free(u); if (same) { g_text[i] = (uint8_t)text; return a[2]; } } char *p = mode_wpath(a[0], hm); FILE *h = std_reopen(p, hm, i); free(p); if (!h) { fail(); freef(i); return 0; } g_hf[i] = h; g_text[i] = (uint8_t)text; return a[2]; }
 CRT(_fdopen) { char m[8]; int text = hmode(S(1), m); FILE *h = fdopen((int)a[0], m); if (!h) { fail(); return 0; } return newf(h, text); }
 CRT(_wfdopen) { char m[32], hm[8]; wmode(a[1], m); int text = hmode(m, hm); FILE *h = fdopen((int)a[0], hm); if (!h) { fail(); return 0; } return newf(h, text); }
 CRT(tmpfile) { FILE *h = tmpfile(); if (!h) { fail(); return 0; } return newf(h, 0); }
@@ -845,22 +850,29 @@ CRT(__stdio_common_vfscanf) { return fscan(a[2], a[3], 1, VA(5), 0, a[0] & 1); }
 CRT(__stdio_common_vfwscanf) { return fscan(a[2], a[3], 2, VA(5), (a[0] & 2) != 0, a[0] & 1); }
 
 /* ---------------------------------------------------------------- files by descriptor, paths, directories */
+/* the Mac path to open with these flags: to write (O_WRONLY, O_RDWR, O_TRUNC), to create, or to read */
+static char *fl_path(const char *w, uint32_t fl) {
+    struct stat s; char *h = mpath(w, (fl & 3) || (fl & 0x200) ? win2host_w : win2host);
+    if ((fl & 0x100) && h && !(fl & 0x203) && stat(h, &s)) { free(h); h = mpath(w, win2host_w); }
+    return h;
+}
+static char *fl_wpath(uint32_t p, uint32_t fl) { char *u = w2u(P(p)), *h = fl_path(u, fl); free(u); return h; }
 extern uint32_t pe2_fd_handle(int fd); extern int file_fd(uint32_t h);
 static int hflags(uint32_t f) {
     int o = (f & 3) == 1 ? O_WRONLY : (f & 3) == 2 ? O_RDWR : O_RDONLY;
     if (f & 8) o |= O_APPEND; if (f & 0x100) o |= O_CREAT; if (f & 0x200) o |= O_TRUNC; if (f & 0x400) o |= O_EXCL; return o;
 }
 static uint32_t do_open(char *p, uint32_t fl, uint32_t mode) { int fd = p ? open(p, hflags(fl), (mode & 0x80) ? 0644 : 0444) : -1; int e = errno; free(p); if (fd < 0) { errno = e; return fail(); } return (uint32_t)fd; }
-CRT(_open) { return do_open(hpath(a[0]), a[1], a[2]); }
-CRT(_wopen) { return do_open(hwpath(a[0]), a[1], a[2]); }
-CRTN(wopen_cxx, "?_wopen@@YAHPB_WHH@Z") { return do_open(hwpath(a[0]), a[1], a[2]); }
-CRTN(open_cxx, "?_open@@YAHPBDHH@Z") { return do_open(hpath(a[0]), a[1], a[2]); }
-CRT(_sopen) { return do_open(hpath(a[0]), a[1], a[3]); }
-CRT(_wsopen) { return do_open(hwpath(a[0]), a[1], a[3]); }
-CRT(_sopen_s) { uint32_t fd = do_open(hpath(a[1]), a[2], a[4]); *(uint32_t *)P(a[0]) = fd; return fd == (uint32_t)-1 ? *perr() : 0; }
-CRT(_wsopen_s) { uint32_t fd = do_open(hwpath(a[1]), a[2], a[4]); *(uint32_t *)P(a[0]) = fd; return fd == (uint32_t)-1 ? *perr() : 0; }
-CRT(_creat) { return do_open(hpath(a[0]), 0x301, a[1]); }
-CRT(_wcreat) { return do_open(hwpath(a[0]), 0x301, a[1]); }
+CRT(_open) { return do_open(fl_path(S(0), a[1]), a[1], a[2]); }
+CRT(_wopen) { return do_open(fl_wpath(a[0], a[1]), a[1], a[2]); }
+CRTN(wopen_cxx, "?_wopen@@YAHPB_WHH@Z") { return do_open(fl_wpath(a[0], a[1]), a[1], a[2]); }
+CRTN(open_cxx, "?_open@@YAHPBDHH@Z") { return do_open(fl_path(S(0), a[1]), a[1], a[2]); }
+CRT(_sopen) { return do_open(fl_path(S(0), a[1]), a[1], a[3]); }
+CRT(_wsopen) { return do_open(fl_wpath(a[0], a[1]), a[1], a[3]); }
+CRT(_sopen_s) { uint32_t fd = do_open(fl_path(S(1), a[2]), a[2], a[4]); *(uint32_t *)P(a[0]) = fd; return fd == (uint32_t)-1 ? *perr() : 0; }
+CRT(_wsopen_s) { uint32_t fd = do_open(fl_wpath(a[1], a[2]), a[2], a[4]); *(uint32_t *)P(a[0]) = fd; return fd == (uint32_t)-1 ? *perr() : 0; }
+CRT(_creat) { return do_open(fl_path(S(0), 0x301), 0x301, a[1]); }
+CRT(_wcreat) { return do_open(fl_wpath(a[0], 0x301), 0x301, a[1]); }
 CRT(_close) { return close((int)a[0]) ? fail() : 0; }
 CRT(_read) { ssize_t n = read((int)a[0], P(a[1]), a[2]); return n < 0 ? fail() : (uint32_t)n; }
 CRT(_write) { ssize_t n = write((int)a[0], P(a[1]), a[2]); return n < 0 ? fail() : (uint32_t)n; }
@@ -889,25 +901,27 @@ CRT(_umask) { return 022; }
 CRT(_umask_s) { if (a[1]) *(uint32_t *)P(a[1]) = 022; return 0; }
 CRT(_get_osfhandle) { return pe2_fd_handle((int)a[0]); }
 CRT(_open_osfhandle) { int fd = file_fd(a[0]); return fd < 0 ? (seterr(9), (uint32_t)-1) : (uint32_t)fd; }
+/* p, malloc'd: the Mac path, or the Windows name for a pe2_ call (overlay.c) */
 static uint32_t pcall(char *p, int (*fn)(const char *)) { int r = p ? fn(p) : -1; int e = errno; free(p); if (r) { errno = e; return fail(); } return 0; }
 static int mkdir1(const char *p) { return mkdir(p, 0755); }
-CRT(_mkdir) { return pcall(hpath(a[0]), mkdir1); }
-CRT(_wmkdir) { return pcall(hwpath(a[0]), mkdir1); }
-CRT(_rmdir) { return pcall(hpath(a[0]), rmdir); }
-CRT(_wrmdir) { return pcall(hwpath(a[0]), rmdir); }
-CRT(remove) { return pcall(hpath(a[0]), unlink); }
-CRT(_unlink) { return pcall(hpath(a[0]), unlink); }
-CRT(_wremove) { return pcall(hwpath(a[0]), unlink); }
-CRT(_wunlink) { return pcall(hwpath(a[0]), unlink); }
-CRT(rename) { char *x = hpath(a[0]), *y = hpath(a[1]); int r = x && y ? rename(x, y) : -1; int e = errno; free(x); free(y); if (r) { errno = e; return fail(); } return 0; }
-CRT(_wrename) { char *x = hwpath(a[0]), *y = hwpath(a[1]); int r = x && y ? rename(x, y) : -1; int e = errno; free(x); free(y); if (r) { errno = e; return fail(); } return 0; }
+CRT(_mkdir) { return pcall(win2host_w(S(0)), mkdir1); }
+CRT(_wmkdir) { return pcall(mwpath(a[0], win2host_w), mkdir1); }
+CRT(_rmdir) { return pcall(strdup(S(0)), pe2_rmdir); }
+CRT(_wrmdir) { return pcall(w2u(P(a[0])), pe2_rmdir); }
+CRT(remove) { return pcall(strdup(S(0)), pe2_unlink); }
+CRT(_unlink) { return pcall(strdup(S(0)), pe2_unlink); }
+CRT(_wremove) { return pcall(w2u(P(a[0])), pe2_unlink); }
+CRT(_wunlink) { return pcall(w2u(P(a[0])), pe2_unlink); }
+CRT(rename) { return pe2_rename(S(0), S(1)) ? fail() : 0; }
+CRT(_wrename) { char *x = w2u(P(a[0])), *y = w2u(P(a[1])); int r = pe2_rename(x, y); int e = errno; free(x); free(y); if (r) { errno = e; return fail(); } return 0; }
 CRT(_chdir) { return K32("SetCurrentDirectoryA", a[0]) ? 0 : (seterr(2), (uint32_t)-1); }
 CRT(_wchdir) { return K32("SetCurrentDirectoryW", a[0]) ? 0 : (seterr(2), (uint32_t)-1); }
 CRT(_chmod) { return 0; }
 CRT(_wchmod) { return 0; }
 static int acc(const char *p) { return access(p, F_OK); }
 static __thread int t_accmode;
-static int accm(const char *p) { return access(p, (t_accmode & 2 ? W_OK : 0) | (t_accmode & 4 ? R_OK : 0) | F_OK); }
+/* asked whether it can be written: a file the app carries can, through its copy (overlay.c) */
+static int accm(const char *p) { return access(p, (t_accmode & 2 && !(pe2_base && !strncmp(p, pe2_base, strlen(pe2_base))) ? W_OK : 0) | (t_accmode & 4 ? R_OK : 0) | F_OK); }
 CRT(_access) { t_accmode = (int)a[1]; return pcall(hpath(a[0]), a[1] ? accm : acc); }
 CRT(_waccess) { t_accmode = (int)a[1]; return pcall(hwpath(a[0]), a[1] ? accm : acc); }
 CRT(_access_s) { t_accmode = (int)a[1]; return pcall(hpath(a[0]), a[1] ? accm : acc) ? *perr() : 0; }
@@ -1129,12 +1143,12 @@ static uint32_t do_utime(char *p, uint32_t tb, int wide64) {
     if (tb) { if (wide64) { int64_t x[2]; memcpy(x, P(tb), 16); u.actime = (time_t)x[0]; u.modtime = (time_t)x[1]; } else { int32_t x[2]; memcpy(x, P(tb), 8); u.actime = x[0]; u.modtime = x[1]; } up = &u; }
     int r = p ? utime(p, up) : -1; int e = errno; free(p); if (r) { errno = e; return fail(); } return 0;
 }
-CRT(_utime) { return do_utime(hpath(a[0]), a[1], 0); }
-CRT(_utime32) { return do_utime(hpath(a[0]), a[1], 0); }
-CRT(_utime64) { return do_utime(hpath(a[0]), a[1], 1); }
-CRT(_wutime) { return do_utime(hwpath(a[0]), a[1], 0); }
-CRT(_wutime32) { return do_utime(hwpath(a[0]), a[1], 0); }
-CRT(_wutime64) { return do_utime(hwpath(a[0]), a[1], 1); }
+CRT(_utime) { return do_utime(win2host_w(S(0)), a[1], 0); }
+CRT(_utime32) { return do_utime(win2host_w(S(0)), a[1], 0); }
+CRT(_utime64) { return do_utime(win2host_w(S(0)), a[1], 1); }
+CRT(_wutime) { return do_utime(mwpath(a[0], win2host_w), a[1], 0); }
+CRT(_wutime32) { return do_utime(mwpath(a[0], win2host_w), a[1], 0); }
+CRT(_wutime64) { return do_utime(mwpath(a[0], win2host_w), a[1], 1); }
 CRT(_futime64) { return 0; }
 CRT(_futime) { return 0; }
 

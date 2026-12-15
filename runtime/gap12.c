@@ -20,14 +20,14 @@ extern char **environ;
    restart", which a program uses for its own cleanup: there is no restart to wait for, so it succeeds */
 static uint32_t mv(const char *x, const char *y) {
     if (!y) return 1;
-    char *a = win2host(x), *b = win2host(y); int r = rename(a, b); int e = errno; free(a); free(b);
+    int r = pe2_rename(x, y), e = errno;
     if (r) { set_last_error(e == ENOENT ? 2 : e == EACCES || e == EPERM ? 5 : e == EXDEV ? 17 : 183); return 0; }
     return 1;
 }
 NATIVE(kernel32, MoveFileExW, 3) { char *x = w2u(P(a[0])), *y = a[1] ? w2u(P(a[1])) : 0; uint32_t r = mv(x, y); free(x); free(y); return r; }
 NATIVE(kernel32, MoveFileExA, 3) { return mv(P(a[0]), a[1] ? P(a[1]) : 0); }
 NATIVE(kernel32, CopyFileA, 3) {
-    char *hx = win2host(P(a[0])), *hy = win2host(P(a[1]));
+    char *hx = win2host(P(a[0])), *hy = win2host_w(P(a[1]));
     int in = open(hx, O_RDONLY), out = in >= 0 ? open(hy, O_WRONLY | O_CREAT | (a[2] ? O_EXCL : O_TRUNC), 0644) : -1;
     char buf[65536]; ssize_t n; int ok = in >= 0 && out >= 0;
     while (ok && (n = read(in, buf, sizeof buf)) > 0) if (write(out, buf, (size_t)n) != n) ok = 0;
@@ -36,12 +36,12 @@ NATIVE(kernel32, CopyFileA, 3) {
     free(hx); free(hy); return ok;
 }
 NATIVE(kernel32, CreateHardLinkW, 3) {
-    char *x = w2u(P(a[0])), *y = w2u(P(a[1])), *hx = win2host(x), *hy = win2host(y);
+    char *x = w2u(P(a[0])), *y = w2u(P(a[1])), *hx = win2host_w(x), *hy = win2host_w(y);
     int r = link(hy, hx); free(x); free(y); free(hx); free(hy);
     if (r) { set_last_error(errno == EEXIST ? 183 : 5); return 0; } return 1;
 }
 static uint32_t dfree(const char *w, uint32_t pa, uint32_t pt, uint32_t pf) {
-    char *h = win2host(w && *w ? w : "C:\\"); struct statfs s; int r = statfs(h, &s); free(h);
+    char *h = pe2_base ? strdup(pe2_root) : win2host(w && *w ? w : "C:\\"); struct statfs s;   /* what can be written to */ int r = statfs(h, &s); free(h);
     if (r) { set_last_error(3); return 0; }
     uint64_t av = (uint64_t)s.f_bavail * s.f_bsize, tot = (uint64_t)s.f_blocks * s.f_bsize, fr = (uint64_t)s.f_bfree * s.f_bsize;
     if (pa) memcpy(P(pa), &av, 8); if (pt) memcpy(P(pt), &tot, 8); if (pf) memcpy(P(pf), &fr, 8);

@@ -8,6 +8,7 @@
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
 #include <mach/mach.h>
+#include <pwd.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -27,7 +28,8 @@ uint32_t pe2_argbytes[16384];
 static uint32_t g_peb;
 const char *pe2_root = ".";
 const char *pe2_gamedir_win = "C:\\data";   /* the program's folder: "data" next to the app */
-static const char *g_gamedir_host;
+static const char *g_gamedir_host;   /* the modules the code was rewritten from: the app's own, never a changed copy */
+static char g_learned[1200];         /* what earlier runs learned, carried by the app (Contents/Resources/learn) */
 
 /* ---------------- modules ---------------- */
 typedef struct {
@@ -222,7 +224,11 @@ static int keep_code_ptrs(const char *name) {
     static char list[4096]; static int loaded;
     if (!loaded) {
         loaded = 1; char fn[1100]; snprintf(fn, sizeof fn, "%s/learn/code-read.txt", pe2_root ? pe2_root : ".");
-        FILE *f = fopen(fn, "r"); if (f) { size_t n = fread(list, 1, sizeof list - 1, f); list[n] = 0; fclose(f); }
+        size_t n = 0;
+        for (int i = 0; i < 2; i++) {
+            if (i) { if (!g_learned[0]) break; snprintf(fn, sizeof fn, "%s/code-read.txt", g_learned); }
+            FILE *f = fopen(fn, "r"); if (f) { n += fread(list + n, 1, sizeof list - 1 - n, f); list[n] = 0; fclose(f); }
+        }
     }
     for (const char *l = list; *l; ) {
         size_t n = strcspn(l, "\n");
@@ -913,13 +919,27 @@ void pe2_init(int argc, char **argv) {
         char rf[1200], line[1024] = ""; snprintf(rf, sizeof rf, "%.*s/Resources/daisy-root", (int)(el - 6), exe_dir);
         FILE *rfp = fopen(rf, "r"); if (rfp) { if (!fgets(line, sizeof line, rfp)) line[0] = 0; fclose(rfp); }
         line[strcspn(line, "\n")] = 0;
+        /* the program's files in the app itself: drive C: is that and the folder below, which is made here when it is
+           not there yet (the app was copied to another Mac, or another user opens it). "~/" is the home of who runs
+           it: the account's, since $HOME is the sandbox's container */
+        char bd[1200]; struct stat st; snprintf(bd, sizeof bd, "%.*s/Resources/drive_c", (int)(el - 6), exe_dir);
+        if (!stat(bd, &st) && S_ISDIR(st.st_mode)) { pe2_base = strdup(bd); snprintf(g_learned, sizeof g_learned, "%.*s/Resources/learn", (int)(el - 6), exe_dir); }
+        if (!strncmp(line, "~/", 2)) {
+            struct passwd *pw = getpwuid(getuid()); const char *hd = pw && pw->pw_dir ? pw->pw_dir : getenv("HOME");
+            char t[1024]; snprintf(t, sizeof t, "%s%s", hd ? hd : "", line + 1); strcpy(line, t);
+        }
         if (line[0]) { free(exe_dir); exe_dir = strdup(line); }
         else { exe_dir[el - 15] = 0; char *b = strrchr(exe_dir, '/'); if (b) *b = 0; else strcpy(exe_dir, "."); }
+    }
+    if (pe2_base) {
+        char ld[1100]; const char *r = root ? root : exe_dir; snprintf(ld, sizeof ld, "%s/learn", r);
+        if (!pe2_mkdirs(r)) fatal("cannot make the program's folder %s", r);
+        mkdir(ld, 0755);
     }
     char *abs_root = realpath(root ? root : exe_dir, 0);      /* absolute: the game changes the cwd */
     if (!abs_root) fatal("cannot resolve root %s", root ? root : exe_dir);
     pe2_root = abs_root;
-    char *gd = malloc(1024); snprintf(gd, 1024, "%s/data", pe2_root); g_gamedir_host = gd;
+    char *gd = malloc(1024); snprintf(gd, 1024, "%s/data", pe2_base ? pe2_base : pe2_root); g_gamedir_host = gd;
     { char ld[1100]; snprintf(ld, sizeof ld, "%s/learn", pe2_root);   /* shaders met for the first time are recorded beside the app */
       if (!getenv("PE2_LEARN_DIR") && !access(ld, W_OK)) { strcat(ld, "/d3d9"); mkdir(ld, 0755); setenv("PE2_LEARN_DIR", ld, 1); } }
     struct sigaction sa = {0};

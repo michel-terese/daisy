@@ -15,8 +15,10 @@ elif [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then ARCH=a
 else ARCH=x86_64; fi
 A64="$ARCH"; PARCH="$ARCH"
 R="$(cd "$(dirname "$0")" && pwd)"; K="$HOME/Library/Application Support/DAISY"; OUT="${DAISY_GAMES:-$HOME/Library/Application Support/DAISY/Games}"
-# the app goes where Mac software goes, so Launchpad and Spotlight list it; the program's own files (game data,
-# saves it writes, learned shaders) stay in Application Support, named by Contents/Resources/daisy-root
+# the app goes where Mac software goes, so Launchpad and Spotlight list it. A folder in Application Support, named by
+# Contents/Resources/daisy-root, holds what the program writes: saves, settings, learned shaders. A 32-bit Windows
+# program's own files are in the app (Contents/Resources/drive_c, runtime/overlay.c), so the app can be copied alone to
+# another Mac, and that folder is made when it is missing. The other routes still keep the program's files there too.
 APPS="${DAISY_APPS:-/Applications}"; [ -w "$APPS" ] || APPS="$HOME/Applications"
 [ -n "$DAISY_TMP" ] && export TMPDIR="$DAISY_TMP/"   # the compiler's own temporary files go with the build, not to the system disk
 # The converted app is boxed in (docs/SECURITY.md): a program from the internet could be malware, and rewriting it
@@ -57,9 +59,51 @@ try: d = json.load(sys.stdin)
 except ValueError: d = {}
 print("\t".join(str(d.get(k) or "-") for k in ("route", "flavour", "target", "runtime_dll", "managed", "why")))'
 }
+# a 32-bit program's DAISY folder after a conversion: what the program or the user made there stays, and so does what
+# they changed. A file equal to the one the app now carries goes. A folder from before the app carried the program's
+# files holds all of them (its program is there): of those, the ones newer than the app's are kept, as a reconversion
+# always did. The program goes last, so a pass cut short is taken up again by the next one.
+settle_data() {   # settle_data <the app's drive_c> <DAISY folder> <program>
+    rm -f "$2/.entitlements.plist" "$2/.helper-entitlements.plist" "$2/build-icon.log" "$2"/learn/d3d9/*.metal   # the app has them as source, or makes them again from the recipes
+    [ -d "$2/data" ] || return 0
+    "$PY" -I -c 'import os, sys
+base, top, exe = os.path.join(sys.argv[1], "data"), os.path.join(sys.argv[2], "data"), os.path.basename(sys.argv[3]).lower()
+old = any(f.lower() == exe for d, ds, fs in os.walk(top) for f in fs)
+def same(p, b):   # (the Python in DAISY has no filecmp)
+    with open(p, "rb") as f, open(b, "rb") as g:
+        while True:
+            x = f.read(1 << 20)
+            if x != g.read(1 << 20): return False
+            if not x: return True
+def spare(p, b):
+    if os.path.islink(p): return old and os.path.lexists(b)
+    if not os.path.isfile(b): return False
+    s, t = os.stat(p), os.stat(b)
+    if old and s.st_mtime <= t.st_mtime: return True
+    return s.st_size == t.st_size and same(p, b)
+end = []
+for d, ds, fs in os.walk(top, topdown=False):
+    r = os.path.relpath(d, top)
+    for f in fs + [x for x in ds if os.path.islink(os.path.join(d, x))]:
+        p = os.path.join(d, f)
+        if f == ".DS_Store" or spare(p, os.path.join(base, r, f)): (end.append if f.lower() == exe else os.unlink)(p)
+    if d != top and not os.listdir(d) and os.path.isdir(os.path.join(base, r)): os.rmdir(d)
+for p in end: os.unlink(p)
+while end and end[0] != top:   # the folders that held the program
+    end[0] = os.path.dirname(end[0])
+    if os.listdir(end[0]): break
+    os.rmdir(end[0])' "$1" "$2" "$3" || echo "NOTE Some files of the earlier conversion are still in $2"
+}
 install_app() {   # install_app <title> <work folder>: the .app in $1.app moves to $APPS, signed in place
-    printf '%s\n' "$2" > "$1.app/Contents/Resources/daisy-root"
-    local full="" net="${NET:-}" ent="$2/.entitlements.plist"
+    # the DAISY folder: "~/..." under the user's home, so the app names nobody and works for whoever opens it (the
+    # runtime and the sandbox both resolve it against the account's home, not $HOME); elsewhere (DAISY_GAMES on
+    # another disk) its absolute path. A home-relative name is read by the 32-bit runtime only.
+    local carried=""; [ -d "$1.app/Contents/Resources/drive_c" ] && carried=1
+    rh=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | awk '{print $2}'); gd=$(cd "$2" && pwd -P)
+    case "$gd/" in "$rh"/*) ek=home-relative-path; ev="${gd#"$rh"}";; *) ek=absolute-path; ev="$gd";; esac
+    if [ -n "$carried" ] && [ $ek = home-relative-path ]; then printf '~%s\n' "$ev"; else printf '%s\n' "$2"; fi > "$1.app/Contents/Resources/daisy-root"
+    local full="" net="${NET:-}" es="$2"; [ -n "$carried" ] && es="$B"   # es: where the signing's own files go
+    local ent="$es/.entitlements.plist"
     case "$DAISY_FULL_ACCESS" in 1) : > "$2/full-access";; 0) rm -f "$2/full-access";; esac   # the app's checkbox; unset keeps it
     [ -e "$2/full-access" ] && full=1
     [ -n "$FLAGGED_ALLOWED" ] && full=""   # a program the malware check flagged is never given full access
@@ -71,6 +115,7 @@ install_app() {   # install_app <title> <work folder>: the .app in $1.app moves 
     # $( ... ) this replaced split that path at its space, so the scan found nothing and a networked game was
     # sandboxed without the network (Jenga: curl could not even make its loopback pair, EPERM)
     local scan=(); [ -d "$2/data" ] && scan+=("$2/data"); [ -d "$1.app/Contents/Resources/root" ] && scan+=("$1.app/Contents/Resources/root")
+    [ -n "$carried" ] && scan+=("$1.app/Contents/Resources/drive_c")
     # a converted Mac app: its own code is the app itself (Contents/MacOS, Frameworks), and what it was entitled to
     # (network, microphone, camera...) carries over: Transmission and Electron apps were sandboxed without the network
     if [ -n "$MAC_APP" ]; then
@@ -100,10 +145,8 @@ install_app() {   # install_app <title> <work folder>: the .app in $1.app moves 
     set -- "$an" "$2"
 
     if [ -z "$full" ]; then
-        # the game's DAISY folder: home-relative under the user's real home (the sandbox resolves it against the account's
-        # home, not $HOME), else by its absolute path (DAISY_GAMES on another disk)
-        rh=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | awk '{print $2}'); gd=$(cd "$2" && pwd -P)
-        case "$gd/" in "$rh"/*) ek=home-relative-path; ev="${gd#"$rh"}";; *) ek=absolute-path; ev="$gd";; esac
+        # the game's DAISY folder, and what is in it. An app that makes it at its first start on a Mac also needs the
+        # folders above it, themselves only (no "/" at the end): not the other games' folders in them
         # written by plistlib: the folder's path is the user's and may hold "&" or "<" (printf made a broken plist);
         # a program that uses the network also listens: Windows lets any program bind and listen on loopback, and
         # libraries count on it (curl's resolver wakes its thread through a socket pair it binds and accepts on
@@ -117,15 +160,17 @@ if mic: d["com.apple.security.device.audio-input"] = True
 keep = ("com.apple.security.device.", "com.apple.security.personal-information.", "com.apple.security.print", "com.apple.security.files.downloads.", "com.apple.security.assets.")
 for k in orig.split():
     if k.startswith(keep): d[k] = True
-d["com.apple.security.temporary-exception.files.%s.read-write" % ek] = [ev + "/"]
-open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS:-}" "$ent" && plok "$ent" || { echo "FAILED: the sandbox settings for $1 could not be written"; exit 1; }
+up = []; p = ev.rsplit("/", 1)[0]
+while sys.argv[7] and ev.startswith("/Library/Application Support/") and p != "/Library/Application Support": up.insert(0, p); p = p.rsplit("/", 1)[0]
+d["com.apple.security.temporary-exception.files.%s.read-write" % ek] = up + [ev + "/"]
+open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS:-}" "$ent" "$carried" && plok "$ent" || { echo "FAILED: the sandbox settings for $1 could not be written"; exit 1; }
         local se; se=$(codesign -s - -f --deep --entitlements "$ent" "$APPS/$1.app" 2>&1) || se=$(codesign -s - -f --entitlements "$ent" "$APPS/$1.app" 2>&1) \
             || { echo "FAILED: $1 could not be signed (macOS will not open it): $(printf '%s' "$se" | tail -1)"; exit 1; }
         # the tools the program starts (Contents/Helpers: shtool, conv12, the plug-in hosts) run in the app's sandbox,
         # which they inherit: --deep gave them the app's own entitlements, and a command-line tool with
         # app-sandbox but no inherit and no bundle of its own is ended by macOS as it starts. shtool never ran, no
         # Direct3D 9 shader was made and every draw was skipped (Battle vs Chess: a black screen, 0 draws/frame)
-        local hent="$2/.helper-entitlements.plist"
+        local hent="$es/.helper-entitlements.plist"
         "$PY" -I -c 'import plistlib, sys; open(sys.argv[1], "wb").write(plistlib.dumps({"com.apple.security.app-sandbox": True, "com.apple.security.inherit": True}))' "$hent" && plok "$hent" \
             || { echo "FAILED: the sandbox settings for $1's tools could not be written"; exit 1; }
         local hn=0
@@ -147,6 +192,8 @@ open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS
         xattr -w com.apple.quarantine "$SRC_Q" "$APPS/$1.app" 2>/dev/null \
           && echo "NOTE It came from the internet: the first time you open it, macOS checks it and asks you to confirm (Privacy & Security, Open Anyway)."
     fi
+    # last: until here the DAISY folder still serves the app that was there before
+    [ -n "$carried" ] && settle_data "$APPS/$1.app/Contents/Resources/drive_c" "$2" "$exe"
     echo "PROGRESS 100"; echo "DONE $APPS/$1.app"
 }
 HOSTARCH=x86_64; [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] && HOSTARCH=arm64   # the CPU, not uname -m: a Mac with a changed model identity answers a model name
@@ -876,7 +923,7 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
     fi
     echo "PROGRESS 20"; echo "STAGE Rewriting $exe"
     # a program that reads its own code (learned when it ran) is rewritten keeping every code address original
-    grep -qx "\*" "$D/learn/code-read.txt" 2>/dev/null && export DAISY_ORIGINAL_CODE_PTRS=1
+    cat "$D/learn/code-read.txt" "$APPS/$t.app/Contents/Resources/learn/code-read.txt" "$APPS/$t (DAISY).app/Contents/Resources/learn/code-read.txt" 2>/dev/null | grep -qx "\*" && export DAISY_ORIGINAL_CODE_PTRS=1
     MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$O32" "$exe" --auto ${uextra[@]+"${uextra[@]}"} --arch "$ARCH" 2>&1 \
       | /usr/bin/awk -v lf="$B/build.log" '$1 == "@P" { print "PROGRESS " int(($2 == "rewrite" ? 20 : 90) + ($2 == "rewrite" ? 70 : 7) * $3); if ($2 == "compile") print "STAGE Building the Mac app"; fflush(); next }
            { print > lf; fflush(lf) }'
@@ -896,10 +943,28 @@ cp "$B/build.log" "$K/last-build.log" 2>/dev/null   # kept for a failed conversi
 # Graphics: the app gets the shader tool (Contents/Helpers) and a learn folder beside it. A Direct3D 9 shader the game
 # uses for the first time is recorded there, rewritten to Metal source by the tool and compiled by the system, so no
 # Metal compiler is needed and nothing has to be learned ahead of time.
-mkdir -p "$B/learn/d3d9" "$B/$n.app/Contents/Helpers"; [ -d "$D/learn" ] && cp -R "$D/learn/." "$B/learn/" 2>/dev/null
+mkdir -p "$B/learn/d3d9" "$B/$n.app/Contents/Helpers"
+# what the app being replaced carries (a 32-bit one, below), then what its DAISY folder has learned since
+for x in "$APPS/$t.app" "$APPS/$t (DAISY).app"; do [ "$bits" = 32 ] && [ -d "$x/Contents/Resources/learn" ] && cp -R "$x/Contents/Resources/learn/." "$B/learn/" 2>/dev/null; done
+cr=$(cat "$B/learn/code-read.txt" "$D/learn/code-read.txt" 2>/dev/null | sort -u)
+[ -d "$D/learn" ] && cp -R "$D/learn/." "$B/learn/" 2>/dev/null
+[ -n "$cr" ] && printf '%s\n' "$cr" > "$B/learn/code-read.txt"
 # for the macOS the app itself asks for: built for this Mac's, the tool did not start on an older one and nothing was drawn
 clang -arch x86_64 -arch arm64 -mmacosx-version-min=13.0 -O1 -w -DDAISY_BUILDER -o "$B/$n.app/Contents/Helpers/shtool" "$K/kit/tools/shtool.c" "$K/kit/runtime/d3d9_shader.c" "$K/kit/runtime/d3d9_ff.c" 2>>"$B/build.log" \
     || { echo "FAILED: could not build the shader tool"; exit 1; }
+if [ "$bits" = 32 ]; then
+    # every shader met so far, drawn or only created, is in the app as Metal source (d3d9_draw.m source_function): the
+    # tool is started only for one the program makes later. A name is a hash of the shader and of the drawing state it was
+    # made for, which only a run shows, so they cannot all be made from the program's files alone
+    A32="$B/$n.app/Contents/Resources"; mkdir -p "$A32/shaders-src"
+    for r in "$B"/learn/d3d9/*.recipe; do
+        [ -f "$r" ] || continue; s=$(basename "$r" .recipe)
+        "$B/$n.app/Contents/Helpers/shtool" "$r" "$A32/shaders-src/$s.metal" "$s" >/dev/null 2>&1 || rm -f "$A32/shaders-src/$s.metal"
+    done
+    rmdir "$A32/shaders-src" 2>/dev/null
+    # and what they were made from, for the next conversion
+    rm -f "$B"/learn/d3d9/*.metal; find "$B/learn" -type f | grep -q . && cp -R "$B/learn" "$A32/learn"
+fi
 # Direct3D 11: the same idea. Its shader rewriter is a Python tool, so a program that uses Direct3D 11 also gets the
 # interpreter (the Intel one: the converted program is Intel code) and the tool; "dxshader" runs them.
 if [ "$bits" = 64 ] && grep -qail 'd3d11\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][lL][lL] 2>/dev/null; then
@@ -929,8 +994,15 @@ ep="$f/$exe"; [ -f "$ep" ] || ep=$(find "$f" -iname "$(basename "$exe")" 2>/dev/
 mkdir -p "$B/$n.app/Contents/Resources"; "$PY" -I -B "$K/kit/tools/exeicon.py" "$ep" "$B/$n.app/Contents/Resources/AppIcon.icns" 2>>"$B/build-icon.log" || rm -f "$B/$n.app/Contents/Resources/AppIcon.icns"
 echo "PROGRESS 99"
 echo "STAGE Finishing"
+if [ "$bits" = 32 ]; then
+    # the program's files go in the app; its DAISY folder is left as it is (settle_data tidies it at the end)
+    mkdir -p "$B/$n.app/Contents/Resources/drive_c" "$D"; find "$B/data" -name .DS_Store -delete
+    mv "$B/data" "$B/$n.app/Contents/Resources/drive_c/data" || { echo "FAILED: could not put the program's files in the app"; exit 1; }
+    rm -rf "$K/kit/build" "$W"; cd "$B" || exit 1
+else
 rm -rf "$B"/{src,bin,bin.dSYM,obj,Resources,build.log} "$K/kit/build" "$W"; keep_data; rm -rf "$D"; mkdir -p "$OUT"; mv "$B" "$D"; chmod 755 "$D"
 cd "$D" || exit 1
+fi
 [ "$n" = "$t" ] || mv "$n.app" "$t.app"
 /usr/bin/plutil -replace CFBundleName -string "$t" "$t.app/Contents/Info.plist" >/dev/null 2>&1
 # App Nap stretched the timers of a program whose window was covered (Audacity sat on its splash screen for
