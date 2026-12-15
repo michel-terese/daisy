@@ -328,7 +328,7 @@ static void make_backbuffer(device *d) {
     d->rt[0] = d->bb; d->ds = d->ds_auto;
     d->layer.drawableSize = CGSizeMake(w, h); [CATransaction flush];   /* this thread never sleeps in a run loop: send the change now */
     extern void pe2_set_mode(gp, int, int);
-    if (!d->pp[8]) pe2_set_mode(d->hwnd, w, h);      /* exclusive fullscreen: the display is now this mode */
+    pe2_set_mode(d->hwnd, d->pp[8] ? 0 : w, d->pp[8] ? 0 : h);      /* exclusive fullscreen: the display is now this mode; 0: windowed */
     cursor_show(d);
     set_default_viewport(d);
 }

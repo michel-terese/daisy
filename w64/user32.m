@@ -10,7 +10,7 @@ typedef WINAPI64 int64_t (*wndproc)(void *, uint32_t, uint64_t, int64_t);
 typedef struct { void *h; uint32_t m, pad; uint64_t w; int64_t l; uint32_t t; int32_t x, y; } msg64;
 typedef struct { int min, max, page, pos, track, drag; } sbar; struct gobj; struct gdc;
 typedef struct w64win { uint32_t magic; NSWindow *win; wndproc proc; int lcw, lch, lcset;   /* lc*: the client size the last WM_SIZE said */ uint32_t style, ex, cs; char cls[64]; int shown; uint32_t tid; int msgonly; struct w64win *parent, *owner, *kid, *next, *lastf; int rx, ry, rw, rh; uint16_t *t16; uint64_t id; void *inst; uint8_t *xb; int nx, klass, ansi; int64_t ud; struct gobj *br; struct gobj *font; struct gdc *ownDC; int dirty, erase, ncdirty, whole, dying, clear, trk, extra, cblis; int32_t dr[4]; sbar sb[2]; int sbon[2]; void *ctl; struct hm *menu; void *subs, *subold;
-    int lazy, lx, ly, lw, lh; uint32_t lstyle; } w64win;   /* lazy: a hidden top-level window made off the main thread has no NSWindow until shown (win.h mkns) */
+    int lazy, lx, ly, lw, lh; uint32_t lstyle; int fs, mw, mh; } w64win;   /* lazy: a hidden top-level window made off the main thread has no NSWindow until shown (win.h mkns) */
 #define NWIN 8192
 #include <wctype.h>
 #include <ctype.h>
@@ -65,7 +65,7 @@ static int64_t wsend_t(w64win *w, uint32_t m, uint64_t wp, int64_t lp, uint32_t 
         qwait(10); }
     int64_t res = q->res; free(q); pthread_mutex_unlock(&g_m); return res; }
 static int64_t wsend(w64win *w, uint32_t m, uint64_t wp, int64_t lp) { return wsend_t(w, m, wp, lp, ~0u, 0); }
-static void d3dcur_rects(NSView *v);
+static void d3dcur_rects(NSView *v), fs_map(w64win *w), fs_toggle(w64win *w);
 @interface W64View : NSView @end
 @implementation W64View
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -84,9 +84,10 @@ static void d3dcur_rects(NSView *v);
 - (void)windowDidBecomeKey:(id)n { void w64_bar(w64win *); w64_bar(w); post(w, 0x7fe0, 0, 0); }
 - (void)quitw:(id)s { post(w, 0x10, 0, 0); }
 - (void)windowDidResignKey:(id)n { memset(g_key, 0, 256); post(w, 6, 0, 0); if (![NSApp isActive]) post(w, 0x1c, 0, 0); }
-- (void)moved { NSRect c = [w->win contentRectForFrameRect:w->win.frame]; int x = c.origin.x, y = w64_screen().height - c.origin.y - c.size.height; post(w, 0x7fe1, (uint64_t)(uint32_t)x << 32 | (uint32_t)y, (int64_t)((uint64_t)(uint32_t)(int)c.size.width << 32 | (uint32_t)(int)c.size.height)); }
+- (void)moved { if (w->fs) { fs_map(w); return; } NSRect c = [w->win contentRectForFrameRect:w->win.frame]; int x = c.origin.x, y = w64_screen().height - c.origin.y - c.size.height; post(w, 0x7fe1, (uint64_t)(uint32_t)x << 32 | (uint32_t)y, (int64_t)((uint64_t)(uint32_t)(int)c.size.width << 32 | (uint32_t)(int)c.size.height)); }
 - (void)windowDidResize:(id)n { [self moved]; }
 - (void)windowDidMove:(id)n { [self moved]; }
+- (BOOL)windowShouldZoom:(NSWindow *)n toFrame:(NSRect)f { if (!w->fs) return YES; w64win *g = w; dispatch_async(dispatch_get_main_queue(), ^{ if (g->fs) fs_toggle(g); }); return NO; }   /* the green button: full screen */
 @end
 /* Mac key code -> {virtual key, scan code}; scan bit 0x100 = extended */
 static const uint16_t km[128][2] = {[0]={'A',0x1e},[1]={'S',0x1f},[2]={'D',0x20},[3]={'F',0x21},[4]={'H',0x23},[5]={'G',0x22},[6]={'Z',0x2c},[7]={'X',0x2d},[8]={'C',0x2e},[9]={'V',0x2f},[11]={'B',0x30},[12]={'Q',0x10},[13]={'W',0x11},[14]={'E',0x12},[15]={'R',0x13},[16]={'Y',0x15},[17]={'T',0x14},[18]={'1',2},[19]={'2',3},[20]={'3',4},[21]={'4',5},[22]={'6',7},[23]={'5',6},[24]={0xbb,0xd},[25]={'9',0xa},[26]={'7',8},[27]={0xbd,0xc},[28]={'8',9},[29]={'0',0xb},[30]={0xdd,0x1b},[31]={'O',0x18},[32]={'U',0x16},[33]={0xdb,0x1a},[34]={'I',0x17},[35]={'P',0x19},[36]={0xd,0x1c},[37]={'L',0x26},[38]={'J',0x24},[39]={0xde,0x28},[40]={'K',0x25},[41]={0xba,0x27},[42]={0xdc,0x2b},[43]={0xbc,0x33},[44]={0xbf,0x35},[45]={'N',0x31},[46]={'M',0x32},[47]={0xbe,0x34},[48]={9,0xf},[49]={0x20,0x39},[50]={0xc0,0x29},[51]={8,0xe},[53]={0x1b,1},[54]={0x5c,0x15c},[55]={0x5b,0x15b},[56]={0xa0,0x2a},[57]={0x14,0x3a},[58]={0xa4,0x38},[59]={0xa2,0x1d},[60]={0xa1,0x36},[61]={0xa5,0x138},[62]={0xa3,0x11d},[65]={0x6e,0x53},[67]={0x6a,0x37},[69]={0x6b,0x4e},[75]={0x6f,0x135},[76]={0xd,0x11c},[78]={0x6d,0x4a},[82]={0x60,0x52},[83]={0x61,0x4f},[84]={0x62,0x50},[85]={0x63,0x51},[86]={0x64,0x4b},[87]={0x65,0x4c},[88]={0x66,0x4d},[89]={0x67,0x47},[91]={0x68,0x48},[92]={0x69,0x49},[96]={0x74,0x3f},[97]={0x75,0x40},[98]={0x76,0x41},[99]={0x72,0x3d},[100]={0x77,0x42},[101]={0x78,0x43},[103]={0x7a,0x57},[109]={0x79,0x44},[111]={0x7b,0x58},[114]={0x2d,0x152},[115]={0x24,0x147},[116]={0x21,0x149},[117]={0x2e,0x153},[118]={0x73,0x3e},[119]={0x23,0x14f},[120]={0x71,0x3c},[121]={0x22,0x151},[122]={0x70,0x3b},[123]={0x25,0x14b},[124]={0x27,0x14d},[125]={0x28,0x150},[126]={0x26,0x148}};
@@ -118,11 +119,17 @@ static int g_clip, g_letgo, g_cursor_hidden; static volatile int g_owned = 1; st
    ClipCursor then keeps the pointer in the rectangle instead of holding it still, which is for games that read only
    the mouse's motion. */
 static NSCursor *g_d3dcur; static int g_d3dcur_on;
+/* A window whose Direct3D 9 device took the screen (w64_fullscreen, win.h): the Mac window covers the screen, or is an
+   ordinary window the user sizes, and the picture is scaled to fit it, in proportion; the program goes on seeing the
+   display mode it set, mw x mh. A point on the Mac's screen (from its top left) is (p - x0, p - y0) / k in its pixels. */
+static w64win *g_fs; static int g_fswin; static double g_fsk = 1, g_fsx, g_fsy;
+static void scr_in(double *x, double *y) { if (g_fs) { *x = (*x - g_fsx) / g_fsk + g_fs->rx; *y = (*y - g_fsy) / g_fsk + g_fs->ry; } }
+static void scr_out(double *x, double *y) { if (g_fs) { *x = (*x - g_fs->rx) * g_fsk + g_fsx; *y = (*y - g_fs->ry) * g_fsk + g_fsy; } }
 static int d3dcur_shown(void) { return g_d3dcur && g_d3dcur_on && g_owned; }
 static void mouse_apply(void) {   /* main thread */
     int own = NSApp.isActive && !g_letgo; if (own != g_owned && getenv("W64_TRACE")) fprintf(stderr, "w64: mouse %s\n", own ? "taken by the game" : "given back"); g_owned = own;
     NSWindow *kw = NSApp.keyWindow; if (kw) [kw invalidateCursorRectsForView:kw.contentView];
-    static int was; int cur = d3dcur_shown(); if (!cur && was) [[NSCursor arrowCursor] set]; was = cur;
+    static int was; int cur = d3dcur_shown(); if (cur) { if (g_fs && !g_fswin) [g_d3dcur set]; } else if (was) [[NSCursor arrowCursor] set]; was = cur;
     CGAssociateMouseAndMouseCursorPosition(!(own && g_clip && !g_d3dcur));
     int hide = own && g_hide && !cur; if (hide != g_cursor_hidden) { if (hide) [NSCursor hide]; else [NSCursor unhide]; g_cursor_hidden = hide; }
 }
@@ -138,13 +145,14 @@ static void d3dcur_enter(void) {   /* main thread */
 }
 static void d3dcur_moved(void) {   /* main thread, after the pointer moved */
     d3dcur_enter();
-    if (!g_d3dcur || !g_clip || !g_owned) return;
-    NSPoint m = [NSEvent mouseLocation]; double x = m.x, y = w64_screen().height - m.y; double cx = fmax(g_cliprc[0], fmin(x, g_cliprc[2] - 1)), cy = fmax(g_cliprc[1], fmin(y, g_cliprc[3] - 1));
-    if (fabs(cx - x) > 1 || fabs(cy - y) > 1) { CGWarpMouseCursorPosition(CGPointMake(cx, cy)); CGAssociateMouseAndMouseCursorPosition(true);   /* the second call ends the pause a warp puts on the mouse */ }
+    if (d3dcur_shown() && g_fs && !g_fswin && [NSCursor currentCursor] != g_d3dcur) [g_d3dcur set];   /* the screen's last row of points is outside the window's cursor rectangle */
+    if (!g_d3dcur || !g_clip || !g_owned || (g_fs && g_fswin)) return;   /* in a window the user chose, its title bar stays in reach */
+    NSPoint m = [NSEvent mouseLocation]; double x = m.x, y = w64_screen().height - m.y; scr_in(&x, &y); double cx = fmax(g_cliprc[0], fmin(x, g_cliprc[2] - 1)), cy = fmax(g_cliprc[1], fmin(y, g_cliprc[3] - 1));
+    if (fabs(cx - x) > 1 || fabs(cy - y) > 1) { scr_out(&cx, &cy); CGWarpMouseCursorPosition(CGPointMake(cx, cy)); CGAssociateMouseAndMouseCursorPosition(true);   /* the second call ends the pause a warp puts on the mouse */ }
 }
 static CGImageRef g_d3dim; static double g_d3dhx, g_d3dhy, g_d3dk;
 static void d3dcur_make(void) {   /* main thread: the cursor at the size it has on the game's screen */
-    if (!g_d3dim) return; double k = g_d3dk;
+    if (!g_d3dim) return; double k = g_fs ? g_fsk : g_d3dk;
     NSImage *i = [[NSImage alloc] initWithCGImage:g_d3dim size:NSMakeSize(CGImageGetWidth(g_d3dim) * k, CGImageGetHeight(g_d3dim) * k)]; NSCursor *c = [[NSCursor alloc] initWithImage:i hotSpot:NSMakePoint(g_d3dhx * k, g_d3dhy * k)];
     [i release]; [g_d3dcur release]; g_d3dcur = c; mouse_apply();
 }
@@ -154,11 +162,30 @@ void pe2_d3d_cursor(const uint32_t *px, int w, int h, int hx, int hy, double sca
     CGColorSpaceRelease(cs); CGDataProviderRelease(p); CFRelease(d); if (!im) return;
     on_main(^{ if (g_d3dim) CGImageRelease(g_d3dim); g_d3dim = im; g_d3dhx = hx; g_d3dhy = hy; g_d3dk = scale; d3dcur_make(); });
 }
+static NSRect fs_content(w64win *w) { return [w->win contentRectForFrameRect:w->win.frame]; }
+static void fs_map(w64win *w) {   /* main thread: where the picture is now, after the window was placed, moved or sized */
+    NSRect c = fs_content(w); double k = fmin(c.size.width / w->mw, c.size.height / w->mh); if (!(k > 0)) return; int same = g_fs == w && k == g_fsk;
+    g_fsk = k; g_fsx = c.origin.x + (c.size.width - w->mw * k) / 2; g_fsy = w64_screen().height - NSMaxY(c) + (c.size.height - w->mh * k) / 2; g_fs = w; if (!same) d3dcur_make();
+}
+static void fs_place(w64win *w) {   /* main thread */
+    NSWindow *n = w->win; NSScreen *s = n.screen ?: [NSScreen mainScreen]; CALayer *ly = n.contentView.layer; ly.contentsGravity = kCAGravityResizeAspect; ly.backgroundColor = CGColorGetConstantColor(kCGColorBlack); n.backgroundColor = [NSColor blackColor];
+    NSRect f = s.frame;
+    if (g_fswin) {
+        [NSApp setPresentationOptions:NSApplicationPresentationDefault]; n.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+        n.collectionBehavior = NSWindowCollectionBehaviorFullScreenNone; n.contentAspectRatio = NSMakeSize(w->mw, w->mh);
+        NSRect v = [n contentRectForFrameRect:s.visibleFrame]; double k = fmin(1, fmin(v.size.width / w->mw, v.size.height / w->mh)), W = floor(w->mw * k), H = floor(w->mh * k);
+        f = [n frameRectForContentRect:NSMakeRect(v.origin.x + floor((v.size.width - W) / 2), v.origin.y + floor((v.size.height - H) / 2), W, H)];
+    } else { n.styleMask = NSWindowStyleMaskBorderless; n.resizeIncrements = NSMakeSize(1, 1); [NSApp setPresentationOptions:NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar]; }
+    n.hasShadow = g_fswin; [n setFrame:f display:YES]; fs_map(w); if (w->shown) [n makeKeyAndOrderFront:nil]; [n makeFirstResponder:n.contentView];
+}
+/* Control-Command-F, the Mac's own shortcut: full screen or a window, for a game that has only the one; kept for its next start */
+static void fs_toggle(w64win *w) { g_fswin = !g_fswin; [[NSUserDefaults standardUserDefaults] setBool:g_fswin forKey:@"DAISYWindowed"]; g_letgo = 0; fs_place(w); mouse_apply(); }
 void pe2_d3d_cursor_show(int on) { on_main(^{ g_d3dcur_on = on; mouse_apply(); }); }
 static void mouse_watch(void) {   /* main thread, once */
     static int once; if (once) return; once = 1; NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserverForName:NSApplicationDidResignActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; mouse_apply(); }];
-    [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; g_letgo = 0; mouse_apply(); }];
+    [nc addObserverForName:NSApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; g_letgo = 0; mouse_apply();
+        dispatch_async(dispatch_get_main_queue(), ^{ if (g_fs && g_fs->shown && NSApp.isActive && !g_fs->win.miniaturized) [g_fs->win makeKeyAndOrderFront:nil]; }); }];   /* Command-Tab back to a game left its window behind the other program's at times */
 }
 /* a click in a window that is not the program's (the menu bar's tray icons, a Cocoa menu) is that window's own: it was
    also sent to the focused program window as a mouse message, so a right-click on a tray icon reached the editor */
@@ -170,9 +197,13 @@ static void events_until(double secs) {   /* Cocoa's events until one comes or s
     if (!g_main_tid) { g_main_tid = self(); klay_refresh(); } __atomic_store_n(&g_wakeq, 0, __ATOMIC_RELEASE);
     @autoreleasepool { autoclick(); mouse_watch(); d3dcur_enter(); NSEvent *e; NSDate *until = secs > 0 ? [NSDate dateWithTimeIntervalSinceNow:secs] : nil;
     while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES])) { until = nil; w64win *w = of(e.window); if (!w && !(e.window && (NSEventMaskFromType(e.type) & W64_MOUSE_EVENTS))) w = g_focus; int fwd = 1;
-        if (w) { NSPoint p = e.window == w->win ? e.locationInWindow : [w->win convertPointFromScreen:[NSEvent mouseLocation]]; double H = w->win.contentView.bounds.size.height;
+        /* a press on the title bar or an edge of a game's window is the window's own */
+        int bar = w && w->fs && g_fswin && (NSEventMaskFromType(e.type) & (NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown | NSEventMaskMouseMoved)) && !NSPointInRect([NSEvent mouseLocation], fs_content(w));
+        if (bar) ; else if (w) { NSPoint p = e.window == w->win ? e.locationInWindow : [w->win convertPointFromScreen:[NSEvent mouseLocation]]; double H = w->win.contentView.bounds.size.height;
+            if (w->fs) { NSRect c = fs_content(w); double x = (p.x + c.origin.x - g_fsx) / g_fsk, y = (H - p.y + w64_screen().height - NSMaxY(c) - g_fsy) / g_fsk; p.x = fmax(0, fmin(x, w->mw - 1)); p.y = H - fmax(0, fmin(y, w->mh - 1)); }
             switch (e.type) {
-            case NSEventTypeKeyDown: { int cmd = (e.modifierFlags & NSEventModifierFlagCommand) != 0, desk = w->kid || w->menu || w->owner; if (cmd && desk && e.keyCode != 12 && e.keyCode != 4) { g_key[0x11] = 0x80; keyev(w, e.keyCode, 1, e.isARepeat); keyev(w, e.keyCode, 0, 0); fwd = 0; } else if (!cmd) { keyev(w, e.keyCode, 1, e.isARepeat); g_chars = e.characters.length ? [e.characters characterAtIndex:0] : 0; if (desk && g_chars >= 32 && g_chars < 0xf700 && g_chars != 127 && !(e.modifierFlags & NSEventModifierFlagControl)) g_typed[e.keyCode & 127] = (uint16_t)g_chars; else g_typed[e.keyCode & 127] = 0; fwd = 0; } break; }
+            case NSEventTypeKeyDown: if (w->fs && e.keyCode == 3 && (e.modifierFlags & NSEventModifierFlagCommand) && (e.modifierFlags & NSEventModifierFlagControl)) { if (!e.isARepeat) fs_toggle(w); fwd = 0; break; }
+                { int cmd = (e.modifierFlags & NSEventModifierFlagCommand) != 0, desk = w->kid || w->menu || w->owner; if (cmd && desk && e.keyCode != 12 && e.keyCode != 4) { g_key[0x11] = 0x80; keyev(w, e.keyCode, 1, e.isARepeat); keyev(w, e.keyCode, 0, 0); fwd = 0; } else if (!cmd) { keyev(w, e.keyCode, 1, e.isARepeat); g_chars = e.characters.length ? [e.characters characterAtIndex:0] : 0; if (desk && g_chars >= 32 && g_chars < 0xf700 && g_chars != 127 && !(e.modifierFlags & NSEventModifierFlagControl)) g_typed[e.keyCode & 127] = (uint16_t)g_chars; else g_typed[e.keyCode & 127] = 0; fwd = 0; } break; }
             case NSEventTypeKeyUp: keyev(w, e.keyCode, 0, 0); fwd = 0; break;
             case NSEventTypeFlagsChanged: if ((e.modifierFlags & NSEventModifierFlagCommand) && (g_clip || g_hide) && !g_letgo) { g_letgo = 1; mouse_apply(); }   /* Command gives the pointer back */
                 { uint32_t vk = km[e.keyCode & 127][0]; if ((vk == 0x5b || vk == 0x5c) && (w->kid || w->menu || w->owner)) { int dn = (e.modifierFlags & NSEventModifierFlagCommand) != 0; g_key[0x11] = g_key[0xa2] = dn ? 0x80 : 0; post(w, dn ? 0x100 : 0x101, 0x11, 1 | 0x1dll << 16 | (dn ? 0 : 3ll << 30)); } else if (vk) keyev(w, e.keyCode, !g_key[vk], 0); break; }
@@ -242,8 +273,8 @@ U(GetAsyncKeyState, int16_t, int k) { pump(0); return g_key[k & 255] ? (int16_t)
 static uint8_t keyst(int k) { k &= 255; uint8_t v = g_key[k] & 0x80; if (k == 0x14) v |= ([NSEvent modifierFlags] & NSEventModifierFlagCapsLock) ? 1 : 0; else if (k == 0x90) v |= 1; else v |= g_tog[k] & 1; return v; }
 U(GetKeyState, int16_t, int k) { uint8_t v = keyst(k); return (int16_t)((v & 0x80 ? 0x8000 : 0) | (v & 1)); }
 U(GetKeyboardState, int, uint8_t *o) { for (int i = 0; i < 256; i++) o[i] = keyst(i); return 1; }
-U(GetCursorPos, int, int32_t *p) { if (g_tcur_on) { p[0] = g_tcur[0]; p[1] = g_tcur[1]; return 1; } NSPoint m = [NSEvent mouseLocation]; p[0] = m.x; p[1] = w64_screen().height - m.y; return 1; }
-U(SetCursorPos, int, int x, int y) { if (g_tcur_on) { g_tcur[0] = x; g_tcur[1] = y; return 1; } { static int n; if (getenv("W64_TRACE") && n++ < 3) fprintf(stderr, "w64: SetCursorPos %d,%d owned %d\n", x, y, g_owned); } if (!g_owned) return 1; CGWarpMouseCursorPosition(CGPointMake(x, y)); if (g_d3dcur) CGAssociateMouseAndMouseCursorPosition(true); return 1; }
+U(GetCursorPos, int, int32_t *p) { if (g_tcur_on) { p[0] = g_tcur[0]; p[1] = g_tcur[1]; return 1; } NSPoint m = [NSEvent mouseLocation]; double x = m.x, y = w64_screen().height - m.y; scr_in(&x, &y); p[0] = x; p[1] = y; return 1; }
+U(SetCursorPos, int, int x, int y) { if (g_tcur_on) { g_tcur[0] = x; g_tcur[1] = y; return 1; } { static int n; if (getenv("W64_TRACE") && n++ < 3) fprintf(stderr, "w64: SetCursorPos %d,%d owned %d\n", x, y, g_owned); } if (!g_owned) return 1; { double mx = x, my = y; scr_out(&mx, &my); CGWarpMouseCursorPosition(CGPointMake(mx, my)); } if (g_d3dcur) CGAssociateMouseAndMouseCursorPosition(true); return 1; }
 U(ShowCursor, int, int s) { static int c; c += s ? 1 : -1; int h = c < 0; if (h != g_hide) { g_hide = h; on_main(^{ mouse_apply(); }); } return c; }
 U(ClipCursor, int, const int32_t *r) { int k = r != 0; if (r) memcpy(g_cliprc, r, 16); if (k != g_clip) { g_clip = k; on_main(^{ mouse_apply(); }); } return 1; }
 U(GetDesktopWindow, void *, void) { return &g_desk; }
