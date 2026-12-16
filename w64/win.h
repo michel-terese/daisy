@@ -85,9 +85,20 @@ U(SetCaretBlinkTime, int, uint32_t t) { return 1; }
 /* focus */
 static w64win *g_cap, *g_hov;
 static w64win *setfocus(w64win *w) { w64win *o = g_focus; if (o == w) return o; g_focus = w; if (w) top(w)->lastf = w; if (W(o)) wsend(o, 8, (uint64_t)w, 0); if (g_focus == w && w) wsend(w, 7, (uint64_t)o, 0); if (trace()) fprintf(stderr, "focus %p %s\n", w, w ? w->cls : ""); return o; }
-U(SetFocus, void *, void *h) { w64win *w = W(h); if (h && !w) return 0; if (w && !usable(w)) return 0; return setfocus(w); }
+#ifdef DAISY_W32
+static w64win *g_act; static void activate(w64win *t);
+#endif
+U(SetFocus, void *, void *h) { w64win *w = W(h); if (h && !w) return 0; if (w && !usable(w)) return 0;
+#ifdef DAISY_W32
+    if (w && top(w) != g_act && top(w)->shown && top(w)->win && !top(w)->msgonly && W(g_act)) { w64win *o = W(g_focus); top(w)->lastf = w; activate(top(w)); if (!W(w)) return o; setfocus(w); return o; }   /* the window around it becomes the active one */
+#endif
+    return setfocus(w); }
 U(GetFocus, void *, void) { return W(g_focus) && g_focus->tid == self() ? g_focus : 0; }
-U(GetActiveWindow, void *, void) { return W(g_focus) ? top(g_focus) : 0; }
+U(GetActiveWindow, void *, void) {
+#ifdef DAISY_W32
+    if (W(g_act)) return g_act;
+#endif
+    return W(g_focus) ? top(g_focus) : 0; }
 /* while another Mac program is in front, the foreground window is that program's frontmost window, as on Windows
    ("capture active window" from a global hotkey) */
 U(GetForegroundWindow, void *, void) { int front = 0; @autoreleasepool { NSRunningApplication *a = NSWorkspace.sharedWorkspace.frontmostApplication; if (a) front = a.processIdentifier; }
@@ -95,7 +106,35 @@ U(GetForegroundWindow, void *, void) { int front = 0; @autoreleasepool { NSRunni
 U(SetCapture, void *, void *h) { w64win *o = W(g_cap); g_cap = W(h); if (o && o != g_cap) wsend(o, 0x215, 0, (int64_t)h); return o; }
 U(ReleaseCapture, int, void) { w64win *o = W(g_cap); g_cap = 0; if (o) wsend(o, 0x215, 0, 0); return 1; }
 U(GetCapture, void *, void) { return W(g_cap); }
+#ifdef DAISY_W32
+/* Which window is the active one, told the way Windows tells it: the window that stops being active first, then the new one,
+   once each; WM_ACTIVATEAPP only when the active window is then another thread's, or another program's, to all the windows of
+   the two threads (Chessmaster's splash screen is on a thread of its own). It used to go out with every window shown or clicked. Chessmaster answers it by posting a message to each of its windows, and takes one
+   message every 10 ms: a menu waited more than a second, white, for its WM_PAINT. */
+static w64win *g_act; static uint32_t g_apptid;   /* g_apptid: the thread whose windows were last told that they are the active program's, 0 none */
+static void tellapp(uint32_t tid, int on) { if (!tid) return; w64win **a = malloc(sizeof *a * (g_nw + 1)); int n = 0; if (!a) return;
+    for (int i = 0; i < g_nw; i++) if (g_w[i] && !g_w[i]->parent && !g_w[i]->msgonly && g_w[i]->tid == tid) a[n++] = g_w[i];
+    for (int i = 0; i < n; i++) if (W(a[i])) { if (tid == self()) wsend(a[i], 0x1c, on, 0); else post(a[i], 0x1c, on, 0); }
+    free(a); }
+/* to: the window that becomes active, 0 for one that is not the program's. An owned window is also told that this one is now
+   in front of it: Chessmaster's menus close on that, and stayed on the screen without it. */
+static void unactive(w64win *o, w64win *to) {
+    if (!W(o) || o->dying) return; if (o->tid != self()) { post(o, 6, 0, (int64_t)to); return; }
+    wsend(o, 0x86, 0, 0); if (W(o)) wsend(o, 6, 0, (int64_t)to);
+    if (to && W(o) && W(to) && o->owner && o->shown) { uint8_t b[40] = {0}; memcpy(b, &o, 8); memcpy(b + 8, &to, 8); int32_t v[5] = {o->rx, o->ry, o->rw, o->rh, 0x13}; memcpy(b + 16, v, 20); wsend(o, 0x46, 0, (int64_t)b); }
+}
+static void setactive(w64win *t) {
+    if (!W(t)) return; w64win *o = W(g_act);
+    if (o != t || !g_apptid) { g_act = t; if (o != t) unactive(o, t); uint32_t was = g_apptid; g_apptid = t->tid; if (was != t->tid) { tellapp(was, 0); tellapp(t->tid, 1); } if (g_act != t || !W(t)) return; wsend(t, 0x86, 1, 0); if (W(t)) wsend(t, 6, 1, (int64_t)o); }
+    if (g_act != t || !W(t) || (W(g_focus) && top(g_focus) == t)) return;
+    w64win *f = W(t->lastf); if (!f || top(f) != t || !usable(f)) f = t; setfocus(f);
+}
+static void activate(w64win *t) { on_main(^{ [NSApp activateIgnoringOtherApps:YES]; [t->win makeKeyAndOrderFront:nil]; }); setactive(t); }
+#define ISACT(w) (g_act == (w))
+#else
+#define ISACT(w) 0
 static void activate(w64win *t) { on_main(^{ [NSApp activateIgnoringOtherApps:YES]; [t->win makeKeyAndOrderFront:nil]; }); w64win *f = W(t->lastf); if (!f || top(f) != t || !usable(f)) f = t; wsend(t, 6, 1, 0); if (!W(g_focus) || top(g_focus) != t) setfocus(f); }
+#endif
 U(SetForegroundWindow, int, void *h) { fwin *f_ = FWL(h); if (f_) { fw_activate(f_); return 1; } w64win *w = W(h); if (w && !w->parent && w->win && w->shown) activate(w); return 1; }
 U(SetActiveWindow, void *, void *h) { w64win *o = W(g_focus) ? top(g_focus) : 0; w_user32_SetForegroundWindow(h); return o; }
 
@@ -120,13 +159,13 @@ static void nccalc(w64win *w, int full) {
 }
 static void sized(w64win *w, int ow, int oh, int moved) { int cw, ch, x, y; if (w->rw != ow || w->rh != oh) nccalc(w, 1); csize(w, &cw, &ch); if (w->rw != ow || w->rh != oh) { invalall(w); } uint8_t b[40] = {0}; memcpy(b, &w, 8); int32_t v[5] = {w->rx, w->ry, w->rw, w->rh, 0x14 | (w->rw == ow && w->rh == oh ? 1 : 0) | (moved ? 0 : 2)}; memcpy(b + 16, v, 20); wsend(w, 0x47, 0, (int64_t)b); }
 static void relink(w64win *w, w64win *after) { w64win *p = w->parent; if (!p) return; w64win **q = &p->kid; while (*q && *q != w) q = &(*q)->next; if (*q) *q = w->next; if (after == (w64win *)1) { q = &p->kid; while (*q) q = &(*q)->next; } else if (after == 0 || (int64_t)after < 0) q = &p->kid; else { q = &p->kid; while (*q && *q != after) q = &(*q)->next; if (*q) q = &(*q)->next; } w->next = *q; *q = w; }
-static void showwin(w64win *o, int cmd);
+static void showwin(w64win *o, int cmd); static void mlayers(void);
 static void mkns(w64win *o, uint32_t style, uint32_t ex, int x, int y, int w, int h);
 static int setpos(w64win *w, void *after, int x, int y, int cx, int cy, uint32_t f) { if (!w) return 0; if (w->msgonly) return 1; if (trace()) fprintf(stderr, "win: pos %p %s %d,%d %dx%d %x\n", w, w->cls, x, y, cx, cy, f);
     uint8_t b[40] = {0}; memcpy(b, &w, 8); memcpy(b + 8, &after, 8); int32_t v[5] = {x, y, cx, cy, (int)f}; memcpy(b + 16, v, 20); if (!(f & 0x400)) wsend(w, 0x46, 0, (int64_t)b); memcpy(v, b + 16, 20); x = v[0]; y = v[1]; cx = v[2]; cy = v[3]; f = v[4]; if (cx < 0) cx = 0; if (cy < 0) cy = 0; int ow = w->rw, oh = w->rh, ox = w->rx, oy = w->ry; int vis = w->parent ? shown(w) : 0;
     int nx = f & 2 ? w->rx : x, ny = f & 2 ? w->ry : y, nw = f & 1 ? w->rw : cx, nh = f & 1 ? w->rh : cy; int mv = nx != ox || ny != oy, sz = nw != ow || nh != oh;
     if (w->parent) { if (vis && (mv || sz)) under(w); w->rx = nx; w->ry = ny; w->rw = nw; w->rh = nh; if (!(f & 4) && w->parent) { relink(w, after == (void *)-1 || after == (void *)-2 ? 0 : after); } if (vis && mv && !sz) invalall(w); }
-    else { if (!nw || !nh) { nw = imax(nw, 1); nh = imax(nh, 1); } w->rx = nx; w->ry = ny; w->rw = nw; w->rh = nh; if (w->win && !w->fs && (mv || sz)) { double H = w64_screen().height; NSRect c = NSMakeRect(nx, H - ny - nh, nw, nh); on_main(^{ [w->win setFrame:[w->win frameRectForContentRect:c] display:YES]; }); } if (!(f & 4) && w->win && w->shown && !w->veiled && !(f & 0x10)) on_main(^{ [w->win orderFront:nil]; }); }
+    else { if (!nw || !nh) { nw = imax(nw, 1); nh = imax(nh, 1); } w->rx = nx; w->ry = ny; w->rw = nw; w->rh = nh; if (w->win && !w->fs && (mv || sz)) { double H = w64_screen().height; NSRect c = NSMakeRect(nx, H - ny - nh, nw, nh); on_main(^{ if (nw > ow || nh > oh) seethrough(w->win); [w->win setFrame:[w->win frameRectForContentRect:c] display:YES]; }); if (sz) mlayers(); } if (!(f & 4) && w->win && w->shown && !w->veiled && !(f & 0x10)) on_main(^{ [w->win orderFront:nil]; }); }
     if (f & 0x80 && (w->parent ? w->style & 0x10000000 : w->shown)) { if (w->parent) { under(w); w->style &= ~0x10000000; } else showwin(w, 0); }
     /* SWP_FRAMECHANGED resizes only when the client area really changed (a border or scroll bar came or went): MFC
        frames it during WM_CREATE, and an unconditional WM_SIZE laid out WinMerge's splitter before it had its panes */
@@ -138,6 +177,11 @@ static int setpos(w64win *w, void *after, int x, int y, int cx, int cy, uint32_t
     same = !mv && !sz && !(f & 0x20) && f & 4 && !(f & 0x80) && (!(f & 0x40) || (w->parent ? w->style & 0x10000000 : w->shown));
 #endif
     if (mv || sz || f & 0x20) { sized(w, fc ? ow - 1 : ow, oh, mv); } else if (!same) wsend(w, 0x47, 0, (int64_t)b);
+#ifdef DAISY_W32
+    /* put in front without SWP_NOACTIVATE: it becomes the active window. Chessmaster's menu takes over this way from the submenu
+       it closes; without it the board became active, and no later click closed the menu. */
+    if (!w->parent && w->win && w->shown && !w->fs && !w->veiled && !(f & 0xd4) && ((int32_t)(int64_t)after == 0 || (int32_t)(int64_t)after == -1 || (int32_t)(int64_t)after == -2) && g_act != w && usable(w)) { activate(w); if (!W(w)) return 1; }
+#endif
     if (f & 0x40 && !(same && (f & 0x10 || (W(g_focus) && top(g_focus) == top(w))))) showwin(w, f & 0x10 ? 4 : 5); return 1; }
 U(SetWindowPos, int, void *h, void *a, int x, int y, int cx, int cy, uint32_t f) { return setpos(W(h), a, x, y, cx, cy, f); }
 U(MoveWindow, int, void *h, int x, int y, int cx, int cy, int r) { return setpos(W(h), 0, x, y, cx, cy, 0x14); }
@@ -153,11 +197,15 @@ U(BringWindowToTop, int, void *h) { fwin *f_ = FWL(h); if (f_) { fw_activate(f_)
 void w64_realize(void *h) { w64win *w = W(h); if (w && w->lazy) { w->lazy = 0; mkns(w, w->style, w->ex, w->rx, w->ry, w->rw, w->rh); } }
 int w64_is_window(void *h) { return W(h) != 0; }
 static void showwin(w64win *o, int cmd) { if (trace()) fprintf(stderr, "win: show %p %s %d\n", o, o->cls, cmd); if (o->msgonly) return; if (o->lazy && cmd) { o->lazy = 0; mkns(o, o->style, o->ex, o->rx, o->ry, o->rw, o->rh); } int was = o->parent ? (o->style & 0x10000000) != 0 : o->shown;
-    if (o->parent) { if ((cmd != 0) == was) return; wsend(o, 0x18, cmd != 0, 0); if (cmd) { o->style |= 0x10000000; o->shown = 1; invalall(o); under(o); } else { o->style &= ~0x10000000; o->shown = 0; under(o); if (W(g_focus) && (g_focus == o)) setfocus(o->parent); } return; }
-    if (!cmd) { if (!was) return; wsend(o, 0x18, 0, 0); o->shown = 0; o->style &= ~0x10000000; on_main(^{ [o->win orderOut:nil]; }); if (W(g_focus) && top(g_focus) == o) { w64win *ow = W(o->owner); if (ow && ow->shown) activate(ow); } return; }
+    if (o->parent) { if ((cmd != 0) == was) return; wsend(o, 0x18, cmd != 0, 0); if (cmd) { o->style |= 0x10000000; o->shown = 1; invalall(o); under(o); } else { o->style &= ~0x10000000; o->shown = 0; under(o); mlayers(); if (W(g_focus) && (g_focus == o)) setfocus(o->parent); } return; }
+    if (!cmd) { if (!was) return; wsend(o, 0x18, 0, 0); o->shown = 0; o->style &= ~0x10000000; on_main(^{ [o->win orderOut:nil]; }); if (ISACT(o) || (W(g_focus) && top(g_focus) == o)) { w64win *ow = W(o->owner); if (ow && ow->shown) activate(ow); } return; }
     int noact = cmd == 4 || cmd == 8 || (o->ex & 0x08000000) || ((o->style & 0x80000000) && !(o->style & 0xc00000) && (o->ex & 0x80)); if (!was) wsend(o, 0x18, 1, 0); on_main(^{ if (g_fs) fs_veil(g_fs); if (o->veiled) return; if (noact) [o->win orderFront:nil]; else { [NSApp activateIgnoringOtherApps:YES]; [o->win makeKeyAndOrderFront:nil]; } if (cmd == 3 && !o->win.zoomed && o->win.styleMask & NSWindowStyleMaskResizable) [o->win zoom:nil]; }); o->shown = 1; o->style |= 0x10000000; if (!was) { int cw, ch; csize(o, &cw, &ch); invalall(o); wsend(o, 5, cmd == 3 ? 2 : 0, (int64_t)ch << 16 | cw); poschanged(o); }
     /* a window is told once that it becomes active: Chessmaster shows its own again while it handles WM_ACTIVATEAPP, and was told without end */
+#ifdef DAISY_W32
+    if (!noact) setactive(o); }
+#else
     static __thread w64win *telling; if (!noact && telling != o) { w64win *up = telling; telling = o; wsend(o, 0x1c, 1, 0); wsend(o, 0x86, 1, 0); wsend(o, 6, 1, 0); if (!W(g_focus) || top(g_focus) != o) setfocus(o); telling = up; } }
+#endif
 U(ShowWindow, int, void *h, int c) { w64win *w = W(h); if (!w) return 0; int was = w->parent ? (w->style & 0x10000000) != 0 : w->shown; if (c == 6 || c == 7 || c == 2) { if (w->win) on_main(^{ [w->win miniaturize:nil]; }); return was; } showwin(w, c); return was; }
 U(ShowWindowAsync, int, void *h, int c) { return w_user32_ShowWindow(h, c); }
 U(AnimateWindow, int, void *h, uint32_t t, uint32_t f) { return w_user32_ShowWindow(h, f & 0x10000 ? 0 : 5) | 1; }
@@ -217,7 +265,7 @@ static void mlayers(void) {} static void mlgone(w64win *w) {}
 static NSUInteger smask(w64win *o, uint32_t style) { int cap = (style & 0xc00000) == 0xc00000 && !o->ownfr; return cap ? NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | (style & 0x20000 || !o->owner ? NSWindowStyleMaskMiniaturizable : 0) | (style & 0x40000 ? NSWindowStyleMaskResizable : 0) : style & 0x20000 ? NSWindowStyleMaskMiniaturizable : NSWindowStyleMaskBorderless; }   /* the Mac minimizes a window without a title bar only when its mask says so */
 typedef struct hm hm; static void setmenu(w64win *w, hm *m); static hm *loadmenu(void *inst, const uint16_t *id); static void destroywin(w64win *w);
 static void mkns(w64win *o, uint32_t style, uint32_t ex, int x, int y, int w, int h) { on_main(^{ @autoreleasepool { [NSApplication sharedApplication]; static int once; if (!once++) { [NSApp setActivationPolicy:w64_plugin_mode ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular]; [NSApp finishLaunching]; } NSUInteger mask = smask(o, style); int cap = (mask & NSWindowStyleMaskTitled) != 0; NSRect sf = [NSScreen mainScreen].frame;
-        o->win = [[W64Win alloc] initWithContentRect:NSMakeRect(x, sf.size.height - y - h, w, h) styleMask:mask backing:NSBackingStoreBuffered defer:NO]; W64View *v = [[W64View alloc] initWithFrame:NSMakeRect(0, 0, w, h)]; v.wantsLayer = YES; v.layer.contentsGravity = kCAGravityTopLeft; v.layer.geometryFlipped = NO; o->win.contentView = v; o->win.releasedWhenClosed = NO; o->win.acceptsMouseMovedEvents = YES; o->win.title = o->t16 ? ns(o->t16) : @""; if (o->owner || (style & 0x80000000 && !cap)) o->win.level = ex & 8 ? NSFloatingWindowLevel : o->owner ? NSModalPanelWindowLevel - 5 : NSNormalWindowLevel; if (!cap) o->win.hasShadow = YES; if (ex & 0x80000) o->win.alphaValue = o->la ? (o->la - 1) / 255.0 : 0;  W64Del *d = [W64Del new]; d->w = o; o->win.delegate = d; g_app = 1; } }); }
+        o->win = [[W64Win alloc] initWithContentRect:NSMakeRect(x, sf.size.height - y - h, w, h) styleMask:mask backing:NSBackingStoreBuffered defer:NO]; W64View *v = [[W64View alloc] initWithFrame:NSMakeRect(0, 0, w, h)]; v.wantsLayer = YES; v.layer.contentsGravity = kCAGravityTopLeft; v.layer.geometryFlipped = NO; o->win.contentView = v; o->win.releasedWhenClosed = NO; o->win.acceptsMouseMovedEvents = YES; o->win.title = o->t16 ? ns(o->t16) : @""; if (o->owner || (style & 0x80000000 && !cap)) o->win.level = ex & 8 ? NSFloatingWindowLevel : o->owner ? NSModalPanelWindowLevel - 5 : NSNormalWindowLevel; if (!cap) o->win.hasShadow = YES; if (ex & 0x80000) o->win.alphaValue = o->la ? (o->la - 1) / 255.0 : 0;  W64Del *d = [W64Del new]; d->w = o; o->win.delegate = d; g_app = 1; seethrough(o->win); } }); }
 static w64win *mkwin(const void *cn, int ansi, const void *title, uint32_t ex, uint32_t style, int x, int y, int w, int h, w64win *par, void *menu, void *inst, void *param) { wcls *c = findc(cn, ansi); if (!c) { char b[256]; cname(cn, ansi, b); fprintf(stderr, "win: no class %s\n", b); return 0; } int msgonly = par == (w64win *)-3; w64win *pw = msgonly ? 0 : W(par); int child = (style & 0x40000000) && pw; 
     w64win *o = calloc(1, sizeof *o); o->magic = 0x57363457; o->proc = c->p; o->cs = c->style; o->br = c->br; o->klass = (int)(c - g_wc); o->inst = inst; o->ansi = c->ansi; o->nx = c->extra; o->xb = calloc(1, c->extra + 64); snprintf(o->cls, 64, "%s", c->n); o->tid = self(); o->msgonly = msgonly; o->style = style & ~0x10000000; o->ex = ex; o->sbon[0] = !!(style & 0x100000); o->sbon[1] = !!(style & 0x200000); o->sb[0].max = o->sb[1].max = 100;
     if (title && (uint64_t)title > 0x10000) o->t16 = ansi ? w16(title) : wdup(title); if (child) o->id = (uint64_t)menu; int defd = 0; if (x == (int)0x80000000) { x = child ? 0 : 60; y = child ? 0 : 60; } if (w == (int)0x80000000) { w = child ? 0 : 1280; h = child ? 0 : 720; defd = 1; } if (!child && !msgonly && (w <= 0 || h <= 0)) { if (w <= 0) w = style & 0x80000000 || pw ? 1 : 1280; if (h <= 0) h = style & 0x80000000 || pw ? 1 : 720; } if (w < 0) w = 0; if (h < 0) h = 0; o->rx = x; o->ry = y; o->rw = w; o->rh = h; o->owner = child ? 0 : pw ? top(pw) : 0;
@@ -237,7 +285,10 @@ static w64win *mkwin(const void *cn, int ansi, const void *title, uint32_t ex, u
 U(CreateWindowExA, void *, uint32_t ex, const char *c, const char *t, uint32_t st, int x, int y, int w, int h, void *p, void *m, void *i, void *pr) { return mkwin(c, 1, t, ex, st, x, y, w, h, p, m, i, pr); }
 U(CreateWindowExW, void *, uint32_t ex, const uint16_t *c, const uint16_t *t, uint32_t st, int x, int y, int w, int h, void *p, void *m, void *i, void *pr) { return mkwin(c, 0, t, ex, st, x, y, w, h, p, m, i, pr); }
 void w64_surface_gone(void *);
-static void destroywin(w64win *w) { if (!W(w) || w->dying) return; w->dying = 1; mlgone(w); if (g_fs == w) { g_fs = 0; on_main(^{ fs_veil(0); [NSApp setPresentationOptions:NSApplicationPresentationDefault]; }); } if (trace()) fprintf(stderr, "win: destroy %p %s\n", w, w->cls); if (w->parent && !(w->ex & 4)) wsend(w->parent, 0x210, 2 | (w->id & 0xffff) << 16, (int64_t)w); if (!w->parent && w->shown && W(g_focus) && top(g_focus) == w) { w64win *ow = W(w->owner); if (ow && ow->shown) { ow->style &= ~0; activate(ow); } } for (int i = 0; i < g_nw; i++) if (g_w[i] && g_w[i]->owner == w && g_w[i] != w) destroywin(g_w[i]); if (g_focus == w) g_focus = 0; if (trace()) fprintf(stderr, "win: WM_DESTROY %p proc %p tid %u self %u\n", w, (void *)w->proc, w->tid, self()); wsend(w, 2, 0, 0); while (w->kid) { w64win *k = w->kid; destroywin(k); if (w->kid == k) w->kid = k->next; } wsend(w, 0x82, 0, 0); if (w->parent) { if (shown(w)) under(w); w64win **q = &w->parent->kid; while (*q && *q != w) q = &(*q)->next; if (*q) *q = w->next; } else if (w->win) { NSWindow *nw = w->win; on_main(^{ [nw orderOut:nil]; }); w64_surface_gone(w); }
+static void destroywin(w64win *w) { if (!W(w) || w->dying) return; w->dying = 1; mlgone(w); if (g_fs == w) { g_fs = 0; on_main(^{ fs_veil(0); [NSApp setPresentationOptions:NSApplicationPresentationDefault]; }); } if (trace()) fprintf(stderr, "win: destroy %p %s\n", w, w->cls); if (w->parent && !(w->ex & 4)) wsend(w->parent, 0x210, 2 | (w->id & 0xffff) << 16, (int64_t)w); if (!w->parent && w->shown && (ISACT(w) || (W(g_focus) && top(g_focus) == w))) { w64win *ow = W(w->owner); if (ow && ow->shown) { ow->style &= ~0; activate(ow); } } for (int i = 0; i < g_nw; i++) if (g_w[i] && g_w[i]->owner == w && g_w[i] != w) destroywin(g_w[i]); if (g_focus == w) g_focus = 0; if (trace()) fprintf(stderr, "win: WM_DESTROY %p proc %p tid %u self %u\n", w, (void *)w->proc, w->tid, self()); wsend(w, 2, 0, 0); while (w->kid) { w64win *k = w->kid; destroywin(k); if (w->kid == k) w->kid = k->next; } wsend(w, 0x82, 0, 0); if (w->parent) { if (shown(w)) under(w); w64win **q = &w->parent->kid; while (*q && *q != w) q = &(*q)->next; if (*q) *q = w->next; } else if (w->win) { NSWindow *nw = w->win; on_main(^{ [nw orderOut:nil]; }); w64_surface_gone(w); }
+#ifdef DAISY_W32
+    if (g_act == w) g_act = 0;
+#endif
     if (g_focus == w) g_focus = 0; if (g_cap == w) g_cap = 0; if (g_car.w == w) g_car.w = 0; pthread_mutex_lock(&g_cm); for (int i = 0; i < g_nw; i++) if (g_w[i] == w) g_w[i] = 0; pthread_mutex_unlock(&g_cm); pthread_mutex_lock(&g_m); for (int i = 0; i < 256; i++) if (g_tm[i].ms && g_tm[i].w == w) g_tm[i].ms = 0; for (uint32_t i = g_qr; i != g_qw; i++) if (g_q[i % 4096].h == w) { g_q[i % 4096].h = 0; g_q[i % 4096].m = 0; } pthread_mutex_unlock(&g_m); w->magic = 0; w->proc = 0; }
 U(DestroyWindow, int, void *h) { if (!W(h)) return 0; destroywin(W(h)); return 1; }
 /* The desktop window: a real handle (Qt wraps it for its Desktop widget and gives up on 0), with no Mac window of
@@ -373,7 +424,15 @@ static void setcur(w64win *w, int ht, uint32_t m) { wsend(w, 0x20, (uint64_t)w, 
 static struct { w64win *w; } g_leave;
 /* turns a queued top-window mouse or key message into the one the program sees; 0 = swallowed */
 static int fix(msg64 *o) { w64win *t = o->h; if (o->m == 0x7fe1) { if (!W(t)) return 0; int32_t r[4] = {(int32_t)(o->w >> 32), (int32_t)o->w, (int32_t)(o->l >> 32), (int32_t)o->l}; int ow = t->rw, oh = t->rh, ox = t->rx, oy = t->ry; t->rx = r[0]; t->ry = r[1]; t->rw = r[2]; t->rh = r[3]; if (ow != r[2] || oh != r[3] || ox != r[0] || oy != r[1]) sized(t, ow, oh, ox != r[0] || oy != r[1]); return 0; }
-    if (o->m == 0x7fe0) { if (!W(t)) return 0; if (!usable(t)) { for (int i = 0; i < g_nw; i++) if (g_w[i] && g_w[i]->owner == t && g_w[i]->shown && usable(g_w[i])) { activate(g_w[i]); break; } return 0; } wsend(t, 0x1c, 1, 0); wsend(t, 0x86, 1, 0); wsend(t, 6, 1, 0); if (!W(g_focus) || top(g_focus) != t) { w64win *f = W(t->lastf); if (!f || top(f) != t || !usable(f)) f = t; setfocus(f); } return 0; }
+    if (o->m == 0x7fe0) { if (!W(t)) return 0;
+#ifdef DAISY_W32
+        if (o->w) { w64win *a = W(g_act); g_act = 0; unactive(a, 0); if (o->w == 1) { uint32_t was = g_apptid; g_apptid = 0; tellapp(was, 0); } return 0; }   /* the keyboard went to another program (1), or to a Mac window of ours */
+#endif
+        if (!usable(t)) { for (int i = 0; i < g_nw; i++) if (g_w[i] && g_w[i]->owner == t && g_w[i]->shown && usable(g_w[i])) { activate(g_w[i]); break; } return 0; }
+#ifdef DAISY_W32
+        if (t->win.isKeyWindow) setactive(t); return 0;   /* not when another has taken its place since */
+#endif
+        wsend(t, 0x1c, 1, 0); wsend(t, 0x86, 1, 0); wsend(t, 6, 1, 0); if (!W(g_focus) || top(g_focus) != t) { w64win *f = W(t->lastf); if (!f || top(f) != t || !usable(f)) f = t; setfocus(f); } return 0; }
     if (!o->h || !W(o->h)) return o->h == 0; if (o->m >= 0x100 && o->m <= 0x108) { if (!t->parent && W(g_focus) && o->m <= 0x105 && top(g_focus) == t && g_focus->tid == self()) o->h = g_focus; if (!usable(o->h)) return 0; return 1; }
     if (o->m < 0x200 || o->m > 0x20e || t->parent) return 1; int big = o->m == 0x20a || o->m == 0x20e; int x = (int16_t)o->l, y = (int16_t)(o->l >> 16); w64win *c = W(g_cap); w64win *k = c && top(c) == t ? c : c ? c : (t->kid ? kidat(t, x, y) : t); if (!usable(k)) { if (o->m == 0x201 && !usable(top(k))) for (int i = 0; i < g_nw; i++) if (g_w[i] && g_w[i]->owner == top(k) && g_w[i]->shown && usable(g_w[i])) { w64win *z = g_w[i]; on_main(^{ [z->win makeKeyAndOrderFront:nil]; }); } return 0; } int ht = c ? 1 : nchit(k, x, y); int sx = x + t->rx, sy = y + t->ry;
 #ifdef DAISY_W32
@@ -386,7 +445,16 @@ static int fix(msg64 *o) { w64win *t = o->h; if (o->m == 0x7fe1) { if (!W(t)) re
     if (ask) { int64_t q = wsend(k, 0x84, 0, (int64_t)((uint32_t)(uint16_t)sy << 16 | (uint16_t)sx)); if (q > 1) ht = (int)q; }
     if (o->m == 0x200 && g_hov != k) { w64win *p = W(g_hov); g_hov = k; if (p && p->trk) { p->trk = 0; wsend(p, 0x2a3, 0, 0); } if (!W(k)) return 0; } if (!big && !c && o->m != 0x202) setcur(k, ht, o->m);
     if (o->m == 0x203 && !(k->cs & 8) && ht == 1) o->m = 0x201; if (o->m == 0x206 && !(k->cs & 8)) o->m = 0x204;
-    if ((o->m == 0x201 || o->m == 0x204 || o->m == 0x207) && k->parent && !c) { int64_t ma = wsend(k, 0x21, (uint64_t)t, ht | (int64_t)o->m << 16); if (ma == 2 || ma == 4) return 0; for (w64win *p = k; p->parent; p = p->parent) if (!(p->ex & 4)) wsend(p->parent, 0x210, o->m, (int64_t)((uint32_t)(uint16_t)y << 16 | (uint16_t)x)); if (!W(k)) return 0; }
+#ifdef DAISY_W32
+    /* a press makes its window the active one before the program sees the press. The Mac says so after it (0x7fe0), and
+       Chessmaster's menu bar then took the press with its menu still open, and opened none at the next one. */
+    int press = !c && (o->m == 0x201 || o->m == 0x203 || o->m == 0x204 || o->m == 0x206 || o->m == 0x207 || o->m == 0x209); int64_t mact = press && !k->parent ? wsend(k, 0x21, (uint64_t)t, ht | (int64_t)o->m << 16) : 0; if (mact == 2 || mact == 4) return 0; if (!W(k)) return 0;
+#define TOFRONT(ma) if (press && g_act != t && (ma) != 3 && usable(t)) { setactive(t); if (!W(k)) return 0; }
+    if (!k->parent) { TOFRONT(mact) }
+#else
+#define TOFRONT(ma)
+#endif
+    if ((o->m == 0x201 || o->m == 0x204 || o->m == 0x207) && k->parent && !c) { int64_t ma = wsend(k, 0x21, (uint64_t)t, ht | (int64_t)o->m << 16); if (ma == 2 || ma == 4) return 0; TOFRONT(ma) for (w64win *p = k; p->parent; p = p->parent) if (!(p->ex & 4)) wsend(p->parent, 0x210, o->m, (int64_t)((uint32_t)(uint16_t)y << 16 | (uint16_t)x)); if (!W(k)) return 0; }
     o->h = k; o->x = sx; o->y = sy; if (big) { o->l = (int64_t)(int32_t)((uint32_t)(uint16_t)sy << 16 | (uint16_t)sx); return 1; } if (ht != 1) { o->l = (int64_t)(int32_t)((uint32_t)(uint16_t)sy << 16 | (uint16_t)sx); o->m = o->m - 0x200 + 0xa0; o->w = ht; return 1; }
     int a, b; co(k, &a, &b); w64win *kt = top(k); if (kt != t) { x += t->rx - kt->rx; y += t->ry - kt->ry; } o->l = (int64_t)(int32_t)((uint32_t)(uint16_t)(y - b) << 16 | (uint16_t)(x - a)); return 1; }
 U(TrackMouseEvent, int, const uint8_t *p) { w64win *w = W(P64(p, 8)); if (w && I32(p, 4) & 2) w->trk = !(I32(p, 4) & 0x80000000); return 1; }
@@ -450,7 +518,8 @@ static int wantpaint(uint32_t lo, uint32_t hi) { return (!lo && !hi) || (lo <= 0
 static int peek(msg64 *o, w64win *w, uint32_t lo, uint32_t hi, uint32_t rm) { pump(0); if (taken(o, w, lo, hi, rm & 1)) return 1; if ((!lo || (lo <= 0x113 && hi >= 0x113)) && due(o, w)) return 1; if (wantpaint(lo, hi) && paintmsg(o, w)) return 1; blink(0); mlayers(); w64_surface_flush(); return 0; }
 static int get(msg64 *o, w64win *w, uint32_t lo, uint32_t hi) { for (;;) { drain(); if (taken(o, w, lo, hi, 1)) break; if ((!lo || (lo <= 0x113 && hi >= 0x113)) && due(o, w)) break; if (wantpaint(lo, hi) && paintmsg(o, w)) break; blink(0); mlayers(); w64_surface_flush(); pump(1); } return o->m != 0x12; }
 /* the next untranslated message of this thread, for drag loops */
-static int nextraw(msg64 *o) { drain(); if (take(o, 0, 0x200, 0x20e, 1)) return 1; if (take(o, 0, 0x7fe0, 0x7fe1, 1)) { if (o->m < 0x7fe0) return 1; fix(o); return 0; } blink(0); mlayers(); w64_surface_flush(); pump(1); return 0; }
+static int nextraw(msg64 *o) { drain(); if (take(o, 0, 0x200, 0x20e, 1) || take(o, 0, 0x7fe0, 0x7fe1, 1)) { if (o->m < 0x7fe0) return 1; fix(o); return 0; }   /* our own two come out of every take(): a drag used to swallow the one that says the window became the active one */
+    blink(0); mlayers(); w64_surface_flush(); pump(1); return 0; }
 static int64_t disp(msg64 *m) { if (m->m == 0x113 && m->l) { GCALL(int, (WINAPI64 void (*)(void *, uint32_t, uint64_t, uint32_t))m->l, 4, m->h, 0x113, m->w, m->t); return 0; } if (!W(m->h)) return 0; return wsend(m->h, m->m, m->w, m->l); }
 U(PeekMessageA, int, msg64 *o, void *w, uint32_t a, uint32_t b, uint32_t r) { return peek(o, w, a, b, r); }
 U(PeekMessageW, int, msg64 *o, void *w, uint32_t a, uint32_t b, uint32_t r) { return peek(o, w, a, b, r); }

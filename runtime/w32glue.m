@@ -785,6 +785,7 @@ void w64_client_size(void *p, int *a, int *b);
 void w64_realize(void *h);
 int w64_is_window(void *h);
 void *w64_child_layer(void *h); int w64_child_size(void *h, int *cw, int *ch);
+void w64_opaque(NSWindow *n);
 CAMetalLayer *pe2_window_layer(uint32_t h) {
     w64_realize(P(h));
     NSView *v = w64_view(P(h));
@@ -798,7 +799,7 @@ CAMetalLayer *pe2_window_layer(uint32_t h) {
     }
     __block CAMetalLayer *ly = nil;
     void (^b)(void) = ^{ if ([v.layer isKindOfClass:[CAMetalLayer class]]) { ly = (CAMetalLayer *)v.layer; return; } ly = [CAMetalLayer layer];
-        [CATransaction begin]; [CATransaction setDisableActions:YES]; v.layer = ly; v.wantsLayer = YES; [CATransaction commit]; };
+        [CATransaction begin]; [CATransaction setDisableActions:YES]; v.layer = ly; v.wantsLayer = YES; [CATransaction commit]; w64_opaque(v.window); };
     if (pthread_main_np()) b(); else dispatch_sync(dispatch_get_main_queue(), b);
     return ly;
 }

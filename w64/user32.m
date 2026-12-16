@@ -34,6 +34,15 @@ static void u32err(uint32_t e) { uint8_t *t = w64_teb(); if (!t) return;
 static int g_tcur_on; static int32_t g_tcur[2];   /* a test run's pointer (the test hook's "c"): the real one stays where the user has it */
 /* Cocoa lives on the Mac main thread; the program runs on its own threads */
 static void on_main(void (^b)(void)) { if (pthread_main_np()) b(); else dispatch_sync(dispatch_get_main_queue(), b); }
+/* A window shown, or made larger, before the program has drawn it: the Mac fills it with white, Windows leaves what was on
+   the screen. It is see-through there until its picture comes (draw.h show), or for three seconds if none does. */
+void w64_opaque(NSWindow *n) { if (n && !n.opaque) { n.opaque = YES; n.backgroundColor = [NSColor windowBackgroundColor]; [n invalidateShadow]; } }   /* main thread */
+static void seethrough(NSWindow *n) {   /* main thread */
+#ifdef DAISY_W32
+    if (!n || !n.opaque) return; n.opaque = NO; n.backgroundColor = [NSColor clearColor];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ w64_opaque(n); });
+#endif
+}
 /* The Mac main thread waits for messages inside Cocoa (main_pump: nextEventMatchingMask for up to 10 ms), where a
    condition broadcast never reaches it: each message another thread posted or sent to it waited out the rest of the
    10 ms (1000 Control.Invoke calls from a worker took 10 s). A message for it now wakes it with an application-defined
@@ -43,7 +52,9 @@ static void wake_main(void) { if (pthread_main_np() == 1) return; CFRunLoopWakeU
     @autoreleasepool { NSEvent *e = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0x5744 data1:0 data2:0]; if (e) [NSApp postEvent:e atStart:NO]; else __atomic_store_n(&g_wakeq, 0, __ATOMIC_RELEASE); } }
 static void wake_for(uint32_t tid) { if (!tid || tid == g_main_tid) wake_main(); }
 static void postt(uint32_t tid, w64win *w, uint32_t m, uint64_t wp, int64_t lp) { wake_for(tid); pthread_mutex_lock(&g_m); if (g_qw - g_qr < 4096) { g_qt[g_qw % 4096] = tid; msg64 *x = &g_q[g_qw++ % 4096]; x->h = w; x->m = m; x->w = wp; x->l = lp; x->t = (uint32_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); x->x = (int)g_mx; x->y = (int)g_my; } else fprintf(stderr, "user32: message queue full\n"); pthread_cond_broadcast(&g_qc); pthread_mutex_unlock(&g_m); void w64_wake(void); w64_wake(); }
-static void post(w64win *w, uint32_t m, uint64_t wp, int64_t lp) { if (w && m == 0x200) { pthread_mutex_lock(&g_m); for (uint32_t i = g_qr; i != g_qw; i++) { msg64 *x = &g_q[i % 4096]; if (x->h == w && x->m == m && (i + 1 == g_qw)) { x->w = wp; x->l = lp; x->x = (int)g_mx; x->y = (int)g_my; pthread_mutex_unlock(&g_m); return; } } pthread_mutex_unlock(&g_m); } postt(w ? w->tid : self(), w, m, wp, lp); }
+/* a mouse move replaces the one still waiting, also behind messages that are not input: a program that takes few messages
+   a second must not follow the pointer step by step, long after it stopped */
+static void post(w64win *w, uint32_t m, uint64_t wp, int64_t lp) { if (w && m == 0x200) { pthread_mutex_lock(&g_m); for (uint32_t i = g_qw; i != g_qr; i--) { msg64 *x = &g_q[(i - 1) % 4096]; if (x->h == w && x->m == m) { x->w = wp; x->l = lp; x->x = (int)g_mx; x->y = (int)g_my; pthread_mutex_unlock(&g_m); return; } if ((x->m >= 0x100 && x->m <= 0x20e) || x->m == 0xff) break; } pthread_mutex_unlock(&g_m); } postt(w ? w->tid : self(), w, m, wp, lp); }
 static int quit_take(uint32_t me, int rm, int *code); W64_LINK WINAPI64 void w_user32_PostQuitMessage(int c);
 /* a message sent to another thread's window runs on that thread, when it next looks at its messages */
 typedef struct sreq { struct sreq *next; w64win *w; uint32_t m; uint64_t wp; int64_t lp, res; int done, abandoned; } sreq; static sreq *g_sr;
@@ -79,12 +90,18 @@ static void d3dcur_rects(NSView *v), fs_map(w64win *w), fs_toggle(w64win *w);
 - (BOOL)canBecomeKeyWindow { return YES; }
 - (BOOL)canBecomeMainWindow { return YES; }
 @end
+static w64win *of(NSWindow *n);
 @interface W64Del : NSObject <NSWindowDelegate> { @public w64win *w; } @end
 @implementation W64Del
 - (BOOL)windowShouldClose:(id)s { post(w, 0x10, 0, 0); return NO; }
 - (void)windowDidBecomeKey:(id)n { void w64_bar(w64win *); w64_bar(w); post(w, 0x7fe0, 0, 0); }
 - (void)quitw:(id)s { post(w, 0x10, 0, 0); }
-- (void)windowDidResignKey:(id)n { memset(g_key, 0, 256); post(w, 6, 0, 0); if (![NSApp isActive]) post(w, 0x1c, 0, 0); }
+- (void)windowDidResignKey:(id)n { memset(g_key, 0, 256);
+#ifdef DAISY_W32
+    /* told once it is known where the keyboard went: another window of the program's tells its own story (win.h setactive) */
+    w64win *o = w; dispatch_async(dispatch_get_main_queue(), ^{ if (![NSApp isActive]) post(o, 0x7fe0, 1, 0); else if (!of(NSApp.keyWindow)) post(o, 0x7fe0, 2, 0); }); return;
+#endif
+    post(w, 6, 0, 0); if (![NSApp isActive]) post(w, 0x1c, 0, 0); }
 - (void)moved { if (w->fs) { fs_map(w); return; } NSRect c = [w->win contentRectForFrameRect:w->win.frame]; int x = c.origin.x, y = w64_screen().height - c.origin.y - c.size.height; post(w, 0x7fe1, (uint64_t)(uint32_t)x << 32 | (uint32_t)y, (int64_t)((uint64_t)(uint32_t)(int)c.size.width << 32 | (uint32_t)(int)c.size.height)); }
 - (void)windowDidResize:(id)n { [self moved]; }
 - (void)windowDidMove:(id)n { [self moved]; }
@@ -179,7 +196,7 @@ static void fs_veil(w64win *g) {   /* main thread; g 0: no display mode */
         v->veiled = on; if (v->shown) { if (on) [v->win orderOut:nil]; else [v->win orderFront:nil]; } }
 }
 static void fs_place(w64win *w) {   /* main thread */
-    NSWindow *n = w->win; NSScreen *s = n.screen ?: [NSScreen mainScreen]; CALayer *ly = n.contentView.layer; ly.contentsGravity = kCAGravityResizeAspect; ly.backgroundColor = CGColorGetConstantColor(kCGColorBlack); n.backgroundColor = [NSColor blackColor];
+    NSWindow *n = w->win; NSScreen *s = n.screen ?: [NSScreen mainScreen]; CALayer *ly = n.contentView.layer; n.opaque = YES; ly.contentsGravity = kCAGravityResizeAspect; ly.backgroundColor = CGColorGetConstantColor(kCGColorBlack); n.backgroundColor = [NSColor blackColor];
     NSRect f = s.frame;
     if (g_fswin) {
         [NSApp setPresentationOptions:NSApplicationPresentationDefault]; n.styleMask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
@@ -471,7 +488,9 @@ U(PostThreadMessageA, int, uint32_t t, uint32_t m, uint64_t a, int64_t b) { retu
 U(IsWindowUnicode, int, void *w) { w64win *x = W(w); return x ? !x->ansi : 0; }
 U(SetCursorA, int, void *c) { return 0; }
 
-U(GetWindowPlacement, int, w64win *w, uint8_t *o) { memset(o + 4, 0, 40); o[8] = 1; int32_t q[4]; w_user32_GetWindowRect(w, q); memcpy(o + 28, q, 16); return 1; }
+/* the place of a child window is in its parent's client area, not on the screen: Chessmaster reads it and puts it back each
+   time it draws its "Apparence" window, whose list went further away each time, without end */
+U(GetWindowPlacement, int, w64win *w, uint8_t *o) { memset(o + 4, 0, 40); o[8] = 1; int32_t q[4]; if (W(w) && w->parent) { q[0] = w->rx; q[1] = w->ry; q[2] = w->rx + w->rw; q[3] = w->ry + w->rh; } else w_user32_GetWindowRect(w, q); memcpy(o + 28, q, 16); return 1; }
 U(SetWindowPlacement, int, w64win *w, const uint8_t *p) { int32_t sc, q[4]; memcpy(&sc, p + 8, 4); memcpy(q, p + 28, 16); if (q[2] > q[0] && q[3] > q[1]) w_user32_SetWindowPos(w, 0, q[0], q[1], q[2] - q[0], q[3] - q[1], 4); w_user32_ShowWindow(w, sc); return 1; }
 U(SetRect, int, int32_t *r, int a, int b, int c, int d) { r[0] = a; r[1] = b; r[2] = c; r[3] = d; return 1; }
 U(SetRectEmpty, int, int32_t *r) { memset(r, 0, 16); return 1; }

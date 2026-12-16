@@ -12,6 +12,11 @@ CC_A64 = ['clang', '-target', 'arm64-apple-macos13']
 import functools
 
 
+# Libraries by another name: .mfx a Clickteam Fusion extension (tools/clickteam.py takes them out of the program), .asi a
+# codec of the Miles Sound System, which mss32.dll looks for in its own folder (without mssmp3.asi the lessons of
+# Chessmaster, read aloud from MP3, were silent), .act a plug-in of Chessmaster's, named by the program.
+LIBS = ('.dll', '.mfx', '.asi', '.act')
+
 @functools.lru_cache(maxsize=8)
 def lib_index(gamedir):
     """the program's libraries by file name: its own folder first, then folders below it (a Source engine game keeps
@@ -23,7 +28,7 @@ def lib_index(gamedir):
         if depth >= 3: dirs[:] = []; continue
         dirs[:] = sorted(d for d in dirs if d.lower() not in ('x64', 'linux64', 'osx64', '_commonredist', 'redist', 'sdk'))
         for f in sorted(files):
-            if f.lower().endswith(('.dll', '.exe', '.mfx')) and (f.lower() not in idx or idx[f.lower()][0] > depth):
+            if f.lower().endswith(LIBS + ('.exe',)) and (f.lower() not in idx or idx[f.lower()][0] > depth):
                 idx[f.lower()] = (depth, os.path.join(root, f))
     return {k: v[1] for k, v in idx.items()}
 
@@ -122,7 +127,6 @@ def auto_modules(gamedir, exe, beside=True):
     running). Returns (needed, optional): a library that is only named may fail to rewrite without stopping the build."""
     sys.path.insert(0, HERE); from pe2mac.rewrite import PE
     import struct
-    # .mfx = a Clickteam Fusion extension, a DLL by another name (tools/clickteam.py takes them out of the program)
     idx = lib_index(gamedir)
     try: packed = [l.strip().lower() for l in open(os.path.join(gamedir, '.daisy-packed')) if l.strip()]
     except OSError: packed = []
@@ -143,7 +147,7 @@ def auto_modules(gamedir, exe, beside=True):
         for d in imports(idx[k]):
             if d in idx and d not in seen and d != 'dbghelp.dll' and is32(idx[d]): seen.add(d); need.append(d); q.append(d)
         for d in sorted(idx):
-            if d.endswith('.dll') and d not in seen and d != 'dbghelp.dll' and is32(idx[d]) and (d.encode() in raw or d.encode('utf-16le') in raw or d[:-4].encode() + b'\0' in raw):
+            if d.endswith(('.dll', '.act')) and d not in seen and d != 'dbghelp.dll' and is32(idx[d]) and (d.encode() in raw or d.encode('utf-16le') in raw or d[:-4].encode() + b'\0' in raw):
                 seen.add(d); opt.append(d); q.append(d)
     for d in packed:     # loaded by a path the program makes while running: named nowhere in its bytes
         if d in idx and d not in seen and d.endswith(('.dll', '.mfx')) and is32(idx[d]): seen.add(d); opt.append(d)
@@ -151,7 +155,7 @@ def auto_modules(gamedir, exe, beside=True):
     # ("stdshader_" + the Direct3D level), so Alien Swarm never found stdshader_dx9.dll and drew nothing
     dirs = {os.path.dirname(idx[k]) for k in seen if k in idx} if beside else ()   # a companion program: those are the main program's
     for d in sorted(idx):
-        if d.endswith('.dll') and d not in seen and d != 'dbghelp.dll' and os.path.dirname(idx[d]) in dirs and is32(idx[d]):
+        if d.endswith(('.dll', '.asi') if 'mss32.dll' in seen else '.dll') and d not in seen and d != 'dbghelp.dll' and os.path.dirname(idx[d]) in dirs and is32(idx[d]):
             seen.add(d); opt.append(d)
     # A plug-in links against the program's own library and is found by scanning a folder while running (VLC:
     # 365 plugins\<kind>\lib*_plugin.dll import libvlccore.dll; none was converted and VLC said "no plugins were

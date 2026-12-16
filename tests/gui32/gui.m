@@ -115,8 +115,50 @@ static void mousehooks(void) {
     for (int i = 0; i < 2; i++) { post(h, 0x200, 0, 9 << 16 | 7); post(h, 0x202, 0, 9 << 16 | 7); while (w_user32_PeekMessageA(&m, 0, 0, 0, 1)) w_user32_DispatchMessageA(&m); if (!i) { chk(hooked == 2, "a WH_MOUSE hook sees the mouse messages", hooked); chk(seen == 1, "and can keep one", seen); w_user32_UnhookWindowsHookEx(k); } }
     chk(hooked == 2 && seen == 5, "until it is taken off", seen); w_user32_DestroyWindow(h);
 }
+static int sets, setc, vpos = -1; static void *obtn;
+static WINAPI64 int64_t over_button(void *h, uint32_t m, uint64_t wp, int64_t lp) { if (m == 0xf3) sets++; if (m == 0xf1) setc += 1 + 10 * (int)wp; return w_user32_CallWindowProcA(obtn, h, m, wp, lp); }
+static void click(void *h) { w_user32_SendMessageA(h, 0x201, 1, 5 << 16 | 5); w_user32_SendMessageA(h, 0x202, 0, 5 << 16 | 5); }
+static void controls(void) {
+    void *top = mk("framed", 0x80000000, 400, 300, 0); reg("OverButton", over_button, "BUTTON");
+    /* what a click does to a button is told to the class made over it */
+    void *c = mk("OverButton", 0x50000003, 100, 20, top); click(c); chk(sets == 2 && setc == 11, "a check box sends itself BM_SETSTATE and BM_SETCHECK", setc);
+    setc = 0; click(c); chk(setc == 1 && w_user32_SendMessageA(c, 0xf0, 0, 0) == 0, "and is unchecked by the next click", setc);
+    void *a = mk("OverButton", 0x50020009, 100, 20, top), *b = mk("OverButton", 0x50000009, 100, 20, top); click(a); setc = 0; click(b);
+    chk(setc == 12 && !w_user32_SendMessageA(a, 0xf0, 0, 0) && w_user32_SendMessageA(b, 0xf0, 0, 0) == 1, "one radio button of a group", setc);
+    /* a trackbar says where its parts are */
+    int32_t r[4], q[4]; void *t = mk("msctls_trackbar32", 0x50000001, 216, 20, top); w_user32_SendMessageA(t, 0x406, 0, 10 << 16); w_user32_SendMessageA(t, 0x405, 1, 5); memset(r, 0x55, 16); memset(q, 0x55, 16);
+    w_user32_SendMessageA(t, 0x419, 0, (int64_t)r); w_user32_SendMessageA(t, 0x41a, 0, (int64_t)q); chk(r[0] == 101 && r[2] == 116 && r[1] >= 0 && r[3] <= 20, "TBM_GETTHUMBRECT", r[0]); chk(q[0] == 8 && q[2] == 208 && q[3] > q[1], "TBM_GETCHANNELRECT", q[2]);
+    chk(w_user32_SendMessageA(t, 0x410, 0, 0) == 11, "TBM_GETNUMTICS", w_user32_SendMessageA(t, 0x410, 0, 0));
+    /* a child's place is its parent's, read and put back */
+    void *k = w_user32_CreateWindowExA(0, "lazykid", "", 0x50000000, 20, 30, 40, 50, top, 0, 0, 0); uint8_t wp[44] = {44}; w_user32_GetWindowPlacement(k, wp); memcpy(r, wp + 28, 16); chk(r[0] == 20 && r[1] == 30 && r[2] == 60 && r[3] == 80, "GetWindowPlacement of a child", r[0]);
+    w_user32_SetWindowPlacement(k, wp); chk(W(k)->rx == 20 && W(k)->ry == 30, "put back where it was", W(k)->rx);
+    /* the place in WM_VSCROLL is 16 bits, whatever is above */
+    void *e = mk("OverEdit", 0x50000004, 120, 100, top); char s[400] = ""; for (int i = 0; i < 40; i++) strcat(s, "ligne\r\n"); w_user32_SetWindowTextA(e, s); w_user32_SendMessageA(e, 0x115, 0x7000030004, 0); chk(((edt *)W(e)->ctl)->topl == 3, "SB_THUMBPOSITION", ((edt *)W(e)->ctl)->topl);
+    w_user32_SendMessageA(e, 0x115, 0x270004, 0); edt *x = W(e)->ctl; int32_t cr[4]; chk(x->topl == ecount(x) - crect(W(e), cr)[3] / lineh(W(e)), "the last page is full", x->topl);
+    w_user32_DestroyWindow(top);
+}
+static char said[256];   /* what the two windows are told, as it comes */
+static WINAPI64 int64_t told(void *h, uint32_t m, uint64_t wp, int64_t lp) {
+    const char *t = m == 0x1c ? (wp ? "P" : "p") : m == 6 ? (wp & 0xffff ? "A" : "a") : m == 0x46 && W(h)->owner && ((uint32_t *)lp)[8] == 0x13 ? "z" : m == 0x201 ? "!" : 0;
+    if (t) { strcat(said, t); if (m == 6 || m == 0x46) strcat(said, W(h)->owner ? "2" : "1"); } return w_user32_DefWindowProcA(h, m, wp, lp); }
+static void pumpfor(int ms) { msg64 m; uint64_t t = nowms() + ms; while (nowms() < t) { while (w_user32_PeekMessageA(&m, 0, 0, 0, 1)) w_user32_DispatchMessageA(&m); usleep(5000); } }
+static void activation(void) {
+    reg("told", told, 0); void *a = mk("told", 0x80000000, 200, 100, 0); w_user32_ShowWindow(a, 5); pumpfor(200); said[0] = 0;
+    void *b = mk("told", 0x80000000, 100, 50, a); w_user32_ShowWindow(b, 5); pumpfor(300); chk(!strcmp(said, "a1A2"), "another window of the program: no WM_ACTIVATEAPP, each told once", said[0]); if (strcmp(said, "a1A2")) printf("  %s\n", said);
+    said[0] = 0; w_user32_ShowWindow(b, 5); w_user32_SetWindowPos(b, 0, 0, 0, 0, 0, 0x43); pumpfor(100); chk(!said[0], "shown again: nothing to say", said[0]);
+    post(W(a), 0x201, 1, 5 << 16 | 5); pumpfor(100); chk(!strncmp(said, "a2z2A1!", 7), "a press: the owned window is left behind, then the press", said[0]); if (strncmp(said, "a2z2A1!", 7)) printf("  %s\n", said);
+    said[0] = 0; w_user32_SetWindowPos(b, (void *)-1, 0, 0, 0, 0, 0x113); pumpfor(50); chk(!said[0], "SWP_NOACTIVATE", said[0]); w_user32_SetWindowPos(b, (void *)-1, 0, 0, 0, 0, 3); pumpfor(50); chk(!strcmp(said, "a1A2"), "put in front without it: active", said[0]);
+    said[0] = 0; w_user32_ShowWindow(b, 0); pumpfor(100); chk(strstr(said, "A1") && !strchr(said, 'P'), "hidden: its owner is active again", said[0]);
+    /* moves that wait are one move */
+    for (int i = 1; i < 4; i++) { post(W(a), 0x200, 0, i); post(W(a), 0x8001, 0, 0); } msg64 m; int n = 0, l = 0; while (w_user32_PeekMessageA(&m, 0, 0, 0, 1)) if (m.m == 0x200 && m.h == a) { n++; l = (int)m.l; } chk(n == 1 && l == 3, "a mouse move takes the place of the one that waits", n);
+    w_user32_DestroyWindow(a);
+}
+static void unseen(void) {   /* a window is see-through until it is drawn */
+    void *h = mk("red", 0x80000000, 120, 90, 0); __block int o; w64win *w = W(h); w_user32_ShowWindow(h, 5); on_main(^{ o = w->win.opaque; }); chk(!o, "shown before it is drawn: see-through", o);
+    w_user32_UpdateWindow(h); usleep(900000); on_main(^{ o = w->win.opaque; }); chk(o, "its picture comes though the program takes no message", o); w_user32_DestroyWindow(h);
+}
 static void *run(void *a) { @autoreleasepool {
-    uint8_t c[80]; w_user32_GetClassInfoA(0, (void *)"EDIT", c); oedit = P64(c, 8);
+    uint8_t c[80]; w_user32_GetClassInfoA(0, (void *)"EDIT", c); oedit = P64(c, 8); w_user32_GetClassInfoA(0, (void *)"BUTTON", c); obtn = P64(c, 8);
     reg("OverEdit", over_edit, "EDIT"); reg("OverList", 0, "LISTBOX"); reg("framed", framed, 0); reg("red", red, 0); reg("lazykid", lazykid, 0); reg("plain", (void *)w_user32_DefWindowProcA, 0);
-    text(); pixels(); frames(); erase(); mousehooks(); messages(); printf("gui32: %d checks, %d failed\n", checks, failed); fflush(stdout); _exit(failed != 0); } return 0; }
+    text(); pixels(); frames(); erase(); mousehooks(); messages(); controls(); activation(); unseen(); printf("gui32: %d checks, %d failed\n", checks, failed); fflush(stdout); _exit(failed != 0); } return 0; }
 int main(void) { [NSApplication sharedApplication]; pthread_t t; pthread_create(&t, 0, run, 0); for (;;) events_until(0.05); }
