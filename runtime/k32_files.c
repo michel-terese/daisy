@@ -320,8 +320,15 @@ NATIVE(kernel32, GetDiskFreeSpaceA, 5) {
     *(uint32_t *)P(a[1]) = 8; *(uint32_t *)P(a[2]) = 512; *(uint32_t *)P(a[3]) = clusters; *(uint32_t *)P(a[4]) = clusters * 2;
     return 1;
 }
-NATIVE(kernel32, GetDriveTypeA, 1) { return 3; }
-NATIVE(kernel32, GetDriveTypeW, 1) { return 3; }
+/* DRIVE_FIXED (3) for the root of a drive, or a folder's name that ends with a backslash; DRIVE_NO_ROOT_DIR (1) for any other
+   name. Chessmaster's file dialog asks it of every file it finds: told that each was a drive, it listed none. */
+static uint32_t drive_type(const char *w) {
+    if (!w) return 3; size_t n = strlen(w); if (n >= 2 && w[1] == ':' && (n == 2 || (n == 3 && (w[2] == '\\' || w[2] == '/')))) return 3;
+    if (!n || (w[n - 1] != '\\' && w[n - 1] != '/')) return 1;
+    char *h = pe2_host_root(w); struct stat st; int dir = pe2_visible(h, &st) && S_ISDIR(st.st_mode); free(h); return dir ? 3 : 1;
+}
+NATIVE(kernel32, GetDriveTypeA, 1) { return drive_type(a[0] ? P(a[0]) : 0); }
+NATIVE(kernel32, GetDriveTypeW, 1) { char *p = a[0] ? w2u(P(a[0])) : 0; uint32_t r = drive_type(p); free(p); return r; }
 NATIVE(kernel32, GetLogicalDrives, 0) { return 4; }
 NATIVE(kernel32, GetVolumeInformationA, 8) {
     if (a[1]) strcpy(P(a[1]), "MAC"); if (a[3]) *(uint32_t *)P(a[3]) = 0x12345678;

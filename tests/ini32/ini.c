@@ -24,6 +24,8 @@ int main(void) {
     if (!mkdtemp(dir)) return 1;
     char o[64];
     check("a new file gets its section and key", prof_write("settings", "Config", "OpenGL", F) && is("[settings]\r\nConfig=OpenGL\r\n") && reads("settings", "Config", "OpenGL"));
+    { struct stat u, v; char *h = win2host(F); stat(h, &u); int r = prof_write("SETTINGS", "Config", "OpenGL", F); stat(h, &v); free(h);
+      check("a file that would stay as it is is not written", r && u.st_ino == v.st_ino); }
     put("; a note\r\n[a]\r\nx=1\r\ny=2\r\n[b]\r\nx=3\r\n");
     check("a value is replaced in its own section only", prof_write("A", "X", "9", F) && is("; a note\r\n[a]\r\nX=9\r\ny=2\r\n[b]\r\nx=3\r\n"));
     check("a new key goes at the end of its section", prof_write("a", "z", "5", F) && is("; a note\r\n[a]\r\nX=9\r\ny=2\r\nz=5\r\n[b]\r\nx=3\r\n"));

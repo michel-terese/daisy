@@ -86,6 +86,9 @@ int main(int argc, char **argv) {
     { int d = (int)C(_open, S_("sub\\only\\o.txt"), 0x8000); OK(d >= 0); C(_close, d); OK(!two || !in_root("data/sub/only/o.txt")); d = (int)C(_open, S_("sub\\only\\o.txt"), 0x8302, 0x180); OK(d >= 0); C(_close, d); OK(!strcmp(text("sub\\only\\o.txt"), "")); }
     OK(C(_access, S_("sub\\ro\\x.txt"), 2) == 0); OK(C(_access, S_("sub\\zz"), 0) == NONE); OK(C(_mkdir, S_("sub\\ro\\m")) == 0); OK(C(_mkdir, S_("sub\\ro")) == NONE);
     OK(K(CopyFileW, W_("sub\\ro\\x.txt"), W_("sub\\ro\\y.txt"), 0)); OK(!strcmp(text("sub\\ro\\y.txt"), "base-x")); OK(!two || !in_root("data/sub/ro/x.txt"));
+    /* only a root is a drive: a file dialog tells the files it lists from the drives by this */
+    OK(K(GetDriveTypeA, S_("C:\\")) == 3); OK(K(GetDriveTypeA, S_("C:")) == 3); OK(K(GetDriveTypeA, 0) == 3); OK(K(GetDriveTypeA, S_("a.txt")) == 1); OK(K(GetDriveTypeA, S_("sub")) == 1);
+    OK(K(GetDriveTypeA, S_("C:\\data\\sub\\")) == 3); OK(K(GetDriveTypeA, S_("C:\\data\\none\\")) == 1); OK(K(GetDriveTypeW, W_("b.txt")) == 1); OK(K(GetDriveTypeW, W_("C:\\")) == 3);
     /* many threads take the same file at once: one whole copy */
     { pthread_t t[16]; for (int i = 0; i < 16; i++) pthread_create(&t[i], 0, racer, 0); for (int i = 0; i < 16; i++) pthread_join(t[i], 0); OK(!strcmp(text("race.txt"), "base-race")); }
     OK(!strcmp(list("*"), "a.txt b.txt empty moved race.txt sub tree")); OK(strstr(list("C:\\*"), GONE) == 0);

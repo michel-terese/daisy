@@ -69,7 +69,21 @@ U(UpdateWindow, int, void *h) { w64win *w = W(h); if (w) updatetree(w, 1); retur
 U(RedrawWindow, int, void *h, const int32_t *r, gobj *g, uint32_t f) { w64win *w = W(h); if (!w) return 1; if (f & 1) { int32_t b[4]; if (g && g->nr) { memcpy(b, g->rr, 16); for (int i = 1; i < g->nr; i++) { b[0] = imin(b[0], g->rr[4*i]); b[1] = imin(b[1], g->rr[4*i+1]); b[2] = imax(b[2], g->rr[4*i+2]); b[3] = imax(b[3], g->rr[4*i+3]); } r = b; } if (f & 0x400) w->ncdirty = 1; inval(w, r, f & 4, !(f & 0x40)); } if (f & 8) w->dirty = 0; if (f & 0x100) updatetree(w, !(f & 0x40)); return 1; }
 U(LockWindowUpdate, int, void *h) { return 1; }
 static w64win *nextdirty(w64win *w, uint32_t tid) { if (w->tid == tid && (w->dirty || w->ncdirty)) return w; for (w64win *k = w->kid; k; k = k->next) if (k->style & 0x10000000) { w64win *r = nextdirty(k, tid); if (r) return r; } return 0; }
-static int paintmsg(msg64 *o, w64win *f) { uint32_t me = self(); for (int i = 0; i < g_nw; i++) { w64win *w = g_w[i]; if (!w || w->parent || !w->shown) continue; w64win *d; while ((d = nextdirty(w, me))) { if (!d->dirty) { dopaint_nc(d); continue; } int cw, ch; csize(d, &cw, &ch); if (!cw || !ch) { d->dirty = 0; continue; } if (f && f != (w64win *)-1 && d != f) break; memset(o, 0, sizeof *o); o->h = d; o->m = 0xf; o->t = (uint32_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); return 1; } } return 0; }
+void w64_surface_part(void *w, int more);   /* draw.h: more of this top window than what is painted next waits for it, or not */
+static int paintmsg(msg64 *o, w64win *f) { uint32_t me = self(); for (int i = 0; i < g_nw; i++) { w64win *w = g_w[i]; if (!w || w->parent || !w->shown) continue; w64win *d; while ((d = nextdirty(w, me))) { if (!d->dirty) { dopaint_nc(d); continue; } int cw, ch; csize(d, &cw, &ch); if (!cw || !ch) { d->dirty = 0; continue; } if (f && f != (w64win *)-1 && d != f) break; memset(o, 0, sizeof *o); o->h = d; o->m = 0xf; o->t = (uint32_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); int dd = d->dirty, dn = d->ncdirty; d->dirty = d->ncdirty = 0; w64_surface_part(w, nextdirty(w, me) != 0); d->dirty = dd; d->ncdirty = dn; return 1; } w64_surface_part(w, 0); } return 0; }
+#ifdef DAISY_W32
+/* A window's controls painted together. Windows hands out one WM_PAINT at a time, and a program that takes one message every
+   10 ms (Chessmaster, some 45 controls in a room) fills its windows one control after the other for most of a second, its board
+   coming last. Once a program has taken and answered one WM_PAINT for a window, the other controls of that window get
+   theirs from here, as UpdateWindow sends it, the next time it would be given one. */
+static __thread w64win *g_painted;
+static int dirtykids(w64win *w, w64win **a, int n, int cap) { for (w64win *k = w->kid; k; k = k->next) if (k->style & 0x10000000) { if (n < cap && k->dirty && k->tid == self()) a[n++] = k; n = dirtykids(k, a, n, cap); } return n; }
+static void paintrest(void) {
+    w64win *t = W(g_painted); g_painted = 0; if (!t || !t->shown) return;
+    w64win *a[256]; int n = dirtykids(t, a, 0, 256);
+    for (int i = 0; i < n; i++) { w64win *d = W(a[i]); int cw, ch; if (!d || !d->dirty || !shown(d)) continue; csize(d, &cw, &ch); dopaint_nc(d); if (cw && ch && W(d) && d->dirty) wsend(d, 0xf, 0, 0); }
+}
+#endif
 static int anydirty(void) { uint32_t me = self(); for (int i = 0; i < g_nw; i++) if (g_w[i] && !g_w[i]->parent && g_w[i]->shown && nextdirty(g_w[i], me)) return 1; return 0; }
 /* the text cursor */
 static struct { w64win *w; int x, y, cw, ch, hid; } g_car; static int g_carph;
@@ -157,7 +171,8 @@ static void nccalc(w64win *w, int full) {
     if (own != w->ncown) { w->ncown = own; w->ncdirty = 1; } own = own && w->nc[1] > 0; if (own != w->ownfr) { w->ownfr = own; if (!w->parent) restyle(w); }
 #endif
 }
-static void sized(w64win *w, int ow, int oh, int moved) { int cw, ch, x, y; if (w->rw != ow || w->rh != oh) nccalc(w, 1); csize(w, &cw, &ch); if (w->rw != ow || w->rh != oh) { invalall(w); } uint8_t b[40] = {0}; memcpy(b, &w, 8); int32_t v[5] = {w->rx, w->ry, w->rw, w->rh, 0x14 | (w->rw == ow && w->rh == oh ? 1 : 0) | (moved ? 0 : 2)}; memcpy(b + 16, v, 20); wsend(w, 0x47, 0, (int64_t)b); }
+static void resized(w64win *w, int ow, int oh, int moved, int calc) { int cw, ch, x, y; if (calc && (w->rw != ow || w->rh != oh)) nccalc(w, 1); csize(w, &cw, &ch); if (w->rw != ow || w->rh != oh) { invalall(w); } uint8_t b[40] = {0}; memcpy(b, &w, 8); int32_t v[5] = {w->rx, w->ry, w->rw, w->rh, 0x14 | (w->rw == ow && w->rh == oh ? 1 : 0) | (moved ? 0 : 2)}; memcpy(b + 16, v, 20); wsend(w, 0x47, 0, (int64_t)b); }
+static void sized(w64win *w, int ow, int oh, int moved) { resized(w, ow, oh, moved, 1); }
 static void relink(w64win *w, w64win *after) { w64win *p = w->parent; if (!p) return; w64win **q = &p->kid; while (*q && *q != w) q = &(*q)->next; if (*q) *q = w->next; if (after == (w64win *)1) { q = &p->kid; while (*q) q = &(*q)->next; } else if (after == 0 || (int64_t)after < 0) q = &p->kid; else { q = &p->kid; while (*q && *q != after) q = &(*q)->next; if (*q) q = &(*q)->next; } w->next = *q; *q = w; }
 static void showwin(w64win *o, int cmd); static void mlayers(void);
 static void mkns(w64win *o, uint32_t style, uint32_t ex, int x, int y, int w, int h);
@@ -176,7 +191,7 @@ static int setpos(w64win *w, void *after, int x, int y, int cx, int cy, uint32_t
 #ifdef DAISY_W32
     same = !mv && !sz && !(f & 0x20) && f & 4 && !(f & 0x80) && (!(f & 0x40) || (w->parent ? w->style & 0x10000000 : w->shown));
 #endif
-    if (mv || sz || f & 0x20) { sized(w, fc ? ow - 1 : ow, oh, mv); } else if (!same) wsend(w, 0x47, 0, (int64_t)b);
+    if (mv || sz || f & 0x20) { resized(w, fc ? ow - 1 : ow, oh, mv, !fc); }   /* the client area was just worked out for fc: asking again costs Chessmaster the drawing of its frame, 0.1 s */ else if (!same) wsend(w, 0x47, 0, (int64_t)b);
 #ifdef DAISY_W32
     /* put in front without SWP_NOACTIVATE: it becomes the active window. Chessmaster's menu takes over this way from the submenu
        it closes; without it the board became active, and no later click closed the menu. */
@@ -306,7 +321,14 @@ static w64win *desk(void) { return &g_desk0; }
 U(IsWindow, int, void *h) { return W(h) != 0 || FWL(h) != 0; }
 U(IsWindowVisible, int, void *h) { if (FW(h)) return FWL(h) != 0; w64win *w = W(h); return w && shown(w); }
 U(IsWindowEnabled, int, void *h) { if (FW(h)) return FWL(h) != 0; w64win *w = W(h); return w && !(w->style & 0x08000000); }
-U(EnableWindow, int, void *h, int e) { w64win *w = W(h); if (!w) return 0; int was = (w->style & 0x08000000) != 0; if (e) w->style &= ~0x08000000; else w->style |= 0x08000000; if (was == !!e) { if (!e && g_focus == w) setfocus(w->parent); wsend(w, 0xa, e != 0, 0); invalall(w); if (w->clear) under(w); } return was; }
+/* a control draws itself anew when it is enabled or disabled. Windows leaves a window with others in it as it is: a dialog of
+   Chessmaster disables and enables all the windows of the room, which were all painted again when it came and when it went. */
+#ifdef DAISY_W32
+#define ENABLED(w) if (W(w) && w->parent) { w->ncdirty = 1; inval(w, 0, 1, 0); }
+#else
+#define ENABLED(w) invalall(w);
+#endif
+U(EnableWindow, int, void *h, int e) { w64win *w = W(h); if (!w) return 0; int was = (w->style & 0x08000000) != 0; if (e) w->style &= ~0x08000000; else w->style |= 0x08000000; if (was == !!e) { if (!e && g_focus == w) setfocus(w->parent); wsend(w, 0xa, e != 0, 0); ENABLED(w) if (w->clear) under(w); } return was; }
 U(IsIconic, int, void *h) { w64win *w = W(h); return w && w->win && w->win.miniaturized; }
 U(IsZoomed, int, void *h) { w64win *w = W(h); return w && w->win && (w->win.styleMask & NSWindowStyleMaskResizable) && w->win.zoomed; }
 U(GetClientRect, int, void *h, int32_t *r) { fwin *f_ = FWL(h); if (f_) { r[0] = r[1] = 0; r[2] = f_->w; r[3] = f_->h; return 1; } if (h == &g_desk) h = 0; w64win *w = W(h); r[0] = r[1] = r[2] = r[3] = 0; if (!w) { if (!h) { NSSize s = w64_screen(); r[2] = s.width; r[3] = s.height; return 1; } return 0; } csize(w, r + 2, r + 3); return 1; }
@@ -418,7 +440,21 @@ static int nextraw(msg64 *o);
 /* dragging in a bar: len/pos are along the bar; scr() delivers the codes */
 static void sbtrack(w64win *w, int vert, int org, int len, int at, sbar *s, w64win *to, int64_t lp) { uint32_t m = vert ? 0x115 : 0x114; int a, z; thumb(s, len, &a, &z); int mx = s->max - s->min + 1 - imax(s->page, 1); if (at < a || at >= z) { wsend(to, m, at < a ? 2 : 3, lp); wsend(to, m, 8, lp); return; } int off = at - a; s->track = s->pos; s->drag = 1; w64win *ocap = g_cap; g_cap = w; msg64 q; while (W(w)) { if (!nextraw(&q)) continue; if (q.m == 0x202) break; if (q.m == 0x200) { int x, y, p; wo(w, &x, &y); p = vert ? (int16_t)(q.l >> 16) - y - org : (int16_t)q.l - x - org; int room = len - (z - a); int v = room > 0 ? s->min + (int)((int64_t)imin(imax(p - off, 0), room) * mx / room) : s->min; if (v != s->track) { s->track = v; w->ncdirty = 1; wsend(to, m, 5 | (uint64_t)(uint16_t)v << 16, lp); if (w != to || !(w->style & 0x300000)) inval(w, 0, 0, 0); updatetree(top(w), 1); mlayers(); w64_surface_flush(); } } } g_cap = ocap; if (!W(w)) return; int v = s->track; s->drag = 0; wsend(to, m, 4 | (uint64_t)(uint16_t)v << 16, lp); wsend(to, m, 8, lp); w->ncdirty = 1; inval(w, 0, 0, 0); }
 /* which window is under a point of the top window; hit kinds: 1 client 6 hscroll 7 vscroll 18 border */
+#ifdef DAISY_W32
+/* what is inside a child is asked before the child itself: a STATIC answers HTTRANSPARENT for its own place, not for the
+   windows in it. Chessmaster puts the text of its lessons in one; a press on their scroll bar was taken as the caption of the
+   window behind and moved it. */
+static w64win *kidin(w64win *w, int x, int y) {
+    for (w64win *k = w->kid; k; k = k->next) {
+        if (!(k->style & 0x10000000)) continue; int a, b, cw, ch; wo(k, &a, &b); if (x < a || y < b || x >= a + k->rw || y >= b + k->rh) continue;
+        co(k, &a, &b); csize(k, &cw, &ch); if (!(k->style & 0x08000000) && x >= a && y >= b && x < a + cw && y < b + ch) { w64win *r = kidin(k, x, y); if (r) return r; }
+        w64win *t = top(w); if (wsend(k, 0x84, 0, (int64_t)((uint32_t)(uint16_t)(y + t->ry) << 16 | (uint16_t)(x + t->rx))) != -1) return k;
+    }
+    return 0; }
+w64win *kidat(w64win *w, int x, int y) { w64win *k = kidin(w, x, y); return k ? k : w; }
+#else
 w64win *kidat(w64win *w, int x, int y) { for (w64win *k = w->kid; k; k = k->next) { if (!(k->style & 0x10000000)) continue; int a, b; wo(k, &a, &b); if (x < a || y < b || x >= a + k->rw || y >= b + k->rh) continue; if (k->style & 0x08000000 && !k->parent) continue; w64win *t = top(w); int64_t ht = wsend(k, 0x84, 0, (int64_t)((uint32_t)(uint16_t)(y + t->ry) << 16 | (uint16_t)(x + t->rx))); if (ht == -1) continue; if (k->style & 0x08000000) return k; return kidat(k, x, y); } return w; }
+#endif
 static int nchit(w64win *w, int x, int y) { int a, b, l, t, r, bb; wo(w, &a, &b); inset(w, &l, &t, &r, &bb); x -= a; y -= b; int e = l; if (x >= l && y >= t && x < w->rw - r && y < w->rh - bb) return 1; if (r > e && x >= w->rw - r && x < w->rw - e && y >= e && y < w->rh - bb) return 7; if (bb > e && y >= w->rh - bb && y < w->rh - e && x < w->rw - r) return 6; return 18; }
 static void setcur(w64win *w, int ht, uint32_t m) { wsend(w, 0x20, (uint64_t)w, ht | (int64_t)m << 16); }
 static struct { w64win *w; } g_leave;
@@ -515,8 +551,15 @@ static int taken(msg64 *o, w64win *w, uint32_t lo, uint32_t hi, int rm) { for (;
 #endif
         return 1; } }
 static int wantpaint(uint32_t lo, uint32_t hi) { return (!lo && !hi) || (lo <= 0xf && hi >= 0xf); }
-static int peek(msg64 *o, w64win *w, uint32_t lo, uint32_t hi, uint32_t rm) { pump(0); if (taken(o, w, lo, hi, rm & 1)) return 1; if ((!lo || (lo <= 0x113 && hi >= 0x113)) && due(o, w)) return 1; if (wantpaint(lo, hi) && paintmsg(o, w)) return 1; blink(0); mlayers(); w64_surface_flush(); return 0; }
-static int get(msg64 *o, w64win *w, uint32_t lo, uint32_t hi) { for (;;) { drain(); if (taken(o, w, lo, hi, 1)) break; if ((!lo || (lo <= 0x113 && hi >= 0x113)) && due(o, w)) break; if (wantpaint(lo, hi) && paintmsg(o, w)) break; blink(0); mlayers(); w64_surface_flush(); pump(1); } return o->m != 0x12; }
+#ifdef DAISY_W32
+#define PAINTREST(w, lo, hi) if (g_painted && !(w) && !(lo) && !(hi)) paintrest();
+#define TOOKPAINT(rm) if (rm) g_painted = top(o->h);
+#else
+#define PAINTREST(w, lo, hi)
+#define TOOKPAINT(rm)
+#endif
+static int peek(msg64 *o, w64win *w, uint32_t lo, uint32_t hi, uint32_t rm) { pump(0); if (taken(o, w, lo, hi, rm & 1)) return 1; if ((!lo || (lo <= 0x113 && hi >= 0x113)) && due(o, w)) return 1; PAINTREST(w, lo, hi) if (wantpaint(lo, hi) && paintmsg(o, w)) { TOOKPAINT(rm & 1) return 1; } blink(0); mlayers(); w64_surface_flush(); return 0; }
+static int get(msg64 *o, w64win *w, uint32_t lo, uint32_t hi) { for (;;) { drain(); if (taken(o, w, lo, hi, 1)) break; if ((!lo || (lo <= 0x113 && hi >= 0x113)) && due(o, w)) break; PAINTREST(w, lo, hi) if (wantpaint(lo, hi) && paintmsg(o, w)) { TOOKPAINT(1) break; } blink(0); mlayers(); w64_surface_flush(); pump(1); } return o->m != 0x12; }
 /* the next untranslated message of this thread, for drag loops */
 static int nextraw(msg64 *o) { drain(); if (take(o, 0, 0x200, 0x20e, 1) || take(o, 0, 0x7fe0, 0x7fe1, 1)) { if (o->m < 0x7fe0) return 1; fix(o); return 0; }   /* our own two come out of every take(): a drag used to swallow the one that says the window became the active one */
     blink(0); mlayers(); w64_surface_flush(); pump(1); return 0; }

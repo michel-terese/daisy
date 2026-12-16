@@ -746,7 +746,9 @@ NATIVE(kernel32, GetProcAddress, 2) {
     if (a[1] >> 16 && !strcmp(P(a[1]), "FindActCtxSectionStringW")) { set_last_error(127); return 0; }
     uint32_t r = a[1] >> 16 ? pe2_get_proc(a[0], P(a[1]), 0) : pe2_get_proc(a[0], 0, a[1]);
     if (!r) {
-        if (trace() || 1) fprintf(stderr, "pe2: GetProcAddress(%s, %s) = 0\n", pe2_module_name(a[0]) ? pe2_module_name(a[0]) : "?", a[1] >> 16 ? (char *)P(a[1]) : "#ord");
+        static uint32_t seen[256]; uint32_t k = a[0] * 31 ^ (a[1] >> 16 ? 0 : a[1]); if (a[1] >> 16) for (const char *p = P(a[1]); *p; p++) k = k * 33 + (uint8_t)*p;   /* said once a name: D3DX asks for one of them thousands of times */
+        if (trace() || seen[k % 256] != k) fprintf(stderr, "pe2: GetProcAddress(%s, %s) = 0\n", pe2_module_name(a[0]) ? pe2_module_name(a[0]) : "?", a[1] >> 16 ? (char *)P(a[1]) : "#ord");
+        seen[k % 256] = k;
         set_last_error(127);
     }
     return r;

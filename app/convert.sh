@@ -65,6 +65,9 @@ print("\t".join(str(d.get(k) or "-") for k in ("route", "flavour", "target", "ru
 # always did. The program goes last, so a pass cut short is taken up again by the next one.
 settle_data() {   # settle_data <the app's drive_c> <DAISY folder> <program>
     rm -f "$2/.entitlements.plist" "$2/.helper-entitlements.plist" "$2/build-icon.log" "$2"/learn/d3d9/*.metal   # the app has them as source, or makes them again from the recipes
+    # the shader recipes the app now carries (Contents/Resources/learn): the folder keeps only the ones met since. The next
+    # conversion reads the app's, and a shader the app lacks, after it was deleted and made anew, is learned again when drawn
+    local r; for r in "$2"/learn/d3d9/*.recipe; do [ -f "$r" ] && cmp -s "$r" "${1%/drive_c}/learn/d3d9/$(basename "$r")" && rm -f "$r"; done
     [ -d "$2/data" ] || return 0
     "$PY" -I -c 'import os, sys
 base, top, exe = os.path.join(sys.argv[1], "data"), os.path.join(sys.argv[2], "data"), os.path.basename(sys.argv[3]).lower()

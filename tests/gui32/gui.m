@@ -157,8 +157,30 @@ static void unseen(void) {   /* a window is see-through until it is drawn */
     void *h = mk("red", 0x80000000, 120, 90, 0); __block int o; w64win *w = W(h); w_user32_ShowWindow(h, 5); on_main(^{ o = w->win.opaque; }); chk(!o, "shown before it is drawn: see-through", o);
     w_user32_UpdateWindow(h); usleep(900000); on_main(^{ o = w->win.opaque; }); chk(o, "its picture comes though the program takes no message", o); w_user32_DestroyWindow(h);
 }
+static int drawn_;
+static WINAPI64 int64_t counted(void *h, uint32_t m, uint64_t wp, int64_t lp) { if (m == 0xf) { uint8_t ps[72]; w_user32_BeginPaint(h, ps); w_user32_EndPaint(h, ps); drawn_++; return 0; } return w_user32_DefWindowProcA(h, m, wp, lp); }
+static void *shownpic(void *h) { __block void *p; w64win *w = W(h); on_main(^{ p = (void *)[w->win.contentView.layer.contents retain]; }); return p; }   /* kept, so that the next one has another address */
+static void repaints(void) {   /* a program that takes one message, then works for a while, as Chessmaster does */
+    reg("counted", counted, 0); void *t = mk("red", 0x80000000, 200, 120, 0), *k[6]; for (int i = 0; i < 6; i++) k[i] = w_user32_CreateWindowExA(0, "counted", "", 0x50000000, 10 + 30 * i, 10, 20, 20, t, 0, 0, 0);
+    w_user32_ShowWindow(t, 5); pumpfor(300); void *was = shownpic(t); msg64 m; int got = 0, first = 0; drawn_ = 0; w_user32_InvalidateRect(t, 0, 1);
+    while (w_user32_PeekMessageA(&m, 0, 0, 0, 1)) { w_user32_DispatchMessageA(&m); if (m.m != 0xf) continue; if (!got++) { first = drawn_; usleep(400000); chk(was && shownpic(t) == was, "half a repaint does not take the place of a whole picture", 0); } }
+    chk(first == 0 && drawn_ == 6 && got == 1, "the controls are painted together, one WM_PAINT taken", got); pumpfor(100); chk(shownpic(t) != was, "and then the new picture comes", 0);
+    drawn_ = 0; w_user32_InvalidateRect(t, 0, 1); w_user32_PeekMessageA(&m, 0, 0, 0, 1); w_user32_DispatchMessageA(&m); w_user32_PeekMessageA(&m, 0, 0x100, 0x109, 1); chk(drawn_ == 0, "not when it asks for keys only", drawn_); pumpfor(50); chk(drawn_ == 6, "but at the next turn", drawn_);
+    /* one with nothing else to paint is shown as it is drawn */
+    for (int i = 0; i < 6; i++) w_user32_ShowWindow(k[i], 0); pumpfor(100); was = shownpic(t); w_user32_InvalidateRect(t, 0, 1); w_user32_PeekMessageA(&m, 0, 0, 0, 1); w_user32_DispatchMessageA(&m); usleep(300000); chk(shownpic(t) != was, "a window without waiting controls does not wait", 0); for (int i = 0; i < 6; i++) w_user32_ShowWindow(k[i], 5); pumpfor(100);
+    /* a window that is disabled is not painted again, a control is */
+    drawn_ = 0; w_user32_EnableWindow(t, 0); pumpfor(50); w_user32_EnableWindow(t, 1); pumpfor(50); chk(drawn_ == 0 && !W(t)->dirty, "EnableWindow of a window with controls", drawn_); w_user32_EnableWindow(k[0], 0); pumpfor(50); chk(drawn_ == 1, "of a control", drawn_); void *in = w_user32_CreateWindowExA(0, "counted", "", 0x50000000, 2, 2, 5, 5, k[1], 0, 0, 0); (void)in; pumpfor(50); drawn_ = 0; w_user32_EnableWindow(k[1], 0); pumpfor(50); chk(drawn_ == 1, "of a control with one in it", drawn_);
+    w_user32_DestroyWindow(t);
+}
+static void pointer(void) {
+    void *t = mk("framed", 0x80000000, 300, 200, 0), *s = w_user32_CreateWindowExA(0, "STATIC", "", 0x50000000, 10, 10, 200, 100, t, 0, 0, 0), *d = w_user32_CreateWindowExA(0, "lazykid", "", 0x50000000, 0, 0, 200, 60, s, 0, 0, 0), *e = w_user32_CreateWindowExA(0, "OverEdit", "", 0x50000004, 10, 10, 100, 40, d, 0, 0, 0); int x, y;
+    wo(W(e), &x, &y); chk(kidat(W(t), x + 5, y + 5) == W(e), "a control in a STATIC gets the mouse", 0); wo(W(s), &x, &y); chk(kidat(W(t), x + 150, y + 90) == W(t), "the STATIC itself does not", 0); chk(kidat(W(t), x + 150, y + 20) == W(d), "a window in it does", 0);
+    /* a release at a new place */
+    w_user32_ShowWindow(t, 5); pumpfor(100); msg64 m; char got[16] = ""; g_mx = 40; g_my = 150; mouse(W(t), 0x200, 0, 0, 0, 0); mouse(W(t), 0x201, 1, 1, 0, 0); g_my = 165; mouse(W(t), 0x202, 1, 0, 0, 0);
+    while (w_user32_PeekMessageA(&m, 0, 0, 0, 1)) if (m.m >= 0x200 && m.m <= 0x202) strcat(got, m.m == 0x200 ? "m" : m.m == 0x201 ? "d" : "u"); chk(!strcmp(got, "mdmu"), "a move comes before a button at a place not told yet", got[2]); w_user32_DestroyWindow(t);
+}
 static void *run(void *a) { @autoreleasepool {
     uint8_t c[80]; w_user32_GetClassInfoA(0, (void *)"EDIT", c); oedit = P64(c, 8); w_user32_GetClassInfoA(0, (void *)"BUTTON", c); obtn = P64(c, 8);
     reg("OverEdit", over_edit, "EDIT"); reg("OverList", 0, "LISTBOX"); reg("framed", framed, 0); reg("red", red, 0); reg("lazykid", lazykid, 0); reg("plain", (void *)w_user32_DefWindowProcA, 0);
-    text(); pixels(); frames(); erase(); mousehooks(); messages(); controls(); activation(); unseen(); printf("gui32: %d checks, %d failed\n", checks, failed); fflush(stdout); _exit(failed != 0); } return 0; }
+    text(); pixels(); frames(); erase(); mousehooks(); messages(); controls(); activation(); unseen(); repaints(); pointer(); printf("gui32: %d checks, %d failed\n", checks, failed); fflush(stdout); _exit(failed != 0); } return 0; }
 int main(void) { [NSApplication sharedApplication]; pthread_t t; pthread_create(&t, 0, run, 0); for (;;) events_until(0.05); }

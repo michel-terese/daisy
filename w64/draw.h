@@ -134,7 +134,8 @@ static int blit(gdc *d, int x, int y, int w, int h, gdc *sd, const gobj *b, int 
 int w64_screen_pixels(uint32_t **px, int *W, int *H);
 static int src(gdc *s, tgt *t) { if (OK(s) && s->screen) { uint32_t *px; int W, H; if (!w64_screen_pixels(&px, &W, &H)) return 0; memset(&t->b, 0, sizeof t->b); t->b.kind = 1; t->b.w = W; t->b.h = -H; t->b.bpp = 32; t->b.stride = W * 4; t->b.bits = (uint8_t *)px; t->real = &t->b; return 1; } int k = OK(s) && s->win ? s->dirty : 0; int r = tg(s, t); if (OK(s) && s->win) s->dirty = k; return r; }
 /* a program that draws its whole picture itself gets it shown at once, as a frame */
-static void frame(gdc *d, int w, int h) { if (!d->win) return; int W, H; if (!dsize(d, &W, &H)) return; if ((int64_t)w * h * 4 >= (int64_t)W * H && d->win == w64_top(d->win)) { d->dirty = 0; w64_surface_show(w64_top(d->win)); } }
+static int halfwin(void *w);
+static void frame(gdc *d, int w, int h) { if (!d->win || halfwin(w64_top(d->win))) return; int W, H; if (!dsize(d, &W, &H)) return; if ((int64_t)w * h * 4 >= (int64_t)W * H && d->win == w64_top(d->win)) { d->dirty = 0; w64_surface_show(w64_top(d->win)); } }
 G(PatBlt, int, gdc *d, int x, int y, int w, int h, uint32_t op) { return w64_rop_fill(d, x, y, w, h, OK(d) ? d->br : 0, op); }
 G(BitBlt, int, gdc *d, int x, int y, int w, int h, gdc *s, int sx, int sy, uint32_t op) { op &= 0xffffff; if (!OK(s)) return w64_rop_fill(d, x, y, w, h, OK(d) ? d->br : 0, op); tgt t; if (!src(s, &t)) return 0; return blit(d, x, y, w, h, s, t.real, sx + DX(s), sy + DY(s), w, h, op); }
 G(StretchBlt, int, gdc *d, int x, int y, int w, int h, gdc *s, int sx, int sy, int sw, int sh, uint32_t op) { tgt t; if (!src(s, &t)) return 0; int r = blit(d, x, y, w, h, s, t.real, sx + DX(s), sy + DY(s), sw, sh, op & 0xffffff); frame(d, w, h); return r; }
@@ -164,7 +165,7 @@ gobj *w64_icon(const uint8_t *p, uint32_t n) { @autoreleasepool { if (n < 40) re
     gobj b = dib(0, p, 0); b.h /= 2; if (b.w <= 0 || b.h <= 0 || b.w > 1024) { live_take(o); free(o); return 0; } uint32_t pn = 0; if (b.bpp <= 8) { uint32_t used; memcpy(&used, p + 32, 4); pn = used ? used : 1u << b.bpp; } b.bits = (uint8_t *)p + 40 + 4 * pn; gobj m = {1}; m.w = b.w; m.h = b.h; m.bpp = 1; m.stride = ((b.w + 31) / 32) * 4; m.bits = b.bits + (size_t)b.stride * b.h; m.pal[1] = 0xffffff; int hasm = 40 + 4 * pn + (size_t)(b.stride + m.stride) * b.h <= n; o->w = b.w; o->h = b.h; o->px = calloc(b.w * b.h, 4); int any = 0; for (int y = 0; y < b.h; y++) for (int x = 0; x < b.w; x++) { uint32_t v = pix(&b, x, y); if (b.bpp == 32 && v >> 24) any = 1; o->px[y * b.w + x] = v; } if (!any) for (int y = 0; y < b.h; y++) for (int x = 0; x < b.w; x++) { uint32_t *q = &o->px[y * b.w + x]; *q = (*q & 0xffffff) | (hasm && pix(&m, x, y) ? 0 : 0xff000000); } return o; } }
 /* ---- a window keeps its own picture; it is shown as the layer's contents */
 NSView *w64_view(void *);
-static struct { void *w; uint32_t *px; int W, H, dirty; uint64_t n, t0, last, since; } g_srf[128];   /* since: when it became dirty */
+static struct { void *w; uint32_t *px; int W, H, dirty, part; uint64_t n, t0, last, since, psince; _Atomic uint64_t shows; } g_srf[128];   /* since: when it became dirty; part: some of the window is not painted yet, since psince; shows: how often show() ran */
 static pthread_mutex_t g_srfm = PTHREAD_MUTEX_INITIALIZER;   /* px, W and H change under it: late() reads them on a thread of its own */
 /* on the main thread, with the window's picture in the layer: no longer see-through (user32.m seethrough) */
 static void drawn(NSView *v, int W, int H) {
@@ -176,16 +177,20 @@ extern void *w64_plug_root; extern uint32_t *w64_plug_fb; extern volatile uint32
 enum { PIPC_FBW_ = 2048, PIPC_FBH_ = 1536 };   /* plugipc.h PIPC_FBW, PIPC_FBH */
 /* a window a game draws into with Metal (its view holds a CAMetalLayer) is the game's: a painted background put on
    that layer covered every frame the game presented */
-static void show(int i) { g_srf[i].dirty = 0; g_srf[i].last = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); int32_t cr[4] = {0}; w64_caret_box(g_srf[i].w, cr); int W = g_srf[i].W, H = g_srf[i].H; for (int k = 0; k < 2; k++) { for (int y = rmax(cr[1], 0); y < cr[3] && y < H; y++) for (int x = rmax(cr[0], 0); x < cr[2] && x < W; x++) g_srf[i].px[(size_t)y * W + x] ^= 0xffffff; if (k) break;
+static void show(int i) { g_srf[i].shows++; g_srf[i].dirty = 0; g_srf[i].last = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); int32_t cr[4] = {0}; w64_caret_box(g_srf[i].w, cr); int W = g_srf[i].W, H = g_srf[i].H; for (int k = 0; k < 2; k++) { for (int y = rmax(cr[1], 0); y < cr[3] && y < H; y++) for (int x = rmax(cr[0], 0); x < cr[2] && x < W; x++) g_srf[i].px[(size_t)y * W + x] ^= 0xffffff; if (k) break;
     if (w64_plug_fb && g_srf[i].w == w64_plug_root) {   /* a plug-in's editor: its picture goes to the host's view (plugwin.h) */
         int cw = W < PIPC_FBW_ ? W : PIPC_FBW_, chh = H < PIPC_FBH_ ? H : PIPC_FBH_; for (int y = 0; y < chh; y++) memcpy(w64_plug_fb + (size_t)y * PIPC_FBW_, g_srf[i].px + (size_t)y * W, 4 * (size_t)cw);
         __atomic_add_fetch(w64_plug_seq, 1, __ATOMIC_RELEASE); }
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB(); CGContextRef c = CGBitmapContextCreate(g_srf[i].px, W, H, 8, W * 4, cs, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little); CGImageRef im = CGBitmapContextCreateImage(c); NSView *v = w64_view(g_srf[i].w); if (!v) { CGImageRelease(im); CGContextRelease(c); CGColorSpaceRelease(cs); continue; } if (pthread_main_np()) { [CATransaction begin]; [CATransaction setDisableActions:YES]; if (![v.layer isKindOfClass:[CAMetalLayer class]]) v.layer.contents = (id)im; drawn(v, W, H); [CATransaction commit]; [CATransaction flush]; CGImageRelease(im); } else dispatch_async(dispatch_get_main_queue(), ^{ [CATransaction begin]; [CATransaction setDisableActions:YES]; if (![v.layer isKindOfClass:[CAMetalLayer class]]) v.layer.contents = (id)im; drawn(v, W, H); [CATransaction commit]; CGImageRelease(im); }); CGContextRelease(c); CGColorSpaceRelease(cs);
     uint64_t n = ++g_srf[i].n; if (n == 60) fprintf(stderr, "gdi: 60 frames presented\n"); if (n % 600 == 1) { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (n > 1) fprintf(stderr, "gdi: %.1f fps (600 frames)\n", 600e9 / (t - g_srf[i].t0)); g_srf[i].t0 = t; }
     const char *sd = getenv("W64_SHOT"); if (sd && (n % 60 == 0 || getenv("W64_SHOT_ALL") || (n < 60 && W > 300))) { char p[1100]; if (getenv("W64_SHOT_ALL")) snprintf(p, 1100, "%s.%d", sd, i); else snprintf(p, 1100, "%s", sd); FILE *f = fopen(p, "wb"); if (f) { fwrite(g_srf[i].px, 4, (size_t)W * H, f); fclose(f); } snprintf(p + strlen(p), 8, ".size"); if ((f = fopen(p, "w"))) { fprintf(f, "%d %d\n", W, H); fclose(f); } } } }
+static int half(int i, uint64_t t) { return g_srf[i].part && g_srf[i].n && t - g_srf[i].psince < 1000000000; }   /* a newer picture that is not complete, over one that is */
+static int halfwin(void *w) { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); for (int i = 0; i < 128; i++) if (w && g_srf[i].w == w) return half(i, t); return 0; }
 /* What a program draws is on the screen at once on Windows. Here it goes there when the program next has no message waiting
    (w64_surface_flush), which may be seconds away in one that loads, or works through a long queue: a picture that has waited
-   a tenth of a second is shown from here meanwhile, as far as it is drawn. It stays dirty, so the finished one follows. */
+   a tenth of a second is shown from here meanwhile, as far as it is drawn. It stays dirty, so the finished one follows.
+   A window that shows a picture already keeps it while some of its controls are still to be painted, for a second at most: a
+   window of Chessmaster was seen to empty and fill again at each repaint. */
 static void late_start(void) {
 #ifdef DAISY_W32
     static dispatch_once_t once; dispatch_once(&once, ^{
@@ -193,10 +198,12 @@ static void late_start(void) {
         dispatch_source_set_event_handler(s, ^{ @autoreleasepool { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
             for (int i = 0; i < 128; i++) { if (!g_srf[i].w || !g_srf[i].dirty || t - g_srf[i].last < 100000000) continue;
                 NSView *vw = w64_view(g_srf[i].w); if (!vw || t - g_srf[i].since < (vw.window.opaque ? 100000000 : 500000000)) continue;   /* a window not seen yet can wait for more of its picture */
-                pthread_mutex_lock(&g_srfm); void *w = g_srf[i].w; int W = g_srf[i].W, H = g_srf[i].H; CFDataRef c = w && g_srf[i].px ? CFDataCreate(0, (const UInt8 *)g_srf[i].px, (CFIndex)W * H * 4) : 0; g_srf[i].last = t; pthread_mutex_unlock(&g_srfm);
+                if (vw.window.opaque && half(i, t)) continue;
+                pthread_mutex_lock(&g_srfm); void *w = g_srf[i].w; int W = g_srf[i].W, H = g_srf[i].H; CFDataRef c = w && g_srf[i].px ? CFDataCreate(0, (const UInt8 *)g_srf[i].px, (CFIndex)W * H * 4) : 0; g_srf[i].last = t; uint64_t shows = g_srf[i].shows; pthread_mutex_unlock(&g_srfm);
                 NSView *v = c ? w64_view(w) : nil; if (!v) { if (c) CFRelease(c); continue; }
                 CGDataProviderRef p = CGDataProviderCreateWithCFData(c); CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB(); CGImageRef im = CGImageCreate(W, H, 8, 32, (size_t)W * 4, cs, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little, p, 0, false, kCGRenderingIntentDefault); CGColorSpaceRelease(cs); CGDataProviderRelease(p); CFRelease(c);
-                dispatch_sync(dispatch_get_main_queue(), ^{ [CATransaction begin]; [CATransaction setDisableActions:YES]; if (![v.layer isKindOfClass:[CAMetalLayer class]]) v.layer.contents = (id)im; drawn(v, W, H); [CATransaction commit]; }); CGImageRelease(im); } } });
+                dispatch_sync(dispatch_get_main_queue(), ^{ if (g_srf[i].w != w || g_srf[i].shows != shows) return;   /* the program has shown a newer one since */
+                    [CATransaction begin]; [CATransaction setDisableActions:YES]; if (![v.layer isKindOfClass:[CAMetalLayer class]]) v.layer.contents = (id)im; drawn(v, W, H); [CATransaction commit]; }); CGImageRelease(im); } } });
         dispatch_resume(s); });
 #endif
 }
@@ -204,7 +211,8 @@ static int srf(void *w) { NSView *vw = w64_view(w); if (!vw) return -1; void w64
 int w64_surface(void *w, uint32_t **px, int *W, int *H) { int i = srf(w); if (i < 0) return 0; *px = g_srf[i].px; *W = g_srf[i].W; *H = g_srf[i].H; return 1; }
 void w64_surface_show(void *w) { for (int i = 0; i < 128; i++) if (w && g_srf[i].w == w) show(i); }
 void w64_surface_dirty(void *w) { for (int i = 0; i < 128; i++) if (w && g_srf[i].w == w && !g_srf[i].dirty) { g_srf[i].since = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_srf[i].dirty = 1; } }
-void w64_surface_flush(void) { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); for (int i = 0; i < 128; i++) if (g_srf[i].w && g_srf[i].dirty && t - g_srf[i].last > 12000000) show(i); }
+void w64_surface_part(void *w, int more) { for (int i = 0; i < 128; i++) if (w && g_srf[i].w == w && g_srf[i].part != more) { if (more) g_srf[i].psince = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); g_srf[i].part = more; } }
+void w64_surface_flush(void) { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); for (int i = 0; i < 128; i++) if (g_srf[i].w && g_srf[i].dirty && t - g_srf[i].last > 12000000 && !half(i, t)) show(i); }
 void w64_surface_gone(void *w) { for (int i = 0; i < 128; i++) if (w && g_srf[i].w == w) { pthread_mutex_lock(&g_srfm); g_srf[i].w = 0; free(g_srf[i].px); g_srf[i].px = 0; g_srf[i].dirty = 0; pthread_mutex_unlock(&g_srfm); } }
 /* ---- lines, shapes and text on Core Graphics */
 /* Core Graphics draws in 32-bit pixels only. A bitmap of 4 to 24 bits is drawn through a 32-bit copy of the part touched

@@ -1,6 +1,7 @@
 /* Windows .ini files for 32-bit programs (GetPrivateProfileString, WritePrivateProfileString and their kin, sys_more.c).
    Apart from the natives, so tests/ini32/ini.c can check it without a converted program. The text is the bytes the
    caller gives; a name without a folder is in C:\WINDOWS. */
+#include <sys/stat.h>
 /* a plain INI file: [section] then key=value lines */
 static int prof_lookup(const char *sec, const char *key, const char *fn, char *out, size_t cap) {
     int found = 0;
@@ -11,27 +12,38 @@ static int prof_lookup(const char *sec, const char *key, const char *fn, char *o
             if (!strcasecmp(k, key)) { char *v = eq + 1; while (*v == ' ') v++; snprintf(out, cap, "%s", v); found = 1; break; } } fclose(f); } }
     return found;
 }
-/* WritePrivateProfileString: a plain INI file rewritten whole (sections and keys kept in order) */
+/* WritePrivateProfileString: a plain INI file rewritten whole (sections and keys kept in order). A file that would stay as
+   it is is left alone: Chessmaster writes every place and size of its windows each time one room makes way for another. */
 static int prof_write(const char *sec, const char *key, const char *val, const char *fn) {
     if (!sec || !fn) { set_last_error(87); return 0; }
-    char win[700]; snprintf(win, sizeof win, "%s%s", strchr(fn, '\\') || strchr(fn, ':') ? "" : "C:\\WINDOWS\\", fn); char *h = win2host_w(win);
-    FILE *f = fopen(h, "r"); size_t cap = 1 << 16, len = 0; char *out = malloc(cap); out[0] = 0;
-#define EMIT(...) do { int k_ = snprintf(0, 0, __VA_ARGS__); while (len + k_ + 1 > cap) out = realloc(out, cap *= 2); snprintf(out + len, cap - len, __VA_ARGS__); len += k_; } while (0)
-    int in = 0, done = 0, seen = 0; char line[4096];
-    while (f && fgets(line, sizeof line, f)) {
-        char t[4096]; snprintf(t, sizeof t, "%s", line); t[strcspn(t, "\r\n")] = 0; char *l = t; while (*l == ' ' || *l == '\t') l++;
-        if (*l == '[') { if (in && !done && key && val) { EMIT("%s=%s\r\n", key, val); done = 1; } char *e = strchr(l, ']'); if (e) *e = 0; in = !strcasecmp(l + 1, sec); seen |= in; if (in && !key) continue; EMIT("%s", line); continue; }
-        if (in) { if (!key) continue; char *eq = strchr(l, '='); if (eq) { char k[4096]; snprintf(k, sizeof k, "%.*s", (int)(eq - l), l); size_t kl = strlen(k); while (kl && (k[kl - 1] == ' ' || k[kl - 1] == '\t')) k[--kl] = 0;
-            if (!strcasecmp(k, key)) { if (val && !done) { EMIT("%s=%s\r\n", key, val); done = 1; } continue; } } }
-        EMIT("%s", line);
+    char win[700]; snprintf(win, sizeof win, "%s%s", strchr(fn, '\\') || strchr(fn, ':') ? "" : "C:\\WINDOWS\\", fn);
+    char *was = 0; size_t wl = 0; { char *r = win2host(win); FILE *f = fopen(r, "r"); free(r); struct stat st;
+        if (f) { if (!fstat(fileno(f), &st) && (was = malloc((size_t)st.st_size + 1))) { wl = fread(was, 1, (size_t)st.st_size, f); was[wl] = 0; } fclose(f); } }
+    size_t kl = key ? strlen(key) : 0, vl = val ? strlen(val) : 0, sl = strlen(sec), len = 0; char *out = malloc(wl + kl + vl + sl + 16); if (!out) { free(was); set_last_error(8); return 0; }
+#define RAW(p, n) (memcpy(out + len, p, n), len += (n))
+#define PAIR() (RAW(key, kl), RAW("=", 1), RAW(val, vl), RAW("\r\n", 2), done = 1)
+    int in = 0, done = 0, seen = 0;
+    for (const char *p = was, *end = was + wl, *nl; p && p < end; p = nl) {
+        nl = memchr(p, '\n', (size_t)(end - p)); nl = nl ? nl + 1 : end;
+        const char *l = p, *e = nl; while (e > l && (e[-1] == '\n' || e[-1] == '\r')) e--; while (l < e && (*l == ' ' || *l == '\t')) l++;
+        if (l < e && *l == '[') {
+            if (in && !done && key && val) PAIR();
+            const char *b = memchr(l, ']', (size_t)(e - l)); if (!b) b = e; in = (size_t)(b - l - 1) == sl && !strncasecmp(l + 1, sec, sl); seen |= in; if (in && !key) continue;
+        } else if (in) {
+            if (!key) continue;
+            const char *q = memchr(l, '=', (size_t)(e - l));
+            if (q) { while (q > l && (q[-1] == ' ' || q[-1] == '\t')) q--; if ((size_t)(q - l) == kl && !strncasecmp(l, key, kl)) { if (val && !done) PAIR(); continue; } }
+        }
+        RAW(p, (size_t)(nl - p));
     }
-    if (f) fclose(f);
-    if (key && val && !done && len && out[len - 1] != '\n') EMIT("\r\n");   /* a last line without its line end */
-    if (key && val && !done) { if (!seen || !in) EMIT("[%s]\r\n", sec); EMIT("%s=%s\r\n", key, val); }
-#undef EMIT
-    char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.tmp", h); FILE *o = fopen(tmp, "w"); int ok = o && fwrite(out, 1, len, o) == len; if (o) fclose(o);
-    if (ok) ok = rename(tmp, h) == 0; if (!ok) host_errno_to_win();
-    free(out); free(h); return ok;
+    if (key && val && !done && len && out[len - 1] != '\n') RAW("\r\n", 2);   /* a last line without its line end */
+    if (key && val && !done) { if (!seen || !in) { RAW("[", 1); RAW(sec, sl); RAW("]\r\n", 3); } PAIR(); }
+#undef PAIR
+#undef RAW
+    int ok = was && len == wl && !memcmp(out, was, len); free(was);
+    if (!ok) { char *h = win2host_w(win), tmp[1100]; snprintf(tmp, sizeof tmp, "%s.tmp", h); FILE *o = fopen(tmp, "w"); ok = o && fwrite(out, 1, len, o) == len; if (o) fclose(o);
+        if (ok) ok = rename(tmp, h) == 0; if (!ok) host_errno_to_win(); free(h); }
+    free(out); return ok;
 }
 /* GetPrivateProfileSectionNames: each name and its NUL, then one more; cut short, the size less 2 is the answer */
 static uint32_t prof_sections(const char *fn, char *out, uint32_t cap) {

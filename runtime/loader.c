@@ -3,6 +3,7 @@
    the native<->game call paths. */
 #include <sys/stat.h>
 #include "pe2.h"
+#include <os/lock.h>
 #include <ctype.h>
 #include <dlfcn.h>
 #include <mach-o/getsect.h>
@@ -295,8 +296,12 @@ static int dll_cmp(const char *a, const char *b) {
 }
 static int native_dll_known(const char *dll) {
     if (!strncasecmp(dll, "api-ms-win-core-", 16) || !strncasecmp(dll, "kernelbase", 10)) return 1;   /* served by kernel32, see native_index */
-    for (uint32_t i = 0; i < g_nnat; i++) if (!dll_cmp(g_nat[i].dll, dll)) return 1;
-    return 0;
+    static struct { char name[60]; int known; } memo[64]; static int n; static os_unfair_lock m = OS_UNFAIR_LOCK_INIT;   /* a name that is not there costs a whole scan, and GetModuleHandle asks for the program's own all the time */
+    os_unfair_lock_lock(&m); int at = -1; for (int i = 0; i < n && at < 0; i++) if (!strcasecmp(memo[i].name, dll)) at = memo[i].known; os_unfair_lock_unlock(&m);
+    if (at >= 0) return at;
+    at = 0; for (uint32_t i = 0; i < g_nnat && !at; i++) at = !dll_cmp(g_nat[i].dll, dll);
+    os_unfair_lock_lock(&m); if (n < 64 && strlen(dll) < sizeof memo[0].name) { strcpy(memo[n].name, dll); memo[n++].known = at; } os_unfair_lock_unlock(&m);
+    return at;
 }
 /* An entry with flag 2 (weak) is a generic one from the 32-bit window layer; a hand-written entry of the same
    name is preferred over it. */
@@ -309,7 +314,7 @@ static int native_index(const char *dll, const char *name, uint32_t ordinal) {
     if (i < 0 && name && (!strncasecmp(dll, "kernelbase", 10) || !strncasecmp(dll, "api-ms-win-core-", 16))) i = native_index_in("kernel32.dll", name, 0);
     return i;
 }
-static int native_index_in(const char *dll, const char *name, uint32_t ordinal) {
+static int native_scan(const char *dll, const char *name, uint32_t ordinal) {
     int weak = -1;
     for (uint32_t i = 0; i < g_nnat; i++) {
         if (dll_cmp(g_nat[i].dll, dll)) continue;
@@ -319,6 +324,20 @@ static int native_index_in(const char *dll, const char *name, uint32_t ordinal) 
         }
     }
     return weak;
+}
+/* What was looked up before, found or not: a scan compares the library's name with every entry's, 0.4 ms for a name that
+   is not there. D3DX asks for DebugSetMute thousands of times while it loads a picture or an effect (Chessmaster's home
+   screen waited a second for the answers). The entries are registered before the program starts. */
+static int native_index_in(const char *dll, const char *name, uint32_t ordinal) {
+    static struct { char *dll, *name; int at; } memo[4096]; static os_unfair_lock m = OS_UNFAIR_LOCK_INIT;
+    if (!name) return native_scan(dll, name, ordinal);
+    uint32_t h = 2166136261u; for (const char *p = dll; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u; for (const char *p = name; *p; p++) h = (h ^ (uint8_t)*p) * 16777619u;
+    h = (h ^ h >> 15) % 4096; int at = -2;
+    os_unfair_lock_lock(&m); if (memo[h].name && !strcmp(memo[h].name, name) && !strcmp(memo[h].dll, dll)) at = memo[h].at; os_unfair_lock_unlock(&m);
+    if (at != -2) return at;
+    at = native_scan(dll, name, ordinal); char *d = strdup(dll), *n = strdup(name);
+    os_unfair_lock_lock(&m); char *od = memo[h].dll, *on = memo[h].name; memo[h].dll = d; memo[h].name = n; memo[h].at = at; os_unfair_lock_unlock(&m);
+    free(od); free(on); return at;
 }
 static uint32_t crt_cxx(const char *dll, const char *name, uint32_t ordinal);
 static uint32_t crt_from(const char *src, const char *name, uint32_t ordinal);
