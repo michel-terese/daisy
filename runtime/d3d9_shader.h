@@ -29,9 +29,9 @@ char *shader_to_msl(const uint32_t *tok, size_t ntok, const shader_key *key, con
 /* fixed function */
 typedef struct {
     uint32_t fvf_pos;        /* 0 = untransformed xyz (world/view/proj), 1 = pre-transformed xyzrhw */
-    uint8_t has_diffuse, has_specular, has_normal, ntex, texdim[8];
+    uint8_t texgen[4], texdim[8];   /* texgen: for each stage, 4 bits: where its coordinates come from (D3DTSS_TCI: 0 the vertex, 1 normal, 2 position, 3 reflection, 4 sphere map) */
     int8_t  attr_pos, attr_diffuse, attr_specular, attr_normal, attr_tex[8];
-    uint8_t lighting, nstages, num_rt, points;
+    uint8_t lighting /* 2: the lights are computed */, nstages, num_rt, points;
     struct { uint8_t colorop, colorarg1, colorarg2, colorarg0, alphaop, alphaarg1, alphaarg2, alphaarg0, resultarg, texindex, samp_kind, projected; } st[8];
 } ff_key;
 char *ff_vs_msl(const ff_key *k, const vlink *pslink);

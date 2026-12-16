@@ -1,5 +1,6 @@
 /* Windows, messages, keyboard, mouse and raw input of 64-bit programs, on Cocoa. The program's main thread is the Mac main thread. */
 #include "w64.h"
+#include "gdi.h"
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #include <stdio.h>
@@ -10,7 +11,7 @@ typedef WINAPI64 int64_t (*wndproc)(void *, uint32_t, uint64_t, int64_t);
 typedef struct { void *h; uint32_t m, pad; uint64_t w; int64_t l; uint32_t t; int32_t x, y; } msg64;
 typedef struct { int min, max, page, pos, track, drag; } sbar; struct gobj; struct gdc;
 typedef struct w64win { uint32_t magic; NSWindow *win; wndproc proc; int lcw, lch, lcset;   /* lc*: the client size the last WM_SIZE said */ uint32_t style, ex, cs; char cls[64]; int shown; uint32_t tid; int msgonly; struct w64win *parent, *owner, *kid, *next, *lastf; int rx, ry, rw, rh, nc[4];   /* nc: the margins the program keeps for a frame of its own (nccalc) */ void *mlay; uint64_t mlsig;   /* a child window's Direct3D layer and where it was last put (mlayers) */ uint16_t *t16; uint64_t id; void *inst; uint8_t *xb; int nx, klass, ansi; int64_t ud; struct gobj *br; struct gobj *font; struct gdc *ownDC; int dirty, erase, ncdirty, whole, dying, clear, trk, extra, cblis; int32_t dr[4]; sbar sb[2]; int sbon[2]; void *ctl; struct hm *menu; void *subs, *subold;
-    int lazy, lx, ly, lw, lh; uint32_t lstyle; int fs, mw, mh, veiled, la; } w64win;   /* lazy: a hidden top-level window made off the main thread has no NSWindow until shown (win.h mkns) */
+    int lazy, ncdef, ncown, ownfr; int fs, mw, mh, veiled, la; } w64win;   /* ncdef: DefWindowProc saw WM_NCCALCSIZE; lazy: a hidden top-level window made off the main thread has no NSWindow until shown (win.h mkns); ncown, ownfr: the program sets its client area itself, and draws the title bar (win.h nccalc) */
 #define NWIN 8192
 #include <wctype.h>
 #include <ctype.h>
@@ -99,7 +100,8 @@ static void rawpush(int kind, int dx, int dy, uint32_t btn, uint32_t wheel, uint
 void (*w64_input_tap)(int kind, int a, int b);
 static uint8_t g_tog[256];   /* the toggle bit of each key, flipped by each press */
 static uint8_t g_code[256]; static void keyev(w64win *w, int code, int down, int rep) { uint32_t vk = km[code & 127][0], sc = km[code & 127][1]; if (!vk) return; if (w64_input_tap) w64_input_tap(0, (int)((sc & 0xff) | (sc > 0xff ? 0x80 : 0)), down); g_code[vk & 255] = code & 127; uint32_t g = vk >= 0xa0 && vk <= 0xa1 ? 0x10 : vk >= 0xa2 && vk <= 0xa3 ? 0x11 : vk >= 0xa4 && vk <= 0xa5 ? 0x12 : vk; if (down && !g_key[vk]) { g_tog[vk] ^= 1; if (g != vk) g_tog[g] ^= 1; } g_key[vk] = down ? 0x80 : 0; if (g != vk) { uint32_t l = g == 0x10 ? 0xa0 : g == 0x11 ? 0xa2 : 0xa4; g_key[g] = (g_key[l] | g_key[l + 1]) & 0x80; } int sys = g == 0x12 || (g_key[0x12] && g != 0x11); rawpush(1, 0, 0, 0, 0, g, sc, !down); post(w, (sys ? 0x104 : 0x100) + !down, g, 1 | (int64_t)(sc & 0xff) << 16 | (int64_t)(sc >> 8) << 24 | (rep ? 1ll << 30 : 0) | (down ? 0 : 3ll << 30)); }
-static void mouse(w64win *w, uint32_t m, int vk, int down, uint32_t rbtn, uint64_t extra) { if (vk) g_key[vk] = down ? 0x80 : 0; if (vk && w64_input_tap) w64_input_tap(1, vk == 1 ? 0 : vk == 2 ? 1 : 2, down); uint64_t k = (g_key[1] ? 1 : 0) | (g_key[2] ? 2 : 0) | (g_key[0x10] ? 4 : 0) | (g_key[0x11] ? 8 : 0) | (g_key[4] ? 16 : 0); post(w, m, k | extra, ((int64_t)(int)g_my & 0xffff) << 16 | ((int)g_mx & 0xffff)); if (rbtn) rawpush(0, 0, 0, rbtn, (uint32_t)(extra >> 16), 0, 0, 0); }
+static int g_lbtn;   /* the left button as the Mac says: g_key forgets it when another of our windows becomes the key one, which a press does */
+static void mouse(w64win *w, uint32_t m, int vk, int down, uint32_t rbtn, uint64_t extra) { if (vk == 1) g_lbtn = down; if (vk) g_key[vk] = down ? 0x80 : 0; if (vk && w64_input_tap) w64_input_tap(1, vk == 1 ? 0 : vk == 2 ? 1 : 2, down); uint64_t k = (g_key[1] ? 1 : 0) | (g_key[2] ? 2 : 0) | (g_key[0x10] ? 4 : 0) | (g_key[0x11] ? 8 : 0) | (g_key[4] ? 16 : 0); post(w, m, k | extra, ((int64_t)(int)g_my & 0xffff) << 16 | ((int)g_mx & 0xffff)); if (rbtn) rawpush(0, 0, 0, rbtn, (uint32_t)(extra >> 16), 0, 0, 0); }
 static void poschanged(w64win *w) { uint8_t b[40] = {0}; memcpy(b, &w, 8); int32_t v[5] = {w->rx, w->ry, w->rw, w->rh, 3}; memcpy(b + 16, v, 20); wsend(w, 0x47, 0, (int64_t)b); }
 static w64win *of(NSWindow *n) { for (int i = 0; i < g_nw; i++) if (g_w[i] && g_w[i]->win == n) return g_w[i]; return 0; }
 static int g_app; static unichar g_chars; static uint16_t g_typed[128];
@@ -242,7 +244,7 @@ static void pump(int wait) { drain(); if (pthread_main_np()) { main_pump(wait); 
 typedef struct { w64win *w; uint64_t id; uint32_t ms, tid; uint64_t due; void *f; } tmr; static tmr g_tm[256]; static uint64_t g_tid = 1000;
 static uint64_t nowms(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000; }
 static int due(msg64 *o, w64win *w) { uint32_t me = self(); uint64_t t = nowms(); for (int i = 0; i < 256; i++) if (g_tm[i].ms && g_tm[i].tid == me && (!w || g_tm[i].w == w) && t >= g_tm[i].due) { g_tm[i].due = t + g_tm[i].ms; memset(o, 0, sizeof *o); o->h = g_tm[i].w; o->m = 0x113; o->w = g_tm[i].id; o->l = (int64_t)g_tm[i].f; o->t = (uint32_t)t; return 1; } return 0; }
-static const char *nrw(const uint16_t *w, char *b, int n) { int i = 0; for (; w && w[i] && i < n - 1; i++) b[i] = (char)w[i]; b[i] = 0; return b; }
+static const char *nrw(const uint16_t *w, char *b, int n) { int i = 0; for (; w && w[i] && i < n - 1; i++) b[i] = nrc(w[i]); b[i] = 0; return b; }
 #define CX1 ((int)w64_screen().width)
 #define CY1 ((int)w64_screen().height)
 static int mine(void) { uint32_t me = self(); int r = 0; pthread_mutex_lock(&g_m); for (uint32_t i = g_qr; i != g_qw; i++) if (!g_qt[i % 4096] || g_qt[i % 4096] == me) { r = 1; break; } if (quit_take(me, 0, 0)) r = 1; for (sreq *q = g_sr; q; q = q->next) if (q->w->tid == me) r = 1; uint64_t t = nowms(); for (int i = 0; i < 256; i++) if (g_tm[i].ms && g_tm[i].tid == me && t >= g_tm[i].due) r = 1; pthread_mutex_unlock(&g_m); return r; }
@@ -268,6 +270,15 @@ static int64_t cbt(int code, uint64_t wp, int64_t lp) {
     uint32_t me = self(); void *f = 0; uint64_t best = 0;
     pthread_mutex_lock(&g_hkm); for (int i = 0; i < 64; i++) if (g_hk[i].f && g_hk[i].id == 5 && (!g_hk[i].tid || g_hk[i].tid == me) && g_hk[i].seq > best) { best = g_hk[i].seq; f = g_hk[i].f; } pthread_mutex_unlock(&g_hkm);
     return f ? w32_cbtcall(f, code, (void *)wp, *(uint64_t **)lp) : 0;
+}
+/* WH_MOUSE: the program sees each mouse message as it is taken from the queue, and keeps it by answering other than 0.
+   Chessmaster follows a press on the buttons of its title bars this way (it captures the mouse, and turns what comes into
+   messages of its frame): without it none of them answered, not even the one that closes. */
+static int mousehook(const msg64 *o, int ht) {
+    uint32_t me = self(); void *f = 0; uint64_t best = 0;
+    pthread_mutex_lock(&g_hkm); for (int i = 0; i < 64; i++) if (g_hk[i].f && g_hk[i].id == 7 && (!g_hk[i].tid || g_hk[i].tid == me) && g_hk[i].seq > best) { best = g_hk[i].seq; f = g_hk[i].f; } pthread_mutex_unlock(&g_hkm);
+    if (!f) return 0; uint32_t *s = calloc(1, 32); if (!s) return 0; s[0] = o->x; s[1] = o->y; s[2] = (uint32_t)(uintptr_t)o->h; s[3] = ht;   /* MOUSEHOOKSTRUCT as 32-bit code reads it */
+    int64_t r = GCALL(int64_t, f, 3, (uint64_t)0, (uint64_t)o->m, s); free(s); return (int)r != 0;
 }
 #endif
 #include "foreign.h"
@@ -401,7 +412,12 @@ U(GetClipCursor, int, int32_t *r) { r[0] = r[1] = 0; r[2] = CX1; r[3] = CY1; ret
 U(PtInRect, int, const int32_t *r, uint64_t p) { int x = (int)p, y = (int)(p >> 32); return x >= r[0] && x < r[2] && y >= r[1] && y < r[3]; }
 U(IntersectRect, int, int32_t *o, const int32_t *a, const int32_t *b) { o[0] = a[0] > b[0] ? a[0] : b[0]; o[1] = a[1] > b[1] ? a[1] : b[1]; o[2] = a[2] < b[2] ? a[2] : b[2]; o[3] = a[3] < b[3] ? a[3] : b[3]; return o[0] < o[2] && o[1] < o[3]; }
 U(SetWindowsHookExW, void *, int i, void *f, void *m, uint32_t t) {
-    (void)m; if (i != 5 || !f) return (void *)1;   /* only WH_CBT is kept; others are accepted and never called */
+    (void)m;   /* only WH_CBT, and WH_MOUSE for 32-bit programs, are kept; others are accepted and never called */
+#ifdef DAISY_W32
+    if ((i != 5 && i != 7) || !f) return (void *)1;
+#else
+    if (i != 5 || !f) return (void *)1;
+#endif
     pthread_mutex_lock(&g_hkm); void *h = (void *)1; for (int k = 0; k < 64; k++) if (!g_hk[k].f) { g_hk[k].id = i; g_hk[k].f = f; g_hk[k].tid = t; g_hk[k].seq = ++g_hkseq; h = (void *)(uintptr_t)(0x4b00 + k); break; } pthread_mutex_unlock(&g_hkm);
     return h;
 }

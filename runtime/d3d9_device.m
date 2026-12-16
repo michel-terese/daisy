@@ -19,14 +19,16 @@ void pe2_window_size(gp h, int *cw, int *ch);
 void pe2_d3d_caps(uint32_t *c);
 device *g_dev;
 
-/* ---------------- formats (unsupported packed 16-bit formats are widened to BGRA8 on upload) ---------------- */
+/* ---------------- formats (unsupported packed 16-bit formats are widened to BGRA8 on upload) ----------------
+   A format without alpha reads as 1 whatever a shader wrote there: the glow of Chessmaster, kept in R5G6B5 targets, is faded
+   by that alpha, and the light of its first frames stayed on the screen. */
 #define SWZ(r, g, b, a) {MTLTextureSwizzle##r, MTLTextureSwizzle##g, MTLTextureSwizzle##b, MTLTextureSwizzle##a}
 static const fmtinfo FMTS[] = {
-    {20, MTLPixelFormatBGRA8Unorm, 3, 1, CV_888, 0, 0, {0}, 0},   /* R8G8B8: 3 bytes a texel (b, g, r), no 24-bit format in Metal */
+    {20, MTLPixelFormatBGRA8Unorm, 3, 1, CV_888, 0, 0, SWZ(Red, Green, Blue, One), 1},   /* R8G8B8: 3 bytes a texel (b, g, r), no 24-bit format in Metal */
     {21, MTLPixelFormatBGRA8Unorm, 4, 1, 0, 0, 0, {0}, 0},
     {22, MTLPixelFormatBGRA8Unorm, 4, 1, 0, 0, 0, SWZ(Red, Green, Blue, One), 1},
-    {23, MTLPixelFormatBGRA8Unorm, 2, 1, CV_565, 0, 0, {0}, 0},
-    {24, MTLPixelFormatBGRA8Unorm, 2, 1, CV_X1555, 0, 0, {0}, 0},
+    {23, MTLPixelFormatBGRA8Unorm, 2, 1, CV_565, 0, 0, SWZ(Red, Green, Blue, One), 1},
+    {24, MTLPixelFormatBGRA8Unorm, 2, 1, CV_X1555, 0, 0, SWZ(Red, Green, Blue, One), 1},
     {25, MTLPixelFormatBGRA8Unorm, 2, 1, CV_1555, 0, 0, {0}, 0},
     {26, MTLPixelFormatBGRA8Unorm, 2, 1, CV_4444, 0, 0, {0}, 0},
     {28, MTLPixelFormatA8Unorm, 1, 1, 0, 0, 0, {0}, 0},
@@ -301,6 +303,7 @@ static void state_defaults(device *d) {
     for (int i = 0; i < 20; i++) { uint32_t *m = s->samp[i]; m[1] = m[2] = m[3] = 1; m[5] = m[6] = 1; m[10] = 1; }
     for (int i = 0; i < 512; i++) for (int k = 0; k < 4; k++) s->xf[i][k * 5] = 1.0f;
     for (int i = 0; i < 16; i++) s->stream_freq[i] = 1;
+    memset(d->light_set, 0, sizeof d->light_set); memset(d->light_on, 0, sizeof d->light_on);
 }
 static void set_default_viewport(device *d) {
     res *t = d->rt[0];
@@ -785,10 +788,13 @@ COM(IDirect3DDevice9, SetScissorRect, 2) { DEV; memcpy(ST(d)->scissor, P(a[1]), 
 COM(IDirect3DDevice9, GetScissorRect, 2) { DEV; memcpy(P(a[1]), d->s.scissor, 16); return 0; }
 COM(IDirect3DDevice9, SetMaterial, 2) { DEV; memcpy(ST(d)->material, P(a[1]), 68); if (MK(d)) MK(d)->material = 1; return 0; }
 COM(IDirect3DDevice9, GetMaterial, 2) { DEV; memcpy(P(a[1]), d->s.material, 68); return 0; }
-COM(IDirect3DDevice9, SetLight, 3) { return 0; }
-COM(IDirect3DDevice9, GetLight, 3) { memset(P(a[2]), 0, 104); return 0; }
-COM(IDirect3DDevice9, LightEnable, 3) { return 0; }
-COM(IDirect3DDevice9, GetLightEnable, 3) { *(uint32_t *)P(a[2]) = 0; return 0; }
+COM(IDirect3DDevice9, SetLight, 3) { DEV; if (a[1] < 32 && a[2]) { memcpy(d->light[a[1]], P(a[2]), 104); d->light_set[a[1]] = 1; } return 0; }
+COM(IDirect3DDevice9, GetLight, 3) { DEV; if (a[1] >= 32 || !d->light_set[a[1]]) return D3DERR_INVALIDCALL; memcpy(P(a[2]), d->light[a[1]], 104); return 0; }
+COM(IDirect3DDevice9, LightEnable, 3) {
+    DEV; if (a[1] >= 32) return 0;
+    if (!d->light_set[a[1]]) { float *l = d->light[a[1]]; memset(l, 0, 104); l[0] = f_of(3); l[1] = l[2] = l[3] = 1; l[18] = 1; d->light_set[a[1]] = 1; }   /* never described: white, along z */
+    d->light_on[a[1]] = a[2] != 0; return 0; }
+COM(IDirect3DDevice9, GetLightEnable, 3) { DEV; if (a[1] >= 32 || !d->light_set[a[1]]) return D3DERR_INVALIDCALL; *(uint32_t *)P(a[2]) = d->light_on[a[1]]; return 0; }
 COM(IDirect3DDevice9, SetClipPlane, 3) { DEV; if (a[1] < 6) { memcpy(ST(d)->clip[a[1]], P(a[2]), 16); if (MK(d)) MK(d)->clip[a[1]] = 1; } return 0; }
 COM(IDirect3DDevice9, GetClipPlane, 3) { DEV; if (a[1] < 6) memcpy(P(a[2]), d->s.clip[a[1]], 16); return 0; }
 COM(IDirect3DDevice9, SetStreamSource, 5) {

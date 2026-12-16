@@ -79,6 +79,7 @@ typedef struct {
     id<MTLCommandBuffer> cmd; id<MTLRenderCommandEncoder> enc;
     uint64_t submit; _Atomic uint64_t done; dispatch_semaphore_t inflight;
     dstate s; sblock *rec;
+    float light[32][26]; uint8_t light_set[32], light_on[32];   /* D3DLIGHT9s as the program gave them (not part of the state blocks here) */
     uint32_t pp[14]; gp hwnd;
     res *bb, *ds_auto, *rt[4], *ds;
     float clear_color[4]; float clear_z; uint32_t clear_stencil; int clear_flags;

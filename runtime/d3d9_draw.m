@@ -1,6 +1,7 @@
 /* D3D9 draws on Metal: pipeline objects built from the D3D state (vertex declaration, shaders or fixed function,
  * blend, targets), depth-stencil and sampler state caches, constant upload and the draw calls themselves. */
 #include "d3d9_priv.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -238,7 +239,7 @@ static id<MTLRenderPipelineState> pipeline(device *d, pkey *k, const elem *el, i
     }
     uint32_t want = 0;
     if (vs) { for (int v = 0; v < 16; v++) if (vs->info.vin_used[v]) { int sl = attr_slot_for(vs->info.vin_usage[v], vs->info.vin_index[v]); if (sl >= 0) want |= 1u << sl; } }
-    else { want = 1; for (int i = 0; i < 8; i++) if (k->ff.attr_tex[i] >= 0) want |= 1u << (10 + i); if (k->ff.attr_diffuse >= 0) want |= 1u << 5; if (k->ff.attr_specular >= 0) want |= 1u << 6; }
+    else { want = 1; for (int i = 0; i < 8; i++) if (k->ff.attr_tex[i] >= 0) want |= 1u << (10 + i); if (k->ff.attr_diffuse >= 0) want |= 1u << 5; if (k->ff.attr_specular >= 0) want |= 1u << 6; if (k->ff.attr_normal >= 0) want |= 1u << 3; }
     int defaults = 0;
     for (int sl = 0; sl < 31; sl++) if ((want >> sl & 1) && !(slots >> sl & 1)) {
         vd.attributes[sl].format = MTLVertexFormatFloat4; vd.attributes[sl].offset = 0; vd.attributes[sl].bufferIndex = ATTR_DEFAULT_BUFFER; defaults = 1;
@@ -369,6 +370,28 @@ static MTLPrimitiveType mprim(uint32_t prim) {
     switch (prim) { case 1: return MTLPrimitiveTypePoint; case 2: return MTLPrimitiveTypeLine; case 3: return MTLPrimitiveTypeLineStrip; case 5: return MTLPrimitiveTypeTriangleStrip; default: return MTLPrimitiveTypeTriangle; }
 }
 
+/* The lights of the fixed-function pipeline, for ff_vs_msl (C's layout is at the top of d3d9_ff.c): what the vertex needs
+   of the material and of up to eight lights, positions and directions in camera space */
+static void ff_lights(device *d, const float *wv, float C[][4]) {
+    dstate *s = &d->s; uint32_t *rs = s->rs; const float *m = s->material, *v = s->xf[2];
+    memcpy(C[48], m + 4, 16); memcpy(C[49], m + 8, 16); memcpy(C[50], m + 12, 16);
+    /* normals go by the inverse transpose of world * view: its cofactors over its determinant */
+    float a[3][3]; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) a[i][j] = wv[i * 4 + j];
+    float co[3][3]; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { int i1 = (i + 1) % 3, i2 = (i + 2) % 3, j1 = (j + 1) % 3, j2 = (j + 2) % 3; co[i][j] = a[i1][j1] * a[i2][j2] - a[i1][j2] * a[i2][j1]; }
+    float det = a[0][0] * co[0][0] + a[0][1] * co[0][1] + a[0][2] * co[0][2]; if (det == 0) det = 1;
+    for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) C[52 + j][i] = co[i][j] / det;
+    int cv = rs[141] != 0; C[55][0] = cv ? rs[145] : 0; C[55][1] = cv ? rs[147] : 0; C[55][2] = cv ? rs[146] : 0; C[55][3] = cv ? rs[148] : 0;
+    C[56][0] = rs[29] != 0; C[56][1] = rs[142] != 0; C[56][2] = rs[143] != 0;
+    int n = 0;
+    for (int i = 0; i < 32 && n < 8; i++) if (d->light_on[i]) {
+        const float *l = d->light[i]; float (*o)[4] = C + 64 + 7 * n++;
+        memcpy(o[0], l + 1, 12); o[0][3] = (float)u_of(l[0]); memcpy(o[1], l + 5, 12); memcpy(o[2], l + 9, 12);
+        for (int j = 0; j < 3; j++) { o[3][j] = l[13] * v[j] + l[14] * v[4 + j] + l[15] * v[8 + j] + v[12 + j]; o[4][j] = l[16] * v[j] + l[17] * v[4 + j] + l[18] * v[8 + j]; }
+        float len = sqrtf(o[4][0] * o[4][0] + o[4][1] * o[4][1] + o[4][2] * o[4][2]); if (len > 0) for (int j = 0; j < 3; j++) o[4][j] /= len;
+        o[3][3] = l[19]; o[4][3] = l[20]; o[5][0] = l[21]; o[5][1] = l[22]; o[5][2] = l[23]; o[6][0] = cosf(l[24] / 2); o[6][1] = cosf(l[25] / 2);
+    }
+    C[51][0] = m[16]; C[51][1] = (float)n;
+}
 uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint32_t base, uint32_t min_index, uint32_t num_verts,
                      uint32_t start, const void *up_vb, uint32_t up_stride, const void *up_ib, uint32_t up_ifmt) {
     (void)min_index; (void)num_verts;
@@ -422,6 +445,7 @@ uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint
             res *tx = R(s->tex[i]);
             f->st[i].samp_kind = tx ? (tx->kind == K_CUBE ? 3 : tx->kind == K_VOL ? 4 : 2) : 2;
             if (t[1] == 1) break;
+            if (t[11] >> 16) f->st[i].texindex = (uint8_t)i;   /* made for this stage (texgen), not read from the vertex */
             if (!tx && (t[2] == 2 || t[3] == 2 || t[5] == 2 || t[6] == 2)) { /* reads a texture that is not bound: reads (0,0,0,1) */ }
             f->nstages = i + 1;
         }
@@ -437,7 +461,8 @@ uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint
             else if (el[e].usage == 3 && el[e].index == 0) f->attr_normal = 3;
             else if (el[e].usage == 5 && el[e].index < 8) { f->attr_tex[el[e].index] = 10 + el[e].index; f->texdim[el[e].index] = el[e].type + 1; }
         }
-        f->lighting = s->rs[137] && f->attr_normal >= 0;
+        f->lighting = s->rs[137] && f->attr_normal >= 0 ? 2 : 0;
+        if (!f->fvf_pos) for (int i = 0; i < 8 && s->tss[i][1] != 1; i++) { uint32_t g = s->tss[i][11] >> 16; if (g && g <= 4 && (g == 2 || f->attr_normal >= 0)) f->texgen[i / 2] |= (uint8_t)(g << (4 * (i & 1))); }
         f->points = points; f->num_rt = nrt;
     }
     uint32_t *rs = s->rs;
@@ -514,15 +539,16 @@ uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint
             [e setVertexBytes:s->vsi length:sizeof s->vsi atIndex:1];
             [e setVertexBytes:s->vsb length:sizeof s->vsb atIndex:2];
         } else {
-            float C[64][4]; memset(C, 0, sizeof C);
+            float C[128][4]; memset(C, 0, sizeof C);
             float wv[16], wvp[16]; mat_mul(s->xf[256], s->xf[2], wv); mat_mul(wv, s->xf[3], wvp);
             for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) C[j][i] = wvp[i * 4 + j];
             for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) C[4 + j][i] = wv[i * 4 + j];
             C[8][0] = s->vp[0]; C[8][1] = s->vp[1]; C[8][2] = s->vp[2]; C[8][3] = s->vp[3];
             memcpy(C[10], s->material, 16); argb(rs[139], C[11]); argb(rs[60], C[12]);
             for (int st = 0; st < 8; st++) { const float *m = s->xf[16 + st]; for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) C[16 + 4 * st + j][i] = m[i * 4 + j]; }
+            if (k.ff.lighting || memcmp(k.ff.texgen, "\0\0\0", 4)) ff_lights(d, wv, C);
             [e setVertexBytes:C length:sizeof C atIndex:0];
-            [e setFragmentBytes:C length:sizeof C atIndex:0];
+            [e setFragmentBytes:C length:64 * 16 atIndex:0];
         }
         if (ps) {
             [e setFragmentBytes:s->psf length:sizeof s->psf atIndex:0];

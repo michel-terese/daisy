@@ -1,12 +1,17 @@
 #ifdef DAISY_BUILDER   /* build tool only: never part of a built app */
 /* D3D9 fixed function -> MSL. Covers what 2D overlays, menus and simple geometry use: pre-transformed (XYZRHW)
  * and world/view/projection transformed vertices, vertex diffuse/specular, texture coordinate transforms, and the
- * texture stage cascade (COLOROP/ALPHAOP). Lighting is reduced to material/vertex colour.
+ * texture stage cascade (COLOROP/ALPHAOP), generated texture coordinates, and the lights (ambient, diffuse and
+ * specular of directional, point and spot lights, computed at each vertex as Direct3D does). Not covered: vertex blending.
  *
  * Constant layout in C[] for fixed-function draws (filled by the device):
  *   C[0..3]   world*view*projection (column vectors)   C[8]  viewport x, y, width, height
  *   C[10]     material diffuse   C[11] ambient          C[12] texture factor (TFACTOR)
  *   C[13..20] per-stage D3DTSS_CONSTANT                  C[16+4*i .. 19+4*i] texture transform of stage i (i<8)
+ *   C[4..6]   world*view   C[48..50] material ambient, specular, emissive   C[51] power, number of lights
+ *   C[52..54] the matrix of the normals   C[55] where diffuse, ambient, specular, emissive come from (D3DMCS_*)
+ *   C[56]     specular, local viewer, normalize normals   C[64+7*l] light l: diffuse + type, specular, ambient,
+ *             position + range, direction + falloff, attenuation, cosines of the two half angles of a spot
  * (stage constants are rarely used; they overlap the transforms only when both are, which no 2005 game did)
  */
 #include "d3d9_shader.h"
@@ -48,6 +53,7 @@ char *ff_vs_msl(const ff_key *k, const vlink *pslink) {
     if (k->points) sbf(&b, "    float psize [[point_size]];\n");
     sbf(&b, "};\nstruct VSIn {\n");
     sbf(&b, "    float4 pos [[attribute(%d)]];\n", k->attr_pos);
+    if (k->attr_normal >= 0) sbf(&b, "    float4 nrm [[attribute(%d)]];\n", k->attr_normal);
     if (k->attr_diffuse >= 0) sbf(&b, "    float4 diffuse [[attribute(%d)]];\n", k->attr_diffuse);
     if (k->attr_specular >= 0) sbf(&b, "    float4 specular [[attribute(%d)]];\n", k->attr_specular);
     for (int i = 0; i < 8; i++) if (k->attr_tex[i] >= 0) sbf(&b, "    float4 t%d [[attribute(%d)]];\n", i, k->attr_tex[i]);
@@ -60,10 +66,43 @@ char *ff_vs_msl(const ff_key *k, const vlink *pslink) {
     } else {
         sbf(&b, "    float4 p0 = float4(in.pos.xyz, 1.0);\n    float4 p = float4(dot(C[0], p0), dot(C[1], p0), dot(C[2], p0), dot(C[3], p0));\n");
     }
+    int gen = k->texgen[0] | k->texgen[1] | k->texgen[2] | k->texgen[3], eye = !k->fvf_pos && (k->lighting == 2 || gen);
+    if (eye) {
+        sbf(&b, "    float3 ep = float3(dot(C[4], p0), dot(C[5], p0), dot(C[6], p0));\n");
+        if (k->attr_normal >= 0) sbf(&b, "    float3 n = float3(dot(C[52].xyz, in.nrm.xyz), dot(C[53].xyz, in.nrm.xyz), dot(C[54].xyz, in.nrm.xyz));\n    if (C[56].z != 0.0 && dot(n, n) > 0.0) n = normalize(n);\n");
+    }
+    if (eye && k->lighting == 2) {
+        const char *c1 = k->attr_diffuse >= 0 ? "in.diffuse" : 0, *c2 = k->attr_specular >= 0 ? "in.specular" : 0;
+        static const char *nm[4] = {"md", "ma", "ms", "me"}, *mt[4] = {"C[10]", "C[48]", "C[49]", "C[50]"};
+        for (int i = 0; i < 4; i++) {
+            sbf(&b, "    float4 %s = %s;\n", nm[i], mt[i]);
+            if (c1) sbf(&b, "    if (C[55][%d] == 1.0) %s = %s;\n", i, nm[i], c1);
+            if (c2) sbf(&b, "    if (C[55][%d] == 2.0) %s = %s;\n", i, nm[i], c2);
+        }
+        sbf(&b, "    float3 la = C[11].rgb, ld = float3(0.0), ls = float3(0.0), ve = C[56].y != 0.0 ? normalize(-ep) : float3(0.0, 0.0, -1.0);\n"
+                "    for (int i = 0; i < int(C[51].y); i++) {\n"
+                "        constant float4 *l = C + 64 + 7 * i; float3 to = -l[4].xyz; float at = 1.0;\n"
+                "        if (l[0].w != 3.0) {\n"
+                "            to = l[3].xyz - ep; float len = length(to); to = len > 0.0 ? to / len : to;\n"
+                "            at = len > l[3].w ? 0.0 : 1.0 / max(l[5].x + l[5].y * len + l[5].z * len * len, 1e-6);\n"
+                "            if (l[0].w == 2.0) { float rho = dot(-to, l[4].xyz); at *= rho >= l[6].x ? 1.0 : rho <= l[6].y ? 0.0 : pow((rho - l[6].y) / max(l[6].x - l[6].y, 1e-6), max(l[4].w, 1e-6)); }\n"
+                "        }\n"
+                "        float nl = dot(n, to); la += at * l[2].rgb;\n"
+                "        if (nl > 0.0) { ld += at * nl * l[0].rgb; if (C[56].x != 0.0) { float nh = dot(n, normalize(ve + to)); if (nh > 0.0) ls += at * (C[51].x > 0.0 ? pow(nh, C[51].x) : 1.0) * l[1].rgb; } }\n"
+                "    }\n"
+                "    o.col0 = saturate(float4(me.rgb + ma.rgb * la + md.rgb * ld, md.a));\n    o.col1 = saturate(float4(ms.rgb * ls, ms.a));\n");
+    } else {
     sbf(&b, "    o.col0 = %s;\n", k->attr_diffuse >= 0 ? (k->lighting ? "in.diffuse" : "in.diffuse") : (k->lighting ? "C[10]" : "float4(1.0)"));
     sbf(&b, "    o.col1 = %s;\n", k->attr_specular >= 0 ? "in.specular" : "float4(0.0)");
+    }
     for (int i = 0; i < 8; i++) {
-        if (k->attr_tex[i] >= 0) {
+        int g = k->fvf_pos ? 0 : k->texgen[i / 2] >> (4 * (i & 1)) & 15;
+        if (g) {
+            static const char *src[] = {"", "float4(n, 1.0)", "float4(ep, 1.0)", "float4(reflect(normalize(ep), n), 1.0)", "float4(sm, 0.0, 1.0)"};
+            sbf(&b, "    { ");
+            if (g == 4) sbf(&b, "float3 r = reflect(normalize(ep), n); float q = 2.0 * length(float3(r.xy, r.z - 1.0)); float2 sm = q > 0.0 ? r.xy / q + 0.5 : float2(0.5);\n      ");
+            sbf(&b, "float4 t = %s;\n      o.tex%d = (drv.misc.w >> %d) & 1 ? float4(dot(C[16+4*%d], t), dot(C[17+4*%d], t), dot(C[18+4*%d], t), dot(C[19+4*%d], t)) : t; }\n", src[g], i, i, i, i, i, i);
+        } else if (k->attr_tex[i] >= 0) {
             /* D3D9 pads texture coordinates before the texture matrix: 1D (u,1,0,0), 2D (u,v,1,0) - so a 2D
                transform translates through its third row (_31,_32) - 3D (u,v,w,1) */
             int dim = k->texdim[i];
