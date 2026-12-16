@@ -940,16 +940,7 @@ NATIVE(kernel32, EnumResourceLanguagesW, 5) {
     return 1;
 }
 NATIVE(kernel32, EnumSystemLocalesW, 2) { uint16_t *s = lo_alloc(32, 1); u2w("00000409", s, 9); uint32_t args[1] = {A32(s)}; pe2_callback(a[0], args, 1); lo_free(s); return 1; }
-/* a plain INI file: [section] then key=value lines */
-static int prof_lookup(const char *sec, const char *key, const char *fn, char *out, size_t cap) {
-    int found = 0;
-    if (fn && sec && key) { char win[700]; snprintf(win, sizeof win, "%s%s", strchr(fn, '\\') || strchr(fn, ':') ? "" : "C:\\WINDOWS\\", fn); char *h = win2host(win); FILE *f = fopen(h, "r"); free(h);
-        if (f) { char line[4096]; int in = 0; while (fgets(line, sizeof line, f)) { char *l = line; while (*l == ' ' || *l == '\t') l++; l[strcspn(l, "\r\n")] = 0;
-            if (*l == '[') { char *e = strchr(l, ']'); if (e) *e = 0; in = !strcasecmp(l + 1, sec); continue; }
-            char *eq = strchr(l, '='); if (!in || !eq) continue; *eq = 0; char *k = l, *ke = eq; while (ke > k && (ke[-1] == ' ' || ke[-1] == '\t')) *--ke = 0;
-            if (!strcasecmp(k, key)) { char *v = eq + 1; while (*v == ' ') v++; snprintf(out, cap, "%s", v); found = 1; break; } } fclose(f); } }
-    return found;
-}
+#include "ini32.h"   /* prof_lookup, prof_write */
 NATIVE(kernel32, GetPrivateProfileStringW, 6) {
     char *sec = a[0] ? w2u(P(a[0])) : 0, *key = a[1] ? w2u(P(a[1])) : 0, *def = a[2] ? w2u(P(a[2])) : strdup(""), *fn = w2u(P(a[5]));
     char out[4096] = "";
@@ -1007,29 +998,12 @@ NATIVE(kernel32, SetConsoleTextAttribute, 2) {
     if (write(fd, s, (size_t)n) < 0) { host_errno_to_win(); return 0; }
     return 1;
 }
-/* WritePrivateProfileString: a plain INI file rewritten whole (sections and keys kept in order) */
 NATIVE(kernel32, WritePrivateProfileStringW, 4) {
     char *sec = a[0] ? w2u(P(a[0])) : 0, *key = a[1] ? w2u(P(a[1])) : 0, *val = a[2] ? w2u(P(a[2])) : 0, *fn = a[3] ? w2u(P(a[3])) : 0;
-    if (!sec || !fn) { free(sec); free(key); free(val); free(fn); set_last_error(87); return 0; }
-    char win[700]; snprintf(win, sizeof win, "%s%s", strchr(fn, '\\') || strchr(fn, ':') ? "" : "C:\\WINDOWS\\", fn); char *h = win2host_w(win);
-    FILE *f = fopen(h, "r"); size_t cap = 1 << 16, len = 0; char *out = malloc(cap); out[0] = 0;
-#define EMIT(...) do { int k_ = snprintf(0, 0, __VA_ARGS__); while (len + k_ + 1 > cap) out = realloc(out, cap *= 2); snprintf(out + len, cap - len, __VA_ARGS__); len += k_; } while (0)
-    int in = 0, done = 0, seen = 0; char line[4096];
-    while (f && fgets(line, sizeof line, f)) {
-        char t[4096]; snprintf(t, sizeof t, "%s", line); t[strcspn(t, "\r\n")] = 0; char *l = t; while (*l == ' ' || *l == '\t') l++;
-        if (*l == '[') { if (in && !done && key && val) { EMIT("%s=%s\r\n", key, val); done = 1; } char *e = strchr(l, ']'); if (e) *e = 0; in = !strcasecmp(l + 1, sec); seen |= in; if (in && !key) continue; EMIT("%s", line); continue; }
-        if (in) { if (!key) continue; char *eq = strchr(l, '='); if (eq) { char k[4096]; snprintf(k, sizeof k, "%.*s", (int)(eq - l), l); size_t kl = strlen(k); while (kl && (k[kl - 1] == ' ' || k[kl - 1] == '\t')) k[--kl] = 0;
-            if (!strcasecmp(k, key)) { if (val && !done) { EMIT("%s=%s\r\n", key, val); done = 1; } continue; } } }
-        EMIT("%s", line);
-    }
-    if (f) fclose(f);
-    if (key && val && !done && len && out[len - 1] != '\n') EMIT("\r\n");   /* a last line without its line end */
-    if (key && val && !done) { if (!seen || !in) EMIT("[%s]\r\n", sec); EMIT("%s=%s\r\n", key, val); }
-#undef EMIT
-    char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.tmp", h); FILE *o = fopen(tmp, "w"); int ok = o && fwrite(out, 1, len, o) == len; if (o) fclose(o);
-    if (ok) ok = rename(tmp, h) == 0; if (!ok) host_errno_to_win();
-    free(out); free(h); free(sec); free(key); free(val); free(fn); return ok;
+    int ok = prof_write(sec, key, val, fn); free(sec); free(key); free(val); free(fn); return ok;
 }
+/* the text goes into the file as the program gave it, as GetPrivateProfileStringA reads it back */
+NATIVE(kernel32, WritePrivateProfileStringA, 4) { return prof_write(a[0] ? P(a[0]) : 0, a[1] ? P(a[1]) : 0, a[2] ? P(a[2]) : 0, a[3] ? P(a[3]) : 0); }
 
 /* The ANSI form: the same check on the wide layout (the service-pack string is 128 bytes here, 256 there) */
 NATIVE(kernel32, VerifyVersionInfoA, 4) {
@@ -1165,7 +1139,7 @@ NATIVE(kernel32, QueryActCtxW, 7) {
     if (a[5] < 8 || !a[4]) { set_last_error(122); return 0; }
     memset(P(a[4]), 0, 8); return 1;
 }
-/* no context holds redirection sections: the caller uses the plain name (ERROR_SXS_KEY_NOT_FOUND) */
+/* no context holds redirection sections: the caller uses the plain name (ERROR_SXS_KEY_NOT_FOUND). */
 NATIVE(kernel32, FindActCtxSectionStringW, 5) { set_last_error(14007); return 0; }
 NATIVE(kernel32, FindActCtxSectionStringA, 5) { set_last_error(14007); return 0; }
 NATIVE(kernel32, FindActCtxSectionGuid, 5) { set_last_error(14007); return 0; }
@@ -1473,3 +1447,56 @@ NATIVE(gdi32, SetMapMode, 2) { return 1; }      /* one mapping mode, MM_TEXT; th
 /* network adapters are not listed: ERROR_NO_DATA (the old missing-function answer, 0, meant "done" with the caller's
    buffer untouched; TrackMania's network check walks that buffer) */
 NATIVE(iphlpapi, GetAdaptersInfo, 2) { return 232; }
+
+/* ---- the Win16 survivors and ANSI forms Chessmaster imports. A handle from GlobalAlloc or LocalAlloc is the memory itself. */
+NATIVE(kernel32, GlobalReAlloc, 3) {
+    if (a[2] & 0x80) return a[0];   /* GMEM_MODIFY: the flags only */
+    void *p = lo_realloc(P(a[0]), a[1] ? a[1] : 1, a[2] & 0x40); if (!p) set_last_error(8); return A32(p);
+}
+NATIVE(kernel32, GlobalHandle, 1) { return a[0]; }
+NATIVE(kernel32, LocalHandle, 1) { return a[0]; }
+NATIVE(kernel32, LocalLock, 1) { return a[0]; }
+NATIVE(kernel32, LocalUnlock, 1) { return 0; }
+NATIVE(kernel32, FatalAppExitA, 2) {
+    fprintf(stderr, "pe2: the program stopped itself: %s\n", a[1] ? (char *)P(a[1]) : "");
+    pe2_fn mb = pe2_native_fn("user32.dll", "MessageBoxA"); if (mb && a[1]) { uint32_t b[4] = {0, a[1], 0, 0x10}; mb(b); }
+    fflush(0); _exit(3);
+}
+NATIVE(kernel32, GetFileAttributesExA, 3) {
+    uint16_t *w = lo_alloc(2 * 1024, 1); u2w(P(a[0]), w, 1024);
+    uint32_t r = (uint32_t)CALLK(GetFileAttributesExW, A32(w), a[1], a[2]); lo_free(w); return r;
+}
+/* a structure in an .ini file: its bytes in hexadecimal, then one byte with their sum */
+NATIVE(kernel32, WritePrivateProfileStructA, 5) {
+    if (!a[2]) return prof_write(a[0] ? P(a[0]) : 0, a[1] ? P(a[1]) : 0, 0, a[4] ? P(a[4]) : 0);
+    const uint8_t *d = P(a[2]); uint32_t n = a[3]; uint8_t sum = 0; char *t = malloc(2 * (size_t)n + 3);
+    for (uint32_t i = 0; i < n; i++) { sum += d[i]; snprintf(t + 2 * i, 3, "%02X", d[i]); }
+    snprintf(t + 2 * n, 3, "%02X", sum);
+    int ok = prof_write(a[0] ? P(a[0]) : 0, a[1] ? P(a[1]) : 0, t, a[4] ? P(a[4]) : 0); free(t); return ok;
+}
+NATIVE(kernel32, GetPrivateProfileStructA, 5) {
+    char t[4096]; uint32_t n = a[3]; uint8_t sum = 0;
+    if (!prof_lookup(a[0] ? P(a[0]) : 0, a[1] ? P(a[1]) : 0, a[4] ? P(a[4]) : 0, t, sizeof t) || strlen(t) != 2 * (size_t)n + 2) { set_last_error(24); return 0; }   /* ERROR_BAD_LENGTH */
+    uint8_t *b = malloc((size_t)n + 1); int ok = 1;
+    for (uint32_t i = 0; ok && i <= n; i++) { unsigned v; ok = sscanf(t + 2 * i, "%2x", &v) == 1; b[i] = (uint8_t)v; if (ok && i < n) sum += b[i]; }
+    ok = ok && b[n] == sum; if (ok) memcpy(P(a[2]), b, n); else set_last_error(13);
+    free(b); return ok;
+}
+NATIVE(kernel32, GetPrivateProfileSectionNamesA, 3) { return a[0] && a[1] ? prof_sections(a[2] ? P(a[2]) : 0, P(a[0]), a[1]) : 0; }
+/* OpenFile, _lread and _lclose: the handle is CreateFile's. OFSTRUCT is {size, fixed disk, error, reserved, 128-byte path} */
+NATIVE(kernel32, OpenFile, 3) {
+    uint32_t f = a[2]; uint8_t *of = a[1] ? P(a[1]) : 0; char full[1024];
+    static pe2_fn gf; if (!gf) gf = pe2_native_fn("kernel32.dll", "GetFullPathNameA");
+    char *t = lo_alloc(1024, 1); uint32_t b[4] = {a[0], 1024, A32(t), 0}; if (gf) gf(b); snprintf(full, sizeof full, "%s", t); lo_free(t);
+    if (of) { memset(of, 0, 136); of[0] = 136; of[1] = 1; snprintf((char *)of + 8, 128, "%s", full); }
+    if (f & 0x100) return 0;                                             /* OF_PARSE: the structure only */
+    if (f & 0x200) return CALLK(DeleteFileA, a[0]) ? 1 : 0xffffffffu;    /* OF_DELETE */
+    uint32_t acc = (f & 3) == 1 ? 0x40000000u : (f & 3) == 2 ? 0xc0000000u : 0x80000000u; if (f & 0x1000) acc |= 0x40000000u;
+    uint32_t h = (uint32_t)CALLK(CreateFileA, a[0], acc, 3, 0, f & 0x1000 ? 2 : 3, 0x80, 0);
+    if (h == 0xffffffffu) { if (of) { uint16_t e = (uint16_t)CALLK(GetLastError, 0); memcpy(of + 2, &e, 2); } return h; }
+    if (f & 0x4000) { CALLK(CloseHandle, h); return 1; }                 /* OF_EXIST: asked, then closed */
+    return h;
+}
+NATIVE(kernel32, _lread, 3) { uint32_t *n = lo_alloc(4, 1), r = 0xffffffffu; if (CALLK(ReadFile, a[0], a[1], a[2], A32(n), 0)) r = *n; lo_free(n); return r; }
+NATIVE(kernel32, _lclose, 1) { return CALLK(CloseHandle, a[0]) ? 0 : 0xffffffffu; }
+NATIVE(mpr, WNetGetConnectionA, 3) { return 2250; }   /* ERROR_NOT_CONNECTED: no drive letter is a network share */

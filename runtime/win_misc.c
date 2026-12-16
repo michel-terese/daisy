@@ -105,7 +105,7 @@ static regval *val_find(const char *k, const char *name) {
 }
 NATIVE(advapi32, RegQueryValueExA, 6) {
     pthread_mutex_lock(&g_rl); reg_load();
-    char *k = key_path(a[0], 0); regval *v = k ? val_find(k, P(a[1])) : 0;
+    char *k = key_path(a[0], 0); regval *v = k ? val_find(k, a[1] ? P(a[1]) : "") : 0;
     if (getenv("PE2_TRACE")) fprintf(stderr, "pe2: RegQueryValue %s\\%s -> %s\n", k ? k : "?", a[1] ? (char *)P(a[1]) : "@", v ? "ok" : "missing");
     free(k);
     if (!v) { pthread_mutex_unlock(&g_rl); return 2; }
@@ -121,9 +121,9 @@ NATIVE(advapi32, RegQueryValueExA, 6) {
 NATIVE(advapi32, RegSetValueExA, 6) {
     pthread_mutex_lock(&g_rl); reg_load();
     char *k = key_path(a[0], 0); if (!k) { pthread_mutex_unlock(&g_rl); return 6; }
-    regval *v = val_find(k, P(a[1]));
+    regval *v = val_find(k, a[1] ? P(a[1]) : "");   /* no name: the key's own value */
     if (!v && g_nrv < 4096) { v = &g_rv[g_nrv++]; v->key = k; v->name = lower_dup(a[1] ? (char *)P(a[1]) : ""); } else free(k);
-    if (v) { free(v->data); v->type = a[3]; v->len = a[5]; v->data = malloc(a[5] + 1); memcpy(v->data, P(a[4]), a[5]); v->data[a[5]] = 0; reg_save(); }
+    if (v) { free(v->data); v->type = a[3]; v->len = a[5]; v->data = malloc(a[5] + 1); if (a[5]) memcpy(v->data, P(a[4]), a[5]); v->data[a[5]] = 0; reg_save(); }
     pthread_mutex_unlock(&g_rl); return 0;
 }
 static uint32_t val_delete(uint32_t h, const char *name) {
@@ -133,7 +133,7 @@ static uint32_t val_delete(uint32_t h, const char *name) {
     free(v->key); free(v->name); free(v->data); *v = g_rv[--g_nrv]; reg_save();
     pthread_mutex_unlock(&g_rl); return 0;
 }
-NATIVE(advapi32, RegDeleteValueA, 2) { return val_delete(a[0], P(a[1])); }
+NATIVE(advapi32, RegDeleteValueA, 2) { return val_delete(a[0], a[1] ? P(a[1]) : ""); }
 NATIVE(advapi32, RegEnumKeyExA, 8) { return 259; }
 NATIVE(advapi32, RegEnumValueA, 8) { return 259; }
 /* The W functions keep strings as UTF-8 in the same store, so the A and W views agree. */

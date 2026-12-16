@@ -10,6 +10,8 @@
 #include <unistd.h>
 #include <ctype.h>
 #include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
 
 typedef struct { int fd; int isdir; char *path; char *wpath; } fobj;   /* wpath: the full Windows name it was opened by */
 static uint32_t g_std[3];
@@ -18,7 +20,9 @@ static int trace(void) { static int t = -1; if (t < 0) t = getenv("PE2_TRACE") !
 int file_fd(uint32_t h) { fobj *f = h_get(h, H_FILE); return f ? f->fd : -1; }
 void file_close(uint32_t h) { fobj *f = h_get(h, H_FILE); if (f && f->fd > 2) close(f->fd); }
 static uint32_t std_handle(int i) {
-    if (!g_std[i]) { fobj *f = calloc(1, sizeof *f); f->fd = i; g_std[i] = h_new(H_FILE, f); }
+    /* started by another converted program (k32_core.c start_process): descriptor 2 is the log, the program's own
+       standard error has another number */
+    if (!g_std[i]) { const char *e = i == 2 ? getenv("PE2_STDERR_FD") : 0; fobj *f = calloc(1, sizeof *f); f->fd = e ? atoi(e) : i; g_std[i] = h_new(H_FILE, f); }
     return g_std[i];
 }
 /* the handle behind a C runtime descriptor (_get_osfhandle) */
@@ -26,6 +30,29 @@ uint32_t pe2_fd_handle(int fd) {
     if (fd >= 0 && fd <= 2) return std_handle(fd);
     if (fd < 0) return 0xffffffff;
     fobj *f = calloc(1, sizeof *f); f->fd = fd; return h_new(H_FILE, f);
+}
+/* a second handle on the same open file, closed apart from the first */
+uint32_t file_dup(uint32_t h) {
+    fobj *f = h_get(h, H_FILE), *n; int fd = f ? fcntl(f->fd, F_DUPFD_CLOEXEC, 3) : -1; if (fd < 0) return 0;
+    n = malloc(sizeof *n); *n = *f; n->fd = fd; return h_new(H_FILE, n);
+}
+/* A pipe is a pair of connected sockets: unlike a Mac pipe, what waits in one can be looked at without taking it */
+NATIVE(kernel32, CreatePipe, 4) {   /* (read end*, write end*, security, size) */
+    int s[2], z = a[3] > 65536 ? (int)a[3] : 65536; if (socketpair(AF_UNIX, SOCK_STREAM, 0, s)) { host_errno_to_win(); return 0; }
+    for (int i = 0; i < 2; i++) { fcntl(s[i], F_SETFD, FD_CLOEXEC); setsockopt(s[i], SOL_SOCKET, SO_SNDBUF, &z, sizeof z); setsockopt(s[i], SOL_SOCKET, SO_RCVBUF, &z, sizeof z); }
+    *(uint32_t *)P(a[0]) = pe2_fd_handle(s[0]); *(uint32_t *)P(a[1]) = pe2_fd_handle(s[1]); return 1;
+}
+NATIVE(kernel32, PeekNamedPipe, 6) {   /* (pipe, buffer, size, read*, available*, left in message*) */
+    fobj *f = h_get(a[0], H_FILE); struct stat st; int n = 0;
+    if (!f || fstat(f->fd, &st)) { set_last_error(6); return 0; }
+    if (!S_ISSOCK(st.st_mode) && !S_ISFIFO(st.st_mode)) { set_last_error(1); return 0; }   /* a file or a console is not a pipe */
+    if (ioctl(f->fd, FIONREAD, &n)) n = 0;
+    if (!n) { struct pollfd p = {f->fd, POLLIN, 0}; if (poll(&p, 1, 0) > 0 && (p.revents & (POLLHUP | POLLERR)) && !(ioctl(f->fd, FIONREAD, &n) == 0 && n)) { set_last_error(109); return 0; } }   /* ERROR_BROKEN_PIPE: the other end is closed */
+    ssize_t r = a[1] && a[2] && n && S_ISSOCK(st.st_mode) ? recv(f->fd, P(a[1]), a[2], MSG_PEEK | MSG_DONTWAIT) : 0;
+    if (a[3]) *(uint32_t *)P(a[3]) = r > 0 ? (uint32_t)r : 0;
+    if (a[4]) *(uint32_t *)P(a[4]) = (uint32_t)n;
+    if (a[5]) *(uint32_t *)P(a[5]) = 0;
+    return 1;
 }
 NATIVE(kernel32, GetStdHandle, 1) { int32_t n = a[0]; if (n < -12 || n > -10) return 0xffffffff; return std_handle(-10 - n); }
 NATIVE(kernel32, SetStdHandle, 2) { return 1; }
@@ -62,6 +89,7 @@ static void norm_win(const char *in, char *out, size_t cap) {
 }
 char *pe2_full_win(const char *w) { char f[2048]; norm_win(w, f, sizeof f); return strdup(f); }
 void pe2_set_cwd_win(const char *w) { snprintf(g_cwd, sizeof g_cwd, "%s", w); char *h = win2host(w); if (chdir(h)) perror(h); free(h); }
+void pe2_get_cwd_win(char *o, size_t n) { snprintf(o, n, "%s", g_cwd); }
 NATIVE(kernel32, GetCurrentDirectoryA, 2) { uint32_t n = strlen(g_cwd); if (a[0] <= n) return n + 1; strcpy(P(a[1]), g_cwd); return n; }
 NATIVE(kernel32, GetCurrentDirectoryW, 2) { uint32_t n = strlen(g_cwd); if (a[0] <= n) return n + 1; return u2w(g_cwd, P(a[1]), a[0]); }
 static uint32_t setcwd(const char *p) {
@@ -112,10 +140,12 @@ static uint32_t create_file(const char *wp, uint32_t access, uint32_t disp, uint
     case 4: fl |= O_CREAT; break;
     case 5: fl |= O_TRUNC; break;
     }
+    /* a folder opens only for a program that says it knows (FILE_FLAG_BACKUP_SEMANTICS); Chessmaster asks for "C:\\data\\" when
+       a player has no picture, and goes on without one when that fails */
+    if (isdir && !(flags & 0x02000000)) { free(h); set_last_error(wp[0] && strchr("\\/", wp[strlen(wp) - 1]) ? 3 : 5); return 0xffffffff; }
     int fd = isdir ? open(h, O_RDONLY) : open(h, fl, 0644), oe = errno;
     if (trace()) fprintf(stderr, "pe2: CreateFile %s -> %s fd=%d\n", wp, h, fd);
     if (fd < 0) { errno = oe; host_errno_to_win_path(h); free(h); return 0xffffffff; }
-    (void)flags;
     fobj *f = calloc(1, sizeof *f); f->fd = fd; f->isdir = isdir; f->path = h;
     { char full[1024];   /* a relative name is relative to the current folder, like Windows' own record of it */
       if (wp[0] && wp[1] == ':') snprintf(full, sizeof full, "%s", wp);
@@ -151,8 +181,9 @@ static uint64_t file_rw(const uint32_t *a, int wr) {
     uint32_t *ov = a[4] ? P(a[4]) : 0;
     int64_t at = ov ? ((int64_t)ov[3] << 32 | ov[2]) : -1;
     int64_t n = rw_all(f->fd, P(a[1]), a[2], at, wr);
-    if (n < 0) { host_errno_to_win(); if (ov) ov[0] = 0xc0000185; return 0; }
+    if (n < 0) { if (errno == EPIPE) set_last_error(232); else host_errno_to_win(); if (ov) ov[0] = 0xc0000185; return 0; }   /* 232: the pipe's reader is gone */
     if (a[3]) *(uint32_t *)P(a[3]) = (uint32_t)n;
+    if (!n && !wr && a[2]) { struct stat st; if (!fstat(f->fd, &st) && (S_ISSOCK(st.st_mode) || S_ISFIFO(st.st_mode))) { if (ov) ov[0] = 0xc000014b; set_last_error(109); return 0; } }   /* the pipe's writer is gone */
     if (ov) {
         if (at >= 0) lseek(f->fd, at + n, SEEK_SET);
         ov[0] = (!wr && n == 0 && a[2]) ? 0xc0000011 : 0; ov[1] = (uint32_t)n;   /* STATUS_END_OF_FILE for a read past the end */
@@ -350,7 +381,9 @@ NATIVE(kernel32, FindCloseChangeNotification, 1) { h_close(a[0]); return 1; }
 /* --- console: output goes to stdout; the input side reports no events --- */
 NATIVE(kernel32, AllocConsole, 0) { return 1; }
 NATIVE(kernel32, FreeConsole, 0) { return 1; }
-NATIVE(kernel32, GetConsoleMode, 2) { *(uint32_t *)P(a[1]) = 3; return 1; }
+/* only a terminal is a console: a program asks this to learn whether it talks to a person or through a pipe (Chessmaster's
+   engine then looked for keys and never read its orders) */
+NATIVE(kernel32, GetConsoleMode, 2) { int fd = file_fd(a[0]); if (fd < 0 || !isatty(fd)) { set_last_error(6); return 0; } *(uint32_t *)P(a[1]) = 3; return 1; }
 NATIVE(kernel32, SetConsoleMode, 2) { return 1; }
 NATIVE(kernel32, GetConsoleCP, 0) { return 437; }
 NATIVE(kernel32, GetConsoleOutputCP, 0) { return 437; }

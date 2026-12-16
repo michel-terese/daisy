@@ -467,20 +467,33 @@ static void frame_cap(device *d) {
     next += per;
     if (next > now) usleep((useconds_t)((next - now) * 1e6));
 }
-static uint32_t present(device *d) {
+/* src: the part of the back buffer to show, dst: where in the window's client area it goes, 0 = all. What falls outside the
+   window is cut off, not squeezed in: Chessmaster keeps a back buffer of the screen's size, draws as much as its window
+   needs and presents the whole at its own size. The drawable takes the size of the part shown, the layer stretches it. */
+static uint32_t present(device *d, const int32_t *src, const int32_t *dst) {
     @autoreleasepool {
         enc_end(d); cmd_begin(d);
         g_total_frames++;
         if (g_total_frames % 600 == 2 && getenv("PE2_LAYER_TRACE") && pe2_layer_trace) pe2_layer_trace(d->layer);   /* where the game's layer is */
         if (getenv("PE2_SHOT_DIR")) { int every = getenv("PE2_SHOT_EVERY") ? atoi(getenv("PE2_SHOT_EVERY")) : 300; if (every > 0 && g_total_frames % every == 0) dump_frame(d, g_total_frames); }
         if (pe2_present_surface && pe2_present_surface(d->layer, d->bb->parent->tex, d->cmd, 0)) goto shown;
+        uint32_t sx = 0, sy = 0, sw = d->bb->parent->w, sh = d->bb->parent->h;
+        if (src && src[0] >= 0 && src[1] >= 0 && src[2] > src[0] && src[3] > src[1] && (uint32_t)src[2] <= sw && (uint32_t)src[3] <= sh) { sx = (uint32_t)src[0]; sy = (uint32_t)src[1]; sw = (uint32_t)src[2] - sx; sh = (uint32_t)src[3] - sy; }
+        if (dst && d->pp[8] && dst[0] <= 0 && dst[1] <= 0) {   /* a window larger than dst still gets the picture stretched over it */
+            int cw, ch; pe2_window_size(d->hwnd, &cw, &ch); int dw = dst[2] - dst[0], dh = dst[3] - dst[1];
+            if (dst[2] >= cw && dst[3] >= ch && (dw > cw || dh > ch)) {
+                sx += (uint32_t)((int64_t)-dst[0] * sw / dw); sy += (uint32_t)((int64_t)-dst[1] * sh / dh);
+                sw = (uint32_t)((int64_t)cw * sw / dw); sh = (uint32_t)((int64_t)ch * sh / dh); if (!sw) sw = 1; if (!sh) sh = 1;
+            }
+        }
+        { CGSize z = d->layer.drawableSize; if (z.width != sw || z.height != sh) { d->layer.drawableSize = CGSizeMake(sw, sh); [CATransaction flush]; } }
         id<CAMetalDrawable> dr = [d->layer nextDrawable];
         if (dr) {
             id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
             res *bt = d->bb->parent;
-            uint32_t w = bt->w < dr.texture.width ? bt->w : (uint32_t)dr.texture.width, h = bt->h < dr.texture.height ? bt->h : (uint32_t)dr.texture.height;
+            uint32_t w = sw < dr.texture.width ? sw : (uint32_t)dr.texture.width, h = sh < dr.texture.height ? sh : (uint32_t)dr.texture.height;
             { static int said; if (!said++) fprintf(stderr, "d3d: present %ux%u format %lu -> drawable %lux%lu format %lu\n", bt->w, bt->h, (unsigned long)bt->tex.pixelFormat, (unsigned long)dr.texture.width, (unsigned long)dr.texture.height, (unsigned long)dr.texture.pixelFormat); }
-            [be copyFromTexture:bt->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
+            [be copyFromTexture:bt->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(sx, sy, 0) sourceSize:MTLSizeMake(w, h, 1)
                       toTexture:dr.texture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
             [be endEncoding];
             if (g_total_frames % 600 == 3 && getenv("PE2_LAYER_TRACE")) [dr addPresentedHandler:^(id<MTLDrawable> x) { fprintf(stderr, "d3d: drawable presented at %.3f (0 = never shown)\n", x.presentedTime); }];
@@ -507,8 +520,8 @@ static uint32_t present(device *d) {
     }
     return D3D_OK;
 }
-COM(IDirect3DDevice9, Present, 5) { return present(g_dev); }
-COM(D3DSwap, Present, 6) { return present(g_dev); }
+COM(IDirect3DDevice9, Present, 5) { return present(g_dev, a[1] ? P(a[1]) : 0, a[2] ? P(a[2]) : 0); }
+COM(D3DSwap, Present, 6) { return present(g_dev, a[1] ? P(a[1]) : 0, a[2] ? P(a[2]) : 0); }
 COM(IDirect3DDevice9, GetBackBuffer, 5) { DEV; d->bb->ref++; PUTOBJ(a[4], d->bb->obj); return D3D_OK; }
 COM(IDirect3DDevice9, Reset, 2) {
     @autoreleasepool { DEV; uint32_t ppv[14]; pp_in(ppv, P(a[1])); uint32_t *pp = ppv;

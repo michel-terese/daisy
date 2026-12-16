@@ -63,7 +63,7 @@ G(CreateDCW, void *, void *a, void *b, void *c, void *e) { return w64_dc(0, 0, 0
 G(CreateDCA, void *, void *a, void *b, void *c, void *e) { return w64_dc(0, 0, 0, 0); }
 G(CreateICW, void *, void *a, void *b, void *c, void *e) { return w64_dc(0, 0, 0, 0); }
 G(CreateCompatibleDC, void *, void *x) { gdc *d = w64_dc(0, 0, 0, 0); static gobj *one; if (!one) { one = bmp(1, -1, 1); one->stock = 1; } d->bmp = one; return d; }
-G(DeleteDC, int, gdc *d) { w64_dc_free(d); return 1; }
+int w64_dc_owned(const gdc *d); G(DeleteDC, int, gdc *d) { if (OK(d) && w64_dc_owned(d)) return 1; w64_dc_free(d); return 1; }
 G(DeleteObject, int, gobj *o) { if (!OK(o)) return 1; if (!live_take(o)) return 1;   /* already deleted, or not an object this layer frees (fonts) */
     if (o->stock) { live_put(o); return 1; } if (o->kind == 1) { if (o->own) free(o->bits); } else if (o->kind == 6) free(o->rr); else if (o->kind != 2 && o->kind != 3 && o->kind != 5) return 1; o->kind = 0; free(o); return 1; }
 G(CreateCompatibleBitmap, void *, gdc *d, int w, int h) { return bmp(w, -h, OK(d) && !d->win && d->bmp && d->bmp->bpp == 1 ? 1 : 32); }

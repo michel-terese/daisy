@@ -1,5 +1,6 @@
 # Rewrite a program's PE modules and link them with the runtime into one native macOS executable.
 #   build.py <gamedir> <outdir> <exe> <dll> ...
+#   build.py --companions <gamedir> <exe>      the other programs <exe> starts; each is converted with --auto --companion
 #   build.py <gamedir> <outdir> <plugin.dll> --auto --plugin   a VST 2 plug-in DLL: the helper a converted plug-in's
 #                                                              shim starts (runtime/plughost.c), with the window layer
 import os, re, subprocess, sys
@@ -89,7 +90,34 @@ def one(job):
     open(out + '.base', 'w').write(hex(base) + os.environ.get('DAISY_ORIGINAL_CODE_PTRS', ''))
     return r.stdout.strip()
 
-def auto_modules(gamedir, exe):
+def companions(gamedir, exe):
+    """The other 32-bit programs of the folder that the program starts: those it names in its bytes ("TheKing350.exe",
+    Chessmaster's engine, or "game" alone, which its launcher starts), when it calls CreateProcess or WinExec, and the ones
+    those start in turn. Each is converted on its own and put beside the program (runtime/k32_core.c start_process).
+    Setup, removal and reporting programs are not a part of running it."""
+    import struct
+    idx = lib_index(gamedir); skip = re.compile(r'unins|setup|redist|dxweb|crash|report|update|patch|regist')
+    def is32(p):
+        b = open(p, 'rb').read(4096)
+        try: return b[:2] == b'MZ' and struct.unpack_from('<H', b, struct.unpack_from('<I', b, 0x3c)[0] + 4)[0] == 0x14c
+        except struct.error: return False
+    out, q = [], [os.path.basename(exe).lower()]
+    while q:
+        k = q.pop(0)
+        if k not in idx: continue
+        raw = open(idx[k], 'rb').read()
+        if not any(s in raw for s in (b'CreateProcessA\0', b'CreateProcessW\0', b'WinExec\0')): continue
+        # its version resource holds its own first name, which may be another program's here (game.exe: "Chessmaster.exe")
+        raw = re.sub(b'O\0r\0i\0g\0i\0n\0a\0l\0F\0i\0l\0e\0n\0a\0m\0e\0.{0,160}', b'', raw, flags=re.S)
+        low = raw.lower()
+        mine = [d for d in sorted(idx) if d.endswith('.exe') and d not in out and d != os.path.basename(exe).lower() and not skip.search(d) and is32(idx[d])]
+        hit = [d for d in mine if d.encode() in low or d.encode('utf-16le') in low]
+        # a name without .exe is a weaker sign (Chessmaster's game.exe holds "chessmaster", a player's name): only for a program that names none in full
+        if not hit and b'.exe' not in low: hit = [d for d in mine if b'\0' + d[:-4].encode() + b'\0' in low]
+        out += hit; q += hit
+    return out[:6]
+
+def auto_modules(gamedir, exe, beside=True):
     """The program's own libraries: those its modules import, and those named in a module's bytes (loaded by name while
     running). Returns (needed, optional): a library that is only named may fail to rewrite without stopping the build."""
     sys.path.insert(0, HERE); from pe2mac.rewrite import PE
@@ -121,7 +149,7 @@ def auto_modules(gamedir, exe):
         if d in idx and d not in seen and d.endswith(('.dll', '.mfx')) and is32(idx[d]): seen.add(d); opt.append(d)
     # a library beside one the program uses is converted too: engines build plug-in names while running
     # ("stdshader_" + the Direct3D level), so Alien Swarm never found stdshader_dx9.dll and drew nothing
-    dirs = {os.path.dirname(idx[k]) for k in seen if k in idx}
+    dirs = {os.path.dirname(idx[k]) for k in seen if k in idx} if beside else ()   # a companion program: those are the main program's
     for d in sorted(idx):
         if d.endswith('.dll') and d not in seen and d != 'dbghelp.dll' and os.path.dirname(idx[d]) in dirs and is32(idx[d]):
             seen.add(d); opt.append(d)
@@ -133,7 +161,7 @@ def auto_modules(gamedir, exe):
         return not (k.startswith(('msvc', 'vcruntime', 'ucrtbase', 'api-ms-', 'libgcc', 'libstdc++', 'libwinpthread', 'concrt', 'vcomp'))
                     or k in VC32)
     grew = True; plugins = set()
-    while grew:
+    while grew and beside:
         grew = False
         own = {k for k in seen if ownlib(k)}
         for d in sorted(idx):
@@ -242,7 +270,11 @@ def add_vc32(gamedir):
     return added
 
 def main():
+    if sys.argv[1:2] == ['--companions']:   # build.py --companions <gamedir> <exe>: their names, one a line
+        print('\n'.join(companions(sys.argv[2], sys.argv[3]))); return
     plugin = '--plugin' in sys.argv
+    # --companion: a program another one starts (companions above), converted with the libraries it uses itself
+    companion = '--companion' in sys.argv; sys.argv = [a for a in sys.argv if a != '--companion']
     # --arch x86_64 (the default), arm64 (lifted to native Apple silicon code), or universal (both, in one binary)
     argv, arch = list(sys.argv), os.environ.get('DAISY_ARCH', 'x86_64')
     if '--arch' in argv:
@@ -256,7 +288,7 @@ def main():
         # ahead-of-time images (<assembly>.dll.dll), whose names Mono makes while it runs (docs/UNITY.md 7)
         extra = [d.lower() for d in dlls[1:]]
         vc = add_vc32(gamedir)
-        need, opt = auto_modules(gamedir, exe); need += [d for d in vc if d not in need and d not in opt]
+        need, opt = auto_modules(gamedir, exe, not companion); need += [d for d in vc if d not in need and d not in opt]
         need += [d for d in extra if d not in need and d not in opt]; dlls = need + opt; optional = {prefix(d) for d in opt}
         print('modules:', ' '.join(dlls))
     jobs, regs, base = [], [], 0x01000000

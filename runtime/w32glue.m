@@ -44,6 +44,9 @@ static inline uintptr_t W32_G(uintptr_t p) { return p - (uintptr_t)pe2_mem < 0x1
 #define W32_HI(v) ((uint64_t)(v) >> 32 && ((uint64_t)(v) >> 32) != 0xffffffffu)
 #define W32_G(p) (p)
 #endif
+/* a handle the program gives to one of the entries written by hand below. P(0) is the start of its memory on arm64, not
+   a null pointer, and the window layer read it as a window */
+#define HND(v) ((void *)(uintptr_t)W32_PX(v))
 typedef WINAPI64 uint64_t (*fn16)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
                                   uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 typedef WINAPI64 int64_t (*wproc64)(void *, uint32_t, uint64_t, int64_t);
@@ -604,7 +607,7 @@ extern uint32_t pe2_exe_base;
 uint8_t *w64_teb(void) { return pe2_teb; }
 
 uint64_t w32_invoke(w32_desc *d, uint32_t *a) {
-    if (!g_mainmod.base) g_mainmod.base = pe2_exe_base;
+    if (!g_mainmod.base) g_mainmod.base = (uint64_t)(uintptr_t)P(pe2_exe_base);   /* read from here: the resources of a null instance */
     const struct w32_conv *c = d->conv; uint64_t x[16] = {0}; int s = 0, need = 0;
     for (int i = 0; i < c->np; i++) {
         uint32_t v = a[s++];
@@ -687,17 +690,17 @@ NATIVE(user32, SendMessageA, 4) { NF(f, "user32.dll", "SendMessageA"); return ms
 NATIVE(user32, SendNotifyMessageW, 4) { NF(f, "user32.dll", "SendNotifyMessageW"); if (!f) f = nfn("user32.dll", "SendMessageW"); return msg_in(f, a[0], a[1], a[2], a[3]); }
 NATIVE(user32, SendMessageTimeoutW, 7) {
     NF(f, "user32.dll", "SendMessageW"); NF(iw, "user32.dll", "IsWindow");
-    if (!((WINAPI64 int (*)(void *))iw)(P(a[0]))) { set_last_error(1400); return 0; }
+    if (!((WINAPI64 int (*)(void *))iw)(HND(a[0]))) { set_last_error(1400); return 0; }
     uint32_t r = (uint32_t)msg_in(f, a[0], a[1], a[2], a[3]); if (a[6]) *(uint32_t *)P(a[6]) = r; return 1;
 }
 NATIVE(user32, SendMessageTimeoutA, 7) {
     NF(f, "user32.dll", "SendMessageA"); NF(iw, "user32.dll", "IsWindow");
-    if (!((WINAPI64 int (*)(void *))iw)(P(a[0]))) { set_last_error(1400); return 0; }
+    if (!((WINAPI64 int (*)(void *))iw)(HND(a[0]))) { set_last_error(1400); return 0; }
     uint32_t r = (uint32_t)msg_in(f, a[0], a[1], a[2], a[3]); if (a[6]) *(uint32_t *)P(a[6]) = r; return 1;
 }
 static uint64_t dlgitem_send(const char *sm, uint32_t *a) {
     static WINAPI64 void *(*gi)(void *, int); if (!gi) gi = nfn("user32.dll", "GetDlgItem");
-    void *h = gi(P(a[0]), (int)a[1]); if (!h) return 0;
+    void *h = gi(HND(a[0]), (int)a[1]); if (!h) return 0;
     return msg_in(nfn("user32.dll", sm), A32(h), a[2], a[3], a[4]);
 }
 NATIVE(user32, SendDlgItemMessageW, 5) { return dlgitem_send("SendMessageW", a); }
@@ -726,29 +729,42 @@ static uint64_t callwp(uint32_t *a, int ansi) {
 NATIVE(user32, CallWindowProcW, 5) { return callwp(a, 0); }
 NATIVE(user32, CallWindowProcA, 5) { return callwp(a, 1); }
 
-/* window and class longs: 32-bit values are zero-extended (handles and procedures sit above 2 GB), and a dialog's
-   DWL_MSGRESULT / DWL_DLGPROC / DWL_USER (0, 4, 8) are 0, 8, 16 in the 64-bit layout */
+/* window and class longs: 32-bit values are zero-extended (handles and procedures sit above 2 GB). A dialog's first 30
+   bytes (DLGWINDOWEXTRA) are 48 in the 64-bit layout, with DWL_MSGRESULT, DWL_DLGPROC and DWL_USER (0, 4, 8) at 0, 8 and
+   16; what its class keeps after them moves up by the difference. A dialog can have a class of the program's own
+   (Chessmaster's cguiDialogClass): any class with those 30 bytes is laid out so, which is harmless for another window,
+   as every access comes through here. Other extra bytes are 32-bit slots side by side, written four bytes at a time. */
 static int is_dialog(uint32_t h) { char c[32]; cls_of(h, c, 32); return !strcmp(c, "#32770"); }
-static int dlgidx(uint32_t h, int i) { return i >= 0 && i <= 8 && !(i & 3) && is_dialog(h) ? i * 2 : i; }
-static uint64_t gwl(uint32_t *a, const char *nm) { WINAPI64 int64_t (*f)(void *, int) = nfn("user32.dll", nm); return (uint32_t)f(P(a[0]), dlgidx(a[0], (int)a[1])); }
-static uint64_t swl(uint32_t *a, const char *nm) {
-    WINAPI64 int64_t (*f)(void *, int, int64_t) = nfn("user32.dll", nm); int i = dlgidx(a[0], (int)a[1]);
-    int64_t v = i == 0 && is_dialog(a[0]) ? (int64_t)(int32_t)a[2] : (int64_t)(uint64_t)a[2];
-    return (uint32_t)f(P(a[0]), i, v);
+static int dlg_layout(uint32_t h) {
+    if (is_dialog(h)) return 1;
+    static WINAPI64 uint32_t (*gc)(void *, int); if (!gc) gc = nfn("user32.dll", "GetClassLongW"); return gc && (int32_t)gc(HND(h), -18) >= 30;   /* GCL_CBWNDEXTRA */
 }
-NATIVE(user32, GetWindowLongW, 2) { return gwl(a, "GetWindowLongPtrW"); }
-NATIVE(user32, GetWindowLongA, 2) { return gwl(a, "GetWindowLongPtrA"); }
-NATIVE(user32, SetWindowLongW, 3) { return swl(a, "SetWindowLongPtrW"); }
-NATIVE(user32, SetWindowLongA, 3) { return swl(a, "SetWindowLongPtrA"); }
-NATIVE(user32, GetClassLongW, 2) { WINAPI64 int64_t (*f)(void *, int) = nfn("user32.dll", "GetClassLongPtrW"); return (uint32_t)f(P(a[0]), (int)a[1]); }
-NATIVE(user32, GetClassLongA, 2) { WINAPI64 int64_t (*f)(void *, int) = nfn("user32.dll", "GetClassLongPtrA"); return (uint32_t)f(P(a[0]), (int)a[1]); }
-NATIVE(user32, SetClassLongW, 3) { WINAPI64 int64_t (*f)(void *, int, int64_t) = nfn("user32.dll", "SetClassLongPtrW"); return (uint32_t)f(P(a[0]), (int)a[1], (int64_t)(uint64_t)a[2]); }
-NATIVE(user32, SetClassLongA, 3) { WINAPI64 int64_t (*f)(void *, int, int64_t) = nfn("user32.dll", "SetClassLongPtrA"); return (uint32_t)f(P(a[0]), (int)a[1], (int64_t)(uint64_t)a[2]); }
+static int dlgidx(int i) { return i < 12 ? i / 4 * 8 + i % 4 : i + 18; }
+static uint64_t gwl(uint32_t *a, const char *nm, const char *nm4) {
+    int i = (int)a[1];
+    if (i >= 0 && !dlg_layout(a[0])) { WINAPI64 int (*f)(void *, int) = nfn("user32.dll", nm4); return (uint32_t)f(HND(a[0]), i); }
+    WINAPI64 int64_t (*f)(void *, int) = nfn("user32.dll", nm); return (uint32_t)f(HND(a[0]), i < 0 ? i : dlgidx(i));
+}
+static uint64_t swl(uint32_t *a, const char *nm, const char *nm4) {
+    int i = (int)a[1], dl = i >= 0 && dlg_layout(a[0]);
+    if (i >= 0 && !(dl && i < 12 && !(i & 3))) { WINAPI64 int (*f)(void *, int, int) = nfn("user32.dll", nm4); return (uint32_t)f(HND(a[0]), dl ? dlgidx(i) : i, (int)a[2]); }
+    WINAPI64 int64_t (*f)(void *, int, int64_t) = nfn("user32.dll", nm);
+    int64_t v = i == 0 ? (int64_t)(int32_t)a[2] : (int64_t)(uint64_t)a[2];
+    return (uint32_t)f(HND(a[0]), i < 0 ? i : dlgidx(i), v);
+}
+NATIVE(user32, GetWindowLongW, 2) { return gwl(a, "GetWindowLongPtrW", "GetWindowLongW"); }
+NATIVE(user32, GetWindowLongA, 2) { return gwl(a, "GetWindowLongPtrA", "GetWindowLongA"); }
+NATIVE(user32, SetWindowLongW, 3) { return swl(a, "SetWindowLongPtrW", "SetWindowLongW"); }
+NATIVE(user32, SetWindowLongA, 3) { return swl(a, "SetWindowLongPtrA", "SetWindowLongA"); }
+NATIVE(user32, GetClassLongW, 2) { WINAPI64 int64_t (*f)(void *, int) = nfn("user32.dll", "GetClassLongPtrW"); return (uint32_t)f(HND(a[0]), (int)a[1]); }
+NATIVE(user32, GetClassLongA, 2) { WINAPI64 int64_t (*f)(void *, int) = nfn("user32.dll", "GetClassLongPtrA"); return (uint32_t)f(HND(a[0]), (int)a[1]); }
+NATIVE(user32, SetClassLongW, 3) { WINAPI64 int64_t (*f)(void *, int, int64_t) = nfn("user32.dll", "SetClassLongPtrW"); return (uint32_t)f(HND(a[0]), (int)a[1], (int64_t)(uint64_t)a[2]); }
+NATIVE(user32, SetClassLongA, 3) { WINAPI64 int64_t (*f)(void *, int, int64_t) = nfn("user32.dll", "SetClassLongPtrA"); return (uint32_t)f(HND(a[0]), (int)a[1], (int64_t)(uint64_t)a[2]); }
 
 /* GetObject: BITMAP, DIBSECTION, LOGBRUSH and EXTLOGPEN hold pointers or handles; pens, fonts and palettes do not */
 static uint64_t getobj(uint32_t *a, const char *nm) {
     WINAPI64 int (*f)(void *, int, void *) = nfn("gdi32.dll", nm); WINAPI64 uint32_t (*ty)(void *) = nfn("gdi32.dll", "GetObjectType");
-    void *h = P(a[0]); int n = (int)a[1]; uint8_t *out = P(a[2]); uint32_t t = ty(h); const lay *l = 0;
+    void *h = HND(a[0]); int n = (int)a[1]; uint8_t *out = P(a[2]); uint32_t t = ty(h); const lay *l = 0;
     if (t == 7) l = n >= L("DIBSECTION")->s32 ? L("DIBSECTION") : L("BITMAP");
     else if (t == 2) l = L("LOGBRUSH");
     else if (t == 11) l = L("EXTLOGPEN");
@@ -768,6 +784,7 @@ NSView *w64_view(void *h);
 void w64_client_size(void *p, int *a, int *b);
 void w64_realize(void *h);
 int w64_is_window(void *h);
+void *w64_child_layer(void *h); int w64_child_size(void *h, int *cw, int *ch);
 CAMetalLayer *pe2_window_layer(uint32_t h) {
     w64_realize(P(h));
     NSView *v = w64_view(P(h));
@@ -775,6 +792,7 @@ CAMetalLayer *pe2_window_layer(uint32_t h) {
         /* a window with no view of its own (the desktop, a message-only window): a device made on it only to read
            the adapter's capabilities, as Windows allows. It draws into a layer that is never shown. */
         if (!w64_is_window(P(h))) return nil;
+        void *cl = w64_child_layer(P(h)); if (cl) return (__bridge CAMetalLayer *)cl;   /* a child window: a layer of its own in the top one */
         fprintf(stderr, "d3d: window %#x has no view; the device draws off screen\n", h);
         return [CAMetalLayer layer];
     }
@@ -784,7 +802,7 @@ CAMetalLayer *pe2_window_layer(uint32_t h) {
     if (pthread_main_np()) b(); else dispatch_sync(dispatch_get_main_queue(), b);
     return ly;
 }
-void pe2_window_size(uint32_t h, int *cw, int *ch) { *cw = 800; *ch = 600; if (h && w64_view(P(h))) w64_client_size(P(h), cw, ch); if (*cw <= 0) *cw = 800; if (*ch <= 0) *ch = 600; }
+void pe2_window_size(uint32_t h, int *cw, int *ch) { *cw = 800; *ch = 600; if (h && w64_view(P(h))) w64_client_size(P(h), cw, ch); else if (h) w64_child_size(P(h), cw, ch); if (*cw <= 0) *cw = 800; if (*ch <= 0) *ch = 600; }
 void w64_fullscreen(void *h, int mw, int mh);
 void pe2_set_mode(uint32_t h, int mw, int mh) { if (h) w64_fullscreen(P(h), mw, mh); }
 void pe2_pump_events(void) {}
@@ -855,11 +873,11 @@ NATIVE(user32, CreateIcon, 7) {
 NATIVE(comctl32, InitializeFlatSB, 1) { return 1; }
 NATIVE(comctl32, UninitializeFlatSB, 1) { return 0; }
 NATIVE(comctl32, FlatSB_SetScrollProp, 4) { return 1; }
-NATIVE(comctl32, FlatSB_GetScrollInfo, 3) { NFN(WINAPI64 int (*)(void *, int, void *), f, "user32.dll", "GetScrollInfo"); return (uint32_t)f(P(a[0]), (int)a[1], P(a[2])); }
-NATIVE(comctl32, FlatSB_SetScrollInfo, 4) { NFN(WINAPI64 int (*)(void *, int, const void *, int), f, "user32.dll", "SetScrollInfo"); return (uint32_t)f(P(a[0]), (int)a[1], P(a[2]), (int)a[3]); }
-NATIVE(comctl32, FlatSB_GetScrollPos, 2) { NFN(WINAPI64 int (*)(void *, int), f, "user32.dll", "GetScrollPos"); return (uint32_t)f(P(a[0]), (int)a[1]); }
-NATIVE(comctl32, FlatSB_SetScrollPos, 4) { NFN(WINAPI64 int (*)(void *, int, int, int), f, "user32.dll", "SetScrollPos"); return (uint32_t)f(P(a[0]), (int)a[1], (int)a[2], (int)a[3]); }
-NATIVE(comctl32, FlatSB_ShowScrollBar, 3) { NFN(WINAPI64 int (*)(void *, int, int), f, "user32.dll", "ShowScrollBar"); return f ? (uint32_t)f(P(a[0]), (int)a[1], (int)a[2]) : 0; }
+NATIVE(comctl32, FlatSB_GetScrollInfo, 3) { NFN(WINAPI64 int (*)(void *, int, void *), f, "user32.dll", "GetScrollInfo"); return (uint32_t)f(HND(a[0]), (int)a[1], P(a[2])); }
+NATIVE(comctl32, FlatSB_SetScrollInfo, 4) { NFN(WINAPI64 int (*)(void *, int, const void *, int), f, "user32.dll", "SetScrollInfo"); return (uint32_t)f(HND(a[0]), (int)a[1], P(a[2]), (int)a[3]); }
+NATIVE(comctl32, FlatSB_GetScrollPos, 2) { NFN(WINAPI64 int (*)(void *, int), f, "user32.dll", "GetScrollPos"); return (uint32_t)f(HND(a[0]), (int)a[1]); }
+NATIVE(comctl32, FlatSB_SetScrollPos, 4) { NFN(WINAPI64 int (*)(void *, int, int, int), f, "user32.dll", "SetScrollPos"); return (uint32_t)f(HND(a[0]), (int)a[1], (int)a[2], (int)a[3]); }
+NATIVE(comctl32, FlatSB_ShowScrollBar, 3) { NFN(WINAPI64 int (*)(void *, int, int), f, "user32.dll", "ShowScrollBar"); return f ? (uint32_t)f(HND(a[0]), (int)a[1], (int)a[2]) : 0; }
 NATIVE(comctl32, ImageList_GetDragImage, 2) { return 0; }   /* no drag in progress */
 /* ImageList_Read: the stream format of comctl32 ("IL" header, then the images as a BMP four cells wide, then a
    1-bit mask BMP when the list is masked), read through the program's IStream */
@@ -980,14 +998,14 @@ NATIVE(gdi32, LineDDA, 6) {   /* each point of the line except the last, to the 
     return 1;
 }
 NATIVE(gdi32, MaskBlt, 12) {
-    if (!a[8]) { NFN(WINAPI64 int (*)(void *, int, int, int, int, void *, int, int, uint32_t), bb, "gdi32.dll", "BitBlt"); return (uint32_t)bb(P(a[0]), (int)a[1], (int)a[2], (int)a[3], (int)a[4], P(a[5]), (int)a[6], (int)a[7], a[11] & 0xffffff); }
+    if (!a[8]) { NFN(WINAPI64 int (*)(void *, int, int, int, int, void *, int, int, uint32_t), bb, "gdi32.dll", "BitBlt"); return (uint32_t)bb(HND(a[0]), (int)a[1], (int)a[2], (int)a[3], (int)a[4], P(a[5]), (int)a[6], (int)a[7], a[11] & 0xffffff); }
     once_log("maskblt", "MaskBlt with a mask is not supported"); return 0;
 }
 NATIVE(gdi32, ExtFloodFill, 5) { once_log("flood", "ExtFloodFill is not supported"); return 0; }
 NATIVE(gdi32, FrameRgn, 5) {
     NFN(WINAPI64 int (*)(void *, int32_t *), gb, "gdi32.dll", "GetRgnBox"); NFN(WINAPI64 int (*)(void *, const int32_t *, void *), fr, "user32.dll", "FrameRect");
     int32_t r[4]; int k = gb(P(a[1]), r); if (!k) return 0; if (k == 3) once_log("framergn", "FrameRgn: a complex region is framed by its bounding box");
-    for (int i = 0; i < (int)a[3] || i < (int)a[4]; i++) { int32_t q[4] = {r[0] + i, r[1] + i, r[2] - i, r[3] - i}; if (q[2] <= q[0] || q[3] <= q[1]) break; fr(P(a[0]), q, P(a[2])); if (i + 1 >= (int)a[3] && i + 1 >= (int)a[4]) break; }
+    for (int i = 0; i < (int)a[3] || i < (int)a[4]; i++) { int32_t q[4] = {r[0] + i, r[1] + i, r[2] - i, r[3] - i}; if (q[2] <= q[0] || q[3] <= q[1]) break; fr(HND(a[0]), q, P(a[2])); if (i + 1 >= (int)a[3] && i + 1 >= (int)a[4]) break; }
     return 1;
 }
 NATIVE(gdi32, GetBrushOrgEx, 2) { if (a[1]) memset(P(a[1]), 0, 8); return 1; }
@@ -997,7 +1015,7 @@ NATIVE(gdi32, SetWorldTransform, 2) { return 0; }
 NATIVE(gdi32, EnumFontsW, 4) {
     NFN(WINAPI64 int (*)(void *, void *, void *, int64_t, uint32_t), ef, "gdi32.dll", "EnumFontFamiliesExW");
     uint8_t lf[92] = {0}; lf[23] = 1; if (a[1]) { const uint16_t *f = P(a[1]); for (int i = 0; i < 31 && f[i]; i++) memcpy(lf + 28 + 2 * i, &f[i], 2); }
-    return (uint32_t)ef(P(a[0]), lf, P(a[2]), (int64_t)(int32_t)a[3], 0);
+    return (uint32_t)ef(HND(a[0]), lf, P(a[2]), (int64_t)(int32_t)a[3], 0);
 }
 /* palettes: real objects with their entries; the display is true colour, so realizing maps nothing */
 typedef struct { int kind; uint32_t n; uint8_t e[256][4]; } gpal;
@@ -1177,3 +1195,35 @@ uint32_t pe2_sys_imagelist(int small) {
     int s = small ? 16 : 32; if (!l[!!small] && mk) l[!!small] = mk(s, s, 0x21, 4, 4);   /* ILC_COLOR32 | ILC_MASK */
     return (uint32_t)(uintptr_t)l[!!small];
 }
+
+/* ---- ANSI forms of functions the window layer has in their wide form only. A name below 64 KB is an id or an atom. */
+static uint64_t wide_call(const char *dll, const char *fn, uint32_t *a, int n, int str) {
+    pe2_fn f = pe2_native_fn(dll, fn); if (!f) return 0;
+    uint32_t b[8]; memcpy(b, a, 4 * (size_t)n); uint16_t *w = 0;
+    if (a[str] >> 16) { const uint8_t *s = P(a[str]); size_t k = strlen((const char *)s); w = lo_alloc(2 * (uint32_t)k + 2, 1); for (size_t i = 0; i < k; i++) w[i] = s[i]; b[str] = A32(w); }
+    uint64_t r = f(b); if (w) lo_free(w); return r;
+}
+NATIVE(user32, SetPropA, 3) { return wide_call("user32.dll", "SetPropW", a, 3, 1); }
+NATIVE(user32, GetPropA, 2) { return wide_call("user32.dll", "GetPropW", a, 2, 1); }
+NATIVE(user32, RemovePropA, 2) { return wide_call("user32.dll", "RemovePropW", a, 2, 1); }
+NATIVE(user32, LoadBitmapA, 2) { return wide_call("user32.dll", "LoadBitmapW", a, 2, 1); }
+NATIVE(user32, CreateAcceleratorTableA, 2) { pe2_fn f = pe2_native_fn("user32.dll", "CreateAcceleratorTableW"); return f ? f(a) : 0; }
+NATIVE(user32, SetWindowsHookExA, 4) { pe2_fn f = pe2_native_fn("user32.dll", "SetWindowsHookExW"); return f ? f(a) : 0; }
+NATIVE(user32, DrawTextExA, 6) { pe2_fn f = pe2_native_fn("user32.dll", "DrawTextA"); return f ? f(a) : 0; }   /* the same first five arguments */
+NATIVE(user32, TabbedTextOutA, 8) {
+    if ((int32_t)a[4] < 0) return wide_call("user32.dll", "TabbedTextOutW", a, 8, 3);
+    char *t = lo_alloc(a[4] + 1, 1); memcpy(t, P(a[3]), a[4]); uint32_t b[8]; memcpy(b, a, 32); b[3] = A32(t); b[4] = (uint32_t)strlen(t);
+    uint64_t r = wide_call("user32.dll", "TabbedTextOutW", b, 8, 3); lo_free(t); return r;
+}
+NATIVE(user32, SetWindowContextHelpId, 2) { return 1; }
+/* a 16-bit word of a window's own extra bytes */
+NATIVE(user32, GetWindowWord, 2) { pe2_fn f = pe2_native_fn("user32.dll", "GetWindowLongA"); return f ? f(a) & 0xffff : 0; }
+NATIVE(user32, SetWindowWord, 3) {
+    pe2_fn g = pe2_native_fn("user32.dll", "GetWindowLongA"), s = pe2_native_fn("user32.dll", "SetWindowLongA"); if (!g || !s) return 0;
+    uint32_t v = (uint32_t)g(a), b[3] = {a[0], a[1], (v & 0xffff0000u) | (a[2] & 0xffff)}; s(b); return v & 0xffff;
+}
+NATIVE(gdi32, CreateICA, 4) { pe2_fn f = pe2_native_fn("gdi32.dll", "CreateICW"); return f ? f(a) : 0; }   /* the screen, whatever the names */
+NATIVE(gdi32, AddFontResourceA, 1) { return wide_call("gdi32.dll", "AddFontResourceW", a, 1, 0); }
+NATIVE(gdi32, RemoveFontResourceA, 1) { return 1; }
+NATIVE(gdi32, GetGlyphOutlineA, 7) { pe2_fn f = pe2_native_fn("gdi32.dll", "GetGlyphOutlineW"); return f ? f(a) : 0xffffffffu; }
+NATIVE(imm32, ImmDisableIME, 1) { return 1; }

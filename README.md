@@ -148,6 +148,13 @@ DAISY_BUNDLE=/path/to/py DAISY_SC=/path/to/sc DAISY_SYS=/path/to/sys DAISY_SYS32
 
 The app ends up at `build/DAISY.app`.
 
+Once you have a built app, you don't need to build it again after a change to the runtime, the rewriter, the tools or
+`convert.sh`: every conversion compiles the runtime anew. Put your checkout into the app, then convert the program again:
+
+```sh
+bash app/update_app.sh /Applications/DAISY.app
+```
+
 While you're working on DAISY you don't need to build the app to convert something. The converter runs from the
 repository:
 

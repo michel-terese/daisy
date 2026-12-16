@@ -20,6 +20,10 @@
 #include <unistd.h>
 #include <ctype.h>
 #include <strings.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
 
 #define TRUE_ 1
 static int trace(void) { static int t = -1; if (t < 0) t = getenv("PE2_TRACE") != 0; return t; }
@@ -306,7 +310,7 @@ static int try_take(uint32_t h, int consume) {
     case H_EVENT: if (!o->signaled) return 0; if (consume && !o->manual) o->signaled = 0; return 1;
     case H_SEM: if (o->count <= 0) return 0; if (consume) o->count--; return 1;
     case H_MUTEX: if (o->owner && o->owner != me) return 0; if (consume) { o->owner = me; o->rec++; } return 1;
-    case H_THREAD: return o->signaled;
+    case H_THREAD: case H_PROCESS: return o->signaled;
     case H_CHANGE: return 0;
     default: return 1;
     }
@@ -507,9 +511,16 @@ NATIVE(kernel32, QueueUserAPC, 3) {   /* (fn, thread, data): this thread only; a
     return pe2_apc_queue(a[0], &a[2], 1);
 }
 NATIVE(kernel32, SwitchToThread, 0) { sched_yield(); return 1; }
+uint32_t file_dup(uint32_t h); static uint64_t n_kernel32_CloseHandle(uint32_t *a);
 NATIVE(kernel32, DuplicateHandle, 7) {
     uint32_t src = a[1];
     if (src == 0xfffffffe) { wobj *o = calloc(1, sizeof *o); o->teb = pe2_teb; o->ts = pe2_ts_self(); o->exitcode = 259; src = h_new(H_THREAD, o); }
+    else if (h_type(src)) {   /* a handle of its own: either can be closed and the other still works */
+        uint32_t n = h_type(src) == H_FILE ? file_dup(src) : h_new(h_type(src), h_get(src, 0));
+        if (!n) { set_last_error(6); return 0; }
+        if (a[6] & 1) n_kernel32_CloseHandle(&src);   /* DUPLICATE_CLOSE_SOURCE */
+        src = n;
+    }
     if (a[3]) *(uint32_t *)P(a[3]) = src;
     return 1;
 }
@@ -531,11 +542,76 @@ static void exit_said(const char *how, uint32_t code, uint32_t ret) {
     fprintf(stderr, "pe2: %s(%u) called from %s\n", how, code, where);
 }
 NATIVE(kernel32, ExitProcess, 1) { fflush(0); exit_said("ExitProcess", a[0], a[-1]); fflush(0); _exit(a[0]); }
-NATIVE(kernel32, TerminateProcess, 2) { fflush(0); if (a[0] == 0xffffffff) { exit_said("TerminateProcess", a[1], a[-1]); fflush(0); _exit(a[1]); } return 0; }
-NATIVE(kernel32, CreateProcessA, 10) { set_last_error(2); return 0; }
-NATIVE(kernel32, CreateProcessW, 10) { set_last_error(2); return 0; }
+NATIVE(kernel32, TerminateProcess, 2) { fflush(0); if (a[0] == 0xffffffff) { exit_said("TerminateProcess", a[1], a[-1]); fflush(0); _exit(a[1]); }
+    wobj *o = h_get(a[0], H_PROCESS); if (!o) { set_last_error(6); return 0; }
+    pthread_mutex_lock(&g_wl); int live = !o->signaled; if (live) { o->exitcode = a[1]; o->rec = 1; kill(o->count, SIGKILL); } pthread_mutex_unlock(&g_wl);
+    if (!live) set_last_error(5);
+    return live;
+}
+/* ---- starting another program. Only converted code runs here, so the program must be one the converter put beside this
+   one (tools/build.py companions): <its name in lower case, with .exe> next to this executable. It is a Mac process of
+   its own with the same drive C:. What Windows hands over with the call goes in the environment: PE2_CMDLINE the command
+   line, PE2_CWD the folder, PE2_STDERR_FD its standard error (descriptor 2 stays the log). An environment block, a
+   suspended start and inherited handles other than the three standard ones are not passed on. */
+extern char **environ; int file_fd(uint32_t); void pe2_get_cwd_win(char *o, size_t n);
+static char *companion(const char *name) {   /* the Mac executable for a Windows program's name, malloc'd, or 0 */
+    char raw[4096], self[4096]; uint32_t z = sizeof raw; if (_NSGetExecutablePath(raw, &z) || !realpath(raw, self)) return 0;
+    const char *b = name; for (const char *p = name; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
+    char *s = strrchr(self, '/'), *o; if (!s || !*b) return 0; *s = 0;
+    asprintf(&o, "%s/%s%s", self, b, strchr(b, '.') ? "" : ".exe"); for (char *p = o + strlen(self); *p; p++) *p = (char)tolower((unsigned char)*p);
+    if (access(o, X_OK)) { free(o); return 0; }
+    return o;
+}
+static void *reap(void *p) {
+    wobj *o = p; int st = 0; while (waitpid(o->count, &st, 0) < 0 && errno == EINTR) {}
+    pthread_mutex_lock(&g_wl); if (!o->rec) o->exitcode = WIFEXITED(st) ? (uint32_t)WEXITSTATUS(st) : 0xc0000005u;
+    o->signaled = 1; wake(); pthread_mutex_unlock(&g_wl); return 0;
+}
+/* si: the STARTUPINFO, or 0; pi: the PROCESS_INFORMATION to fill, or 0 */
+static int start_process(const char *app, const char *cmd, const char *dir, const uint32_t *si, uint32_t *pi) {
+    char name[1024] = "", *exe = 0;
+    if (app && *app) { snprintf(name, sizeof name, "%s", app); exe = companion(name); }
+    else if (cmd) {
+        while (*cmd == ' ') cmd++;
+        if (*cmd == '"') { snprintf(name, sizeof name, "%.*s", (int)strcspn(cmd + 1, "\""), cmd + 1); exe = companion(name); }
+        else for (size_t n = strcspn(cmd, " ");; n += 1 + strcspn(cmd + n + 1, " ")) {   /* no quotes: "C:\\A B\\c.exe x" is tried at each space, as Windows does */
+            snprintf(name, sizeof name, "%.*s", (int)n, cmd); if ((exe = companion(name)) || !cmd[n]) break;
+        }
+    }
+    if (!exe) { fprintf(stderr, "pe2: the program wants to start %s, which is not converted with it\n", app && *app ? app : cmd ? cmd : "?"); set_last_error(2); return 0; }
+    int n = 0; while (environ[n]) n++;
+    char **env = calloc((size_t)n + 5, sizeof *env), *ev[4] = {0}; int k = 0;
+    for (int i = 0; i < n; i++) if (strncmp(environ[i], "PE2_CMDLINE=", 12) && strncmp(environ[i], "PE2_CWD=", 8) && strncmp(environ[i], "PE2_STDERR_FD=", 14) && strncmp(environ[i], "W64_ARGS=", 9)) env[k++] = environ[i];
+    char cwd[1024] = ""; if (dir && *dir) snprintf(cwd, sizeof cwd, "%s", dir); else pe2_get_cwd_win(cwd, sizeof cwd);
+    asprintf(&ev[0], "PE2_CMDLINE=%s", cmd && *cmd ? cmd : app); asprintf(&ev[1], "PE2_CWD=%s", cwd); env[k++] = ev[0]; env[k++] = ev[1];
+    posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa); posix_spawnattr_t at; posix_spawnattr_init(&at);
+    posix_spawnattr_setflags(&at, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF); sigset_t sd; sigemptyset(&sd); sigaddset(&sd, SIGPIPE); posix_spawnattr_setsigdefault(&at, &sd);
+    if (si && si[11] & 0x100) {   /* STARTF_USESTDHANDLES; a handle that is none reads as empty and swallows what is written */
+        int fd[3]; for (int i = 0; i < 3; i++) fd[i] = file_fd(si[14 + i]);
+        if (fd[0] >= 0) posix_spawn_file_actions_adddup2(&fa, fd[0], 0); else posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+        if (fd[1] >= 0) posix_spawn_file_actions_adddup2(&fa, fd[1], 1); else posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+        if (fd[2] >= 0) posix_spawn_file_actions_adddup2(&fa, fd[2], 3); else posix_spawn_file_actions_addopen(&fa, 3, "/dev/null", O_WRONLY, 0);
+        env[k++] = ev[2] = strdup("PE2_STDERR_FD=3"); env[k++] = "DAISY_NO_TERMINAL=1";
+    } else { posix_spawn_file_actions_addinherit_np(&fa, 0); posix_spawn_file_actions_addinherit_np(&fa, 1); }
+    posix_spawn_file_actions_addinherit_np(&fa, 2);
+    char *argv[] = {exe, 0}; pid_t pid; int e = posix_spawn(&pid, exe, &fa, &at, argv, env);
+    fprintf(stderr, e ? "pe2: %s did not start: %s\n" : "pe2: started %s\n", exe, strerror(e));
+    posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&at); for (int i = 0; i < 3; i++) free(ev[i]); free(env); free(exe);
+    if (e) { set_last_error(193); return 0; }   /* ERROR_BAD_EXE_FORMAT */
+    wobj *o = calloc(1, sizeof *o); o->count = pid; o->exitcode = 259; pthread_t t; pthread_create(&t, 0, reap, o); pthread_detach(t);
+    if (pi) { pi[0] = h_new(H_PROCESS, o); pi[1] = h_new(H_PROCESS, o); pi[2] = (uint32_t)pid; pi[3] = (uint32_t)pid; }   /* the thread's handle waits for the same end */
+    return 1;
+}
+NATIVE(kernel32, CreateProcessA, 10) { return start_process(a[0] ? P(a[0]) : 0, a[1] ? P(a[1]) : 0, a[7] ? P(a[7]) : 0, a[8] ? P(a[8]) : 0, a[9] ? P(a[9]) : 0); }
+NATIVE(kernel32, CreateProcessW, 10) {
+    char *p = a[0] ? w2u(P(a[0])) : 0, *c = a[1] ? w2u(P(a[1])) : 0, *d = a[7] ? w2u(P(a[7])) : 0;
+    int r = start_process(p, c, d, a[8] ? P(a[8]) : 0, a[9] ? P(a[9]) : 0); free(p); free(c); free(d); return r;
+}
+NATIVE(kernel32, WinExec, 2) { return start_process(0, a[0] ? P(a[0]) : 0, 0, 0, 0) ? 33 : 2; }
 NATIVE(kernel32, OpenProcess, 3) { if (a[2] == (uint32_t)getpid()) return 0xffffffffu; set_last_error(5); return 0; }   /* this process: steam_api.dll checks "Steam" is alive this way */
-NATIVE(kernel32, GetExitCodeProcess, 2) { *(uint32_t *)P(a[1]) = 259; return 1; }
+NATIVE(kernel32, GetExitCodeProcess, 2) {
+    wobj *o = h_get(a[0], H_PROCESS); pthread_mutex_lock(&g_wl); *(uint32_t *)P(a[1]) = o && o->signaled ? o->exitcode : 259; pthread_mutex_unlock(&g_wl); return 1;
+}
 NATIVE(kernel32, SetPriorityClass, 2) { return 1; }
 NATIVE(kernel32, GetPriorityClass, 1) { return 0x20; }
 NATIVE(kernel32, GetProcessAffinityMask, 3) { *(uint32_t *)P(a[1]) = 0xff; *(uint32_t *)P(a[2]) = 0xff; return 1; }
@@ -543,8 +619,6 @@ NATIVE(kernel32, SetProcessAffinityMask, 2) { return 1; }
 NATIVE(kernel32, SetProcessWorkingSetSize, 3) { return 1; }
 NATIVE(kernel32, GetProcessTimes, 5) { for (int i = 1; i < 5; i++) memset(P(a[i]), 0, 8); return 1; }
 NATIVE(kernel32, GetThreadTimes, 5) { for (int i = 1; i < 5; i++) memset(P(a[i]), 0, 8); return 1; }
-NATIVE(kernel32, CreatePipe, 4) { set_last_error(120); return 0; }
-NATIVE(kernel32, PeekNamedPipe, 6) { set_last_error(120); return 0; }
 /* the I/O already finished when it was asked for (k32_files.c), so the result is in the OVERLAPPED */
 static uint64_t ov_result(uint32_t pov, uint32_t pn) {
     uint32_t *ov = pov ? P(pov) : 0; if (!ov) { set_last_error(87); return 0; }
@@ -622,6 +696,8 @@ NATIVE(kernel32, SetEnvironmentVariableW, 2) { char *k = w2u(P(a[0])), *v = a[1]
 
 static char *g_cmdline; static uint16_t *g_cmdlinew;
 void pe2_set_cmdline(const char *exe_win, int argc, char **argv) {
+    const char *given = getenv("PE2_CMDLINE");   /* another converted program started this one: its command line, as it was given */
+    if (given) { size_t n = strlen(given) + 1; g_cmdline = lo_strdup(given); g_cmdlinew = lo_alloc((uint32_t)n * 2 + 2, 1); u2w(given, g_cmdlinew, (uint32_t)n + 1); return; }
     size_t n = strlen(exe_win) + 4; for (int i = 0; i < argc; i++) n += strlen(argv[i]) + 3;
     char *c = malloc(n), *p = c; p += sprintf(p, "\"%s\"", exe_win);
     for (int i = 0; i < argc; i++) p += sprintf(p, strchr(argv[i], ' ') ? " \"%s\"" : " %s", argv[i]);
@@ -664,6 +740,10 @@ NATIVE(kernel32, LoadLibraryW, 1) { char *n = w2u(P(a[0])); uint32_t h = n && *n
 NATIVE(kernel32, FreeLibrary, 1) { return pe2_free_library(a[0]); }
 NATIVE(kernel32, DisableThreadLibraryCalls, 1) { return 1; }
 NATIVE(kernel32, GetProcAddress, 2) {
+    /* side-by-side libraries do not exist here, so neither does the call that looks one up: the Visual C++ 2005 and 2008
+       runtimes (a game's own msvcr80.dll) ask for it by name, skip their manifest check when it is missing, and stop the
+       program with R6034 when it answers that no manifest names them */
+    if (a[1] >> 16 && !strcmp(P(a[1]), "FindActCtxSectionStringW")) { set_last_error(127); return 0; }
     uint32_t r = a[1] >> 16 ? pe2_get_proc(a[0], P(a[1]), 0) : pe2_get_proc(a[0], 0, a[1]);
     if (!r) {
         if (trace() || 1) fprintf(stderr, "pe2: GetProcAddress(%s, %s) = 0\n", pe2_module_name(a[0]) ? pe2_module_name(a[0]) : "?", a[1] >> 16 ? (char *)P(a[1]) : "#ord");

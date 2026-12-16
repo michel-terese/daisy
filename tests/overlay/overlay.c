@@ -90,5 +90,12 @@ int main(int argc, char **argv) {
     { pthread_t t[16]; for (int i = 0; i < 16; i++) pthread_create(&t[i], 0, racer, 0); for (int i = 0; i < 16; i++) pthread_join(t[i], 0); OK(!strcmp(text("race.txt"), "base-race")); }
     OK(!strcmp(list("*"), "a.txt b.txt empty moved race.txt sub tree")); OK(strstr(list("C:\\*"), GONE) == 0);
     OK(!pe2_c_part("/elsewhere")); { char p[2048]; snprintf(p, sizeof p, "%s/data", two ? pe2_base : pe2_root); OK(!strcmp(pe2_c_part(p), "/data")); }
+    /* names from ANSI functions are in code page 1252, from wide ones UTF-8: the same file */
+    { uint32_t h = open_("C:\\data\\Gar\xe7on \x9cuvre.txt", WR, CREATE); OK(h != NONE); K(CloseHandle_, h); }
+    OK(K(GetFileAttributesW, W_("C:\\data\\Gar\xc3\xa7on \xc5\x93uvre.txt")) != NONE); OK(K(GetFileAttributesA, S_("C:\\data\\Gar\xc3\xa7on \xc5\x93uvre.txt")) != NONE);
+    OK(K(GetFileAttributesA, S_("C:\\data\\Gar\xe8on.txt")) == NONE); OK(K(DeleteFileA, S_("C:\\data\\Gar\xe7on \x9cuvre.txt")));
+    /* a folder opens only with FILE_FLAG_BACKUP_SEMANTICS */
+    OK(open_("C:\\data\\", RD, OPEN) == NONE && ERR == 3); OK(open_("C:\\data", RD, OPEN) == NONE && ERR == 5);
+    { uint32_t h = K(CreateFileA, S_("C:\\data"), RD, 0, 0, OPEN, 0x02000000, 0); OK(h != NONE); K(CloseHandle_, h); }
     printf("%s: %d checks, %d failed\n", two ? "two layers" : "plain folder", all, bad); return bad != 0;
 }

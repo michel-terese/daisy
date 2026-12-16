@@ -368,6 +368,15 @@ class Rewriter:
                 self.commit(self.decode_from(c)); self.entries.add(c)
         self.prologues_found = found
 
+    def link_thunk(self, t):
+        """an entry of the table an incremental link writes (Chessmaster's game.exe): 5-byte jmps to functions, one
+        straight after the other, and every address the program takes of a function is its entry's. Nothing else marks
+        where one starts, so the jmp and the one before or after it must both lead into code."""
+        def leads(r):
+            o = self.pe.off(r)
+            return o is not None and self.pe.b[o] == 0xe9 and self.pe.is_exec(r + 5 + struct.unpack_from('<i', self.pe.b, o + 1)[0])
+        return leads(t) and (leads(t - 5) or leads(t + 5))
+
     def switch_tables(self):
         """A program without relocations (Cave Story, TMNF's setup) gives no hint where its switch tables are, so their
         cases were never decoded ("indirect branch to 0x482ebd, which has no rewritten code"). Each jmp [idx*4 + table]
@@ -375,7 +384,7 @@ class Rewriter:
         with push imm; pop reg / mov reg, imm, as MSVC writes for small bounds), else the table is read while its
         entries point into code. The entries keep their original values: the address map takes the jump to each case."""
         pe = self.pe; done = set()
-        for _ in range(8):
+        while True:   # each round reads the code the last one found; it ends when a round finds no new address
             new = set(); order = sorted(self.insns); at = {r: k for k, r in enumerate(order)}
             for r in order:
                 i = self.insns[r]; ops = i.operands
@@ -420,7 +429,8 @@ class Rewriter:
                 # MinGW packs a function straight after the previous one's jmp (OpenArena's qsort comparator at 0x441e3c)
                 o2 = pe.off(t)
                 head = bytes(pe.b[o2:o2 + 3]) if o2 is not None else b''
-                if pe.b[o] in (0xcc, 0x90, 0xc3) or (t & 15) == 0 or t in ends or head in (b'\x55\x89\xe5', b'\x55\x8b\xec'):
+                if pe.b[o] in (0xcc, 0x90, 0xc3) or (t & 15) == 0 or t in ends or head in (b'\x55\x89\xe5', b'\x55\x8b\xec') \
+                        or self.link_thunk(t):
                     new.add(t)
             new -= set(self.entries)
             if not new: break

@@ -166,7 +166,8 @@ d["com.apple.security.temporary-exception.files.%s.read-write" % ek] = up + [ev 
 open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS:-}" "$ent" "$carried" && plok "$ent" || { echo "FAILED: the sandbox settings for $1 could not be written"; exit 1; }
         local se; se=$(codesign -s - -f --deep --entitlements "$ent" "$APPS/$1.app" 2>&1) || se=$(codesign -s - -f --entitlements "$ent" "$APPS/$1.app" 2>&1) \
             || { echo "FAILED: $1 could not be signed (macOS will not open it): $(printf '%s' "$se" | tail -1)"; exit 1; }
-        # the tools the program starts (Contents/Helpers: shtool, conv12, the plug-in hosts) run in the app's sandbox,
+        # the tools the program starts (Contents/Helpers: shtool, conv12, the plug-in hosts) and the programs converted
+        # with it (Contents/MacOS/<name>.exe) run in the app's sandbox,
         # which they inherit: --deep gave them the app's own entitlements, and a command-line tool with
         # app-sandbox but no inherit and no bundle of its own is ended by macOS as it starts. shtool never ran, no
         # Direct3D 9 shader was made and every draw was skipped (Battle vs Chess: a black screen, 0 draws/frame)
@@ -174,7 +175,7 @@ open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS
         "$PY" -I -c 'import plistlib, sys; open(sys.argv[1], "wb").write(plistlib.dumps({"com.apple.security.app-sandbox": True, "com.apple.security.inherit": True}))' "$hent" && plok "$hent" \
             || { echo "FAILED: the sandbox settings for $1's tools could not be written"; exit 1; }
         local hn=0
-        for h in "$APPS/$1.app/Contents/Helpers"/*; do
+        for h in "$APPS/$1.app/Contents/Helpers"/* "$APPS/$1.app/Contents/MacOS"/*.exe; do
             [ -f "$h" ] && file -b "$h" | grep -q Mach-O || continue
             codesign -s - -f --entitlements "$hent" "$h" >/dev/null 2>&1 || { echo "FAILED: $(basename "$h") in $1 could not be signed"; exit 1; }
             hn=$((hn + 1))
@@ -935,6 +936,14 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
         mkdir -p "$B/$n.app/Contents/MacOS"; cp "$O32/$x" "$B/$n.app/Contents/MacOS/$n"
         printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><false/></dict></plist>' "$(xesc "$n")" "$(xesc "$n")" "$(xesc "$n")" > "$B/$n.app/Contents/Info.plist"
         mkdir -p "$B/$n.app/Contents/Resources"
+        # the other programs it starts (Chessmaster's chess engine, TheKing350.exe) are converted too, with only the
+        # libraries they use themselves, and go beside it: the runtime looks for them there (runtime/k32_core.c
+        # start_process). One that does not convert is left out, and the program is told it could not be started.
+        while IFS= read -r c; do
+            [ -n "$c" ] || continue; echo "STAGE Rewriting $c, which $exe starts"; co="$O32/with_${c%.exe}"; mkdir -p "$co"
+            MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$co" "$c" --auto --companion --arch "$ARCH" >> "$B/build.log" 2>&1 \
+                && cp "$co/${c%.exe}" "$B/$n.app/Contents/MacOS/$c" || echo "NOTE $c, which $exe starts, could not be converted: what needs it will not work"
+        done < <("$PY" -I -B "$K/kit/tools/build.py" --companions "$B/data" "$exe" 2>/dev/null)
     fi
     rm -rf "$B/o32"
 fi

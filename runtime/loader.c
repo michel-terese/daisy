@@ -704,6 +704,12 @@ static uint32_t thunk_target(uint32_t a, uint32_t *ecx, uint32_t *this_arg) {
 }
 /* the rewritten code for an original address the program branches to indirectly (see glue.s fixtarget) */
 static uint32_t thunk_target(uint32_t a, uint32_t *ecx, uint32_t *this_arg);
+/* a callback nothing here can run: its first bytes say what kind of code the program made */
+static void no_callback(uint32_t a) {
+    fprintf(stderr, "pe2: callback to %#x has no rewritten code:", a);
+    if (a >= 0x10000 && a < 0x9f000000u) for (int i = 0; i < 16; i++) fprintf(stderr, " %02x", ((const uint8_t *)P(a))[i]);
+    fputc('\n', stderr); _exit(73);
+}
 typedef struct { uint64_t target, ecx; } fixres;   /* ecx: bit 32 set = load the low half into ecx */
 /* A rewritten-code address in the program's own terms: the module, and the nearest original entry point at or below
    it (a host address alone cannot be looked up without the build that made it). Used by fatal messages. */
@@ -752,7 +758,7 @@ uint64_t pe2_callback(uint32_t orig, const uint32_t *args, uint32_t n) {
     uint32_t a2[16];
     if (!neu && (neu = thunk_target(orig, &ecx, &self)) && self && n >= 1 && n <= 16) { memcpy(a2, args, 4 * n); a2[0] = self; args = a2; }
     if (neu && !(neu >= g_text_lo && neu < g_text_hi)) neu = code_at(neu);
-    if (!neu) { fprintf(stderr, "pe2: callback to %#x has no rewritten code\n", orig); _exit(73); }
+    if (!neu) { no_callback(orig); }
     volatile char here;
     uint64_t sp = ((uint64_t)(uintptr_t)&here - 512) & ~15ull;
     if (sp >= 0x100000000ull) sp = rd32(pe2_teb + TEB_STACKTOP) - 64;    /* on a native stack: use the thread's */
@@ -773,7 +779,7 @@ long double pe2_callback_fp(uint32_t orig, const uint32_t *args, uint32_t n) {
     uint32_t a2[16];
     if (!neu && (neu = thunk_target(orig, &ecx, &self)) && self && n >= 1 && n <= 16) { memcpy(a2, args, 4 * n); a2[0] = self; args = a2; }
     if (neu && !(neu >= g_text_lo && neu < g_text_hi)) neu = code_at(neu);
-    if (!neu) { fprintf(stderr, "pe2: callback to %#x has no rewritten code\n", orig); _exit(73); }
+    if (!neu) { no_callback(orig); }
     volatile char here;
     uint64_t sp = ((uint64_t)(uintptr_t)&here - 512) & ~15ull;
     if (sp >= 0x100000000ull) sp = rd32(pe2_teb + TEB_STACKTOP) - 64;

@@ -1,0 +1,12 @@
+#!/bin/bash
+# app/update_app.sh <DAISY.app>: put this checkout's converter into a DAISY.app that is already built, in place. Enough
+# after any change to the runtime, the rewriter, the tools or convert.sh: every conversion compiles the runtime anew.
+# build_app.sh is needed only for a first build, or when the app itself (app/main.m) or what it bundles changes.
+set -e; H="$(cd "$(dirname "$0")/.." && pwd)"; A="${1%/}"; R="$A/Contents/Resources"
+[ -d "$R/kit/runtime" ] && [ -f "$R/convert.sh" ] || { echo "usage: app/update_app.sh <DAISY.app>" >&2; exit 1; }
+for d in pe2mac runtime w64 m32; do rsync -aL --delete --exclude __pycache__ --exclude '*.pyc' --exclude .DS_Store "$H/$d/" "$R/kit/$d/"; done
+rsync -aL --exclude __pycache__ --exclude .DS_Store "$H/linux/" "$R/kit/linux/"   # without --delete: the app's copy also holds lxplug, which build_app.sh builds
+rsync -aL --existing --exclude __pycache__ "$H/tools/" "$R/kit/tools/"           # only the tools the app has (build_app.sh's list)
+cp "$H/app/convert.sh" "$H/app/ui.html" "$R/"
+codesign -s - -f --deep "$A" 2>/dev/null || { echo "could not sign $A" >&2; exit 1; }
+echo "updated $A from $(git -C "$H" rev-parse --abbrev-ref HEAD 2>/dev/null)"

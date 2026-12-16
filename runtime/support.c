@@ -55,9 +55,25 @@ uint32_t u2w(const char *s, uint16_t *out, uint32_t cap) {
     return n;
 }
 
+/* A name from an ANSI function is in code page 1252, one from a wide function is already UTF-8 (w2u), and both come as
+   bytes: a sequence that is UTF-8 stays, any other byte above 0x7f is a 1252 character. Without this a French game's
+   "Personnalit\xe9s" folder was never found. */
+static int u8seq(const char *s) {
+    const uint8_t *b = (const uint8_t *)s; int n = b[0] >= 0xc2 && b[0] < 0xe0 ? 2 : b[0] >= 0xe0 && b[0] < 0xf0 ? 3 : b[0] >= 0xf0 && b[0] < 0xf5 ? 4 : 0;
+    for (int i = 1; i < n; i++) if ((b[i] & 0xc0) != 0x80) return 0;
+    return n;
+}
+static char *ansi_char(char *p, uint8_t c) {
+    static const uint16_t hi[32] = {0x20ac,0x81,0x201a,0x192,0x201e,0x2026,0x2020,0x2021,0x2c6,0x2030,0x160,0x2039,0x152,0x8d,0x17d,0x8f,
+                                    0x90,0x2018,0x2019,0x201c,0x201d,0x2022,0x2013,0x2014,0x2dc,0x2122,0x161,0x203a,0x153,0x9d,0x17e,0x178};
+    uint32_t u = c < 0xa0 ? hi[c - 0x80] : c;
+    if (u < 0x800) *p++ = (char)(0xc0 | u >> 6); else { *p++ = (char)(0xe0 | u >> 12); *p++ = (char)(0x80 | (u >> 6 & 63)); }
+    *p++ = (char)(0x80 | (u & 63)); return p;
+}
+
 /* ---- paths: drive C: is pe2_root on the host; '\' becomes '/'; relative paths stay relative to the cwd ---- */
 char *pe2_win2host_plain(const char *w) {   /* win2host itself, which knows the app's own files: overlay.c */
-    char *o = malloc(strlen(w) + strlen(pe2_root) + 16), *p = o;
+    char *o = malloc(3 * strlen(w) + strlen(pe2_root) + 16), *p = o;
     if (!strncmp(w, "\\\\?\\", 4)) w += 4;
     if (isalpha((unsigned char)w[0]) && w[1] == ':') {
         if (tolower((unsigned char)w[0]) == 'c') p += sprintf(p, "%s", pe2_root);
@@ -67,7 +83,7 @@ char *pe2_win2host_plain(const char *w) {   /* win2host itself, which knows the 
     } else if (w[0] == '\\' || (w[0] == '/' && strncmp(w, pe2_root, strlen(pe2_root)))) {
         p += sprintf(p, "%s", pe2_root);
     }
-    for (; *w; w++) *p++ = *w == '\\' ? '/' : *w;
+    while (*w) { int n = u8seq(w); if (n) { memcpy(p, w, (size_t)n); p += n; w += n; } else if ((uint8_t)*w < 0x80) { *p++ = *w == '\\' ? '/' : *w; w++; } else p = ansi_char(p, (uint8_t)*w++); }
     *p = 0;
     /* collapse "//" so "C:\" + "\x" does not matter */
     for (char *q = o; *q; q++) while (q[0] == '/' && q[1] == '/') memmove(q, q + 1, strlen(q));

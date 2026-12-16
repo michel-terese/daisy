@@ -55,7 +55,17 @@ static void console_terminal(const char *exe_win, char **argv) {
 extern const char *pe2_program_exe;            /* generated */
 void pe2_set_cmdline(const char *exe_win, int argc, char **argv);
 void pe2_set_cwd_win(const char *w);
+/* A program another one drives through pipes (a chess engine) ends with it. On Windows it would find its pipe broken and
+   stop by itself; one that only looks for more orders would run on for ever, at full speed, when its driver crashed. */
+#include <pthread.h>
+#include <sys/event.h>
+static void *with_parent(void *x) {
+    int q = kqueue(); struct kevent e; EV_SET(&e, getppid(), EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, 0);
+    if (getppid() != 1 && q >= 0 && !kevent(q, &e, 1, 0, 0, 0)) while (kevent(q, 0, 0, &e, 1, 0) < 1) {} else while (getppid() != 1) sleep(1);
+    sleep(2); _exit(1);   /* time to finish what it was told last */
+}
 static void start(int argc, char **argv) {
+    if (getenv("PE2_STDERR_FD")) { pthread_t t; if (!pthread_create(&t, 0, with_parent, 0)) pthread_detach(t); }   /* k32_core.c start_process */
     /* the program's own path: below the game's folder when a launcher started it from a sub-folder (bin_win32\\ac_client.exe) */
     const char *pe2_module_rel(const char *name);
     char exe_win[300]; snprintf(exe_win, sizeof exe_win, "%s\\%s", pe2_gamedir_win, pe2_module_rel(pe2_program_exe));
@@ -84,7 +94,7 @@ static void start(int argc, char **argv) {
       }
       if (fd >= 0) close(fd); }
     pe2_set_cmdline(exe_win, ac, av);
-    pe2_set_cwd_win(pe2_gamedir_win);
+    pe2_set_cwd_win(getenv("PE2_CWD") ? getenv("PE2_CWD") : pe2_gamedir_win);   /* the folder a program that started this one gave it */
     pe2_run(pe2_program_exe);
 }
 #ifdef PE2_GUI32
