@@ -179,8 +179,38 @@ static void pointer(void) {
     w_user32_ShowWindow(t, 5); pumpfor(100); msg64 m; char got[16] = ""; g_mx = 40; g_my = 150; mouse(W(t), 0x200, 0, 0, 0, 0); mouse(W(t), 0x201, 1, 1, 0, 0); g_my = 165; mouse(W(t), 0x202, 1, 0, 0, 0);
     while (w_user32_PeekMessageA(&m, 0, 0, 0, 1)) if (m.m >= 0x200 && m.m <= 0x202) strcat(got, m.m == 0x200 ? "m" : m.m == 0x201 ? "d" : "u"); chk(!strcmp(got, "mdmu"), "a move comes before a button at a place not told yet", got[2]); w_user32_DestroyWindow(t);
 }
+/* Control-Command-F for a program that runs in a window with a title bar of its own */
+static int bigtop = 32, sizes, fkeys, lastw, lasth;
+static WINAPI64 int64_t sized_(void *h, uint32_t m, uint64_t wp, int64_t lp) {
+    if (m == 0x83) { int32_t *r = (int32_t *)lp; r[0] += 4; r[1] += bigtop; r[2] -= 4; r[3] -= 4; return 0; } if (m == 0x84) return (int16_t)(lp >> 16) - W(h)->ry < 32 ? 2 : 1;
+    if (m == 5) { sizes++; lastw = (uint16_t)lp; lasth = (uint16_t)(lp >> 16); } if (m == 0x100 && wp == 'F') fkeys++; return w_user32_DefWindowProcA(h, m, wp, lp); }
+static void shortcut(void *h) { w64win *w = W(h); on_main(^{ for (int d = 1; d >= 0; d--) [NSApp postEvent:[NSEvent keyEventWithType:d ? NSEventTypeKeyDown : NSEventTypeKeyUp location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand | NSEventModifierFlagControl timestamp:0 windowNumber:w->win.windowNumber context:nil characters:@"\x06" charactersIgnoringModifiers:@"f" isARepeat:NO keyCode:3] atStart:NO]; }); pumpfor(250); }
+static int hidden_(void) { __block int o; on_main(^{ o = NSApp.presentationOptions != 0; }); return o; }
+static int at(void *h, int x, int y, int cx, int cy) { w64win *w = W(h); NSRect r = content(h); double H = w64_screen().height; return w->rx == x && w->ry == y && w->rw == cx && w->rh == cy && r.origin.x == x && r.origin.y == H - y - cy && r.size.width == cx && r.size.height == cy; }
+static void fills(void) {
+    NSUserDefaults *u = [NSUserDefaults standardUserDefaults]; [u removeObjectForKey:@"DAISYFormerPlace"]; reg("sized", sized_, 0); int sw = w64_screen().width, sh = w64_screen().height; const uint32_t st = 0x20f0000;
+    void *t = mk("sized", st, 408, 336, 0), *k = w_user32_CreateWindowExA(0, "plain", "", 0x50000000, 0, 0, 20, 20, t, 0, 0, 0); w_user32_ShowWindow(t, 5);
+    void *l = w_user32_CreateWindowExA(0, "framed", "", 0x80000000, 110, 240, 60, 50, t, 0, 0, 0), *r = w_user32_CreateWindowExA(0, "framed", "", 0x80000000, 438, 470, 60, 50, t, 0, 0, 0), *c = w_user32_CreateWindowExA(0, "framed", "", 0x80000000, 254, 343, 100, 50, t, 0, 0, 0); w_user32_ShowWindow(l, 4); w_user32_ShowWindow(r, 4); w_user32_ShowWindow(c, 4); pumpfor(200);
+    sizes = 0; shortcut(l); w64win *w = W(t); int x = w->rx, y = w->ry, cx = w->rw, cy = w->rh;   /* the client area is 400 x 300 */
+    chk(sizes == 1 && (cx == sw || cy == sh) && cx <= sw && cy <= sh && lastw == cx - 8 && lasth == cy - 36, "the main window fills the screen, its WM_SIZE comes once", sizes); chk(abs(lastw * 3 - lasth * 4) < 5, "in proportion", lastw); chk(abs(2 * x + cx - sw) < 2 && abs(2 * y + cy - sh) < 2 && at(t, x, y, cx, cy), "in the middle", x); chk(hidden_(), "the menu bar and the Dock are away", 0);
+    chk(at(l, x + 10, y + 40, 60, 50) && at(r, x + cx - 70, y + cy - 66, 60, 50), "panels stay at their edges", W(r)->rx); chk(abs(2 * W(c)->rx + 100 - 2 * x - cx) < 3, "one in the middle stays there", W(c)->rx);
+    int32_t was[2] = {g_tcur[0], g_tcur[1]}; g_tcur_on = 1; g_lbtn = 1; dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 5), dispatch_get_main_queue(), ^{ g_lbtn = 0; }); w_user32_SendMessageA(t, 0xa1, 2, 0); g_lbtn = 0; g_tcur_on = 0; memcpy(g_tcur, was, 8); chk(at(t, x, y, cx, cy), "its title bar does not move it", w->rx);
+    w_user32_EnableWindow(t, 0); shortcut(l); chk(at(t, x, y, cx, cy), "nothing under a dialog", w->rw); w_user32_EnableWindow(t, 1);
+    shortcut(t); chk(at(t, 100, 200, 408, 336) && at(l, 110, 240, 60, 50) && at(r, 438, 470, 60, 50) && at(c, 254, 343, 100, 50), "again: each at its former place", w->rx); chk(!hidden_(), "and the menu bar is back", 0);
+    /* the button the program draws: SC_MAXIMIZE, then SC_RESTORE because IsZoomed says so */
+    chk(!w_user32_IsZoomed(t), "a window: not maximized", 0); w_user32_SendMessageA(t, 0x112, 0xf030, 0); pumpfor(250); chk(at(t, x, y, cx, cy) && hidden_() && w_user32_IsZoomed(t), "SC_MAXIMIZE: it fills the screen, and is maximized", w->rw); w_user32_SendMessageA(t, 0x112, 0xf030, 0); pumpfor(100); chk(at(t, x, y, cx, cy), "a second one changes nothing", w->rw);
+    w_user32_SendMessageA(t, 0x112, 0xf120, 0); pumpfor(250); chk(at(t, 100, 200, 408, 336) && at(r, 438, 470, 60, 50) && !hidden_() && !w_user32_IsZoomed(t), "SC_RESTORE: its former place", w->rx); w_user32_SendMessageA(t, 0x112, 0xf120, 0); pumpfor(100); chk(at(t, 100, 200, 408, 336), "a second one changes nothing either", w->rx);
+    /* the program gives its window another place, then asks for the one it had */
+    shortcut(t); w_user32_SetWindowPos(t, 0, 300, 250, 200, 180, 4); pumpfor(100); chk(at(t, 300, 250, 200, 180) && !hidden_(), "placed by the program: a window again", w->rx); w_user32_SetWindowPos(t, 0, x, y, cx, cy, 4); pumpfor(100); chk(hidden_() && at(t, x, y, cx, cy), "put back by it: it fills the screen", w->rw);
+    shortcut(t); chk(at(t, 100, 200, 408, 336) && !hidden_(), "and its former place is known", w->rw); shortcut(t); w_user32_ShowWindow(t, 0); pumpfor(50); chk(!hidden_(), "hidden: the menu bar is back", 0); w_user32_ShowWindow(t, 5); pumpfor(50); chk(hidden_(), "shown", 0); w_user32_DestroyWindow(t); pumpfor(50); chk(!hidden_(), "destroyed", 0);
+    /* not for these */
+    bigtop = 0; t = mk("sized", st, 408, 336, 0); w_user32_CreateWindowExA(0, "plain", "", 0x50000000, 0, 0, 20, 20, t, 0, 0, 0); w_user32_ShowWindow(t, 5); pumpfor(150); fkeys = 0; shortcut(t); chk(at(t, 100, 200, 408, 336) && !fkeys, "no title bar at the moment: nothing", fkeys); w_user32_SendMessageA(t, 0x112, 0xf030, 0); pumpfor(100); chk(at(t, 100, 200, 408, 336) && !w_user32_IsZoomed(t), "nor by SC_MAXIMIZE", 0); w_user32_DestroyWindow(t); bigtop = 32;
+    uint32_t no[3] = {0xcf0000, 0x20b0000, 0x20e0000}; const char *cl[3] = {"plain", "sized", "sized"}, *why[3] = {"a window with the Mac's title bar", "one that has one size", "one that cannot be maximized"};
+    for (int i = 0; i < 3; i++) { t = mk(cl[i], no[i], 408, 336, 0); k = w_user32_CreateWindowExA(0, "sized", "", 0x50000000, 0, 0, 20, 20, t, 0, 0, 0); w_user32_ShowWindow(t, 5); w_user32_SetFocus(k); pumpfor(150); NSRect b = content(t); fkeys = 0; shortcut(t); chk(NSEqualRects(b, content(t)) && !hidden_() && fkeys == 1, why[i], fkeys); w_user32_DestroyWindow(t); }
+    [u removeObjectForKey:@"DAISYFormerPlace"];
+}
 static void *run(void *a) { @autoreleasepool {
     uint8_t c[80]; w_user32_GetClassInfoA(0, (void *)"EDIT", c); oedit = P64(c, 8); w_user32_GetClassInfoA(0, (void *)"BUTTON", c); obtn = P64(c, 8);
     reg("OverEdit", over_edit, "EDIT"); reg("OverList", 0, "LISTBOX"); reg("framed", framed, 0); reg("red", red, 0); reg("lazykid", lazykid, 0); reg("plain", (void *)w_user32_DefWindowProcA, 0);
-    text(); pixels(); frames(); erase(); mousehooks(); messages(); controls(); activation(); unseen(); repaints(); pointer(); printf("gui32: %d checks, %d failed\n", checks, failed); fflush(stdout); _exit(failed != 0); } return 0; }
+    text(); pixels(); frames(); erase(); mousehooks(); messages(); controls(); activation(); unseen(); repaints(); pointer(); fills(); printf("gui32: %d checks, %d failed\n", checks, failed); fflush(stdout); _exit(failed != 0); } return 0; }
 int main(void) { [NSApplication sharedApplication]; pthread_t t; pthread_create(&t, 0, run, 0); for (;;) events_until(0.05); }

@@ -12,6 +12,7 @@ typedef struct { void *h; uint32_t m, pad; uint64_t w; int64_t l; uint32_t t; in
 typedef struct { int min, max, page, pos, track, drag; } sbar; struct gobj; struct gdc;
 typedef struct w64win { uint32_t magic; NSWindow *win; wndproc proc; int lcw, lch, lcset;   /* lc*: the client size the last WM_SIZE said */ uint32_t style, ex, cs; char cls[64]; int shown; uint32_t tid; int msgonly; struct w64win *parent, *owner, *kid, *next, *lastf; int rx, ry, rw, rh, nc[4];   /* nc: the margins the program keeps for a frame of its own (nccalc) */ void *mlay; uint64_t mlsig;   /* a child window's Direct3D layer and where it was last put (mlayers) */ uint16_t *t16; uint64_t id; void *inst; uint8_t *xb; int nx, klass, ansi; int64_t ud; struct gobj *br; struct gobj *font; struct gdc *ownDC; int dirty, erase, ncdirty, whole, dying, clear, trk, extra, cblis; int32_t dr[4]; sbar sb[2]; int sbon[2]; void *ctl; struct hm *menu; void *subs, *subold;
     int lazy, ncdef, ncown, ownfr; int fs, mw, mh, veiled, la; } w64win;   /* ncdef: DefWindowProc saw WM_NCCALCSIZE; lazy: a hidden top-level window made off the main thread has no NSWindow until shown (win.h mkns); ncown, ownfr: the program sets its client area itself, and draws the title bar (win.h nccalc) */
+#define W(h) ((uint64_t)(h) > 0x10000 && (uint64_t)(h) < 0xffff800000000000ull && ((w64win *)(h))->magic == 0x57363457 ? (w64win *)(h) : 0)
 #define NWIN 8192
 #include <wctype.h>
 #include <ctype.h>
@@ -78,6 +79,12 @@ static int64_t wsend_t(w64win *w, uint32_t m, uint64_t wp, int64_t lp, uint32_t 
     int64_t res = q->res; free(q); pthread_mutex_unlock(&g_m); return res; }
 static int64_t wsend(w64win *w, uint32_t m, uint64_t wp, int64_t lp) { return wsend_t(w, m, wp, lp, ~0u, 0); }
 static void d3dcur_rects(NSView *v), fs_map(w64win *w), fs_toggle(w64win *w);
+#ifdef DAISY_W32
+static void big_bars(void); static w64win *g_big; static int g_bigmin;
+#define BIG_MOVED(w) if (g_big == w) big_bars();
+#else
+#define BIG_MOVED(w)
+#endif
 @interface W64View : NSView @end
 @implementation W64View
 - (BOOL)acceptsFirstResponder { return YES; }
@@ -102,7 +109,10 @@ static w64win *of(NSWindow *n);
     w64win *o = w; dispatch_async(dispatch_get_main_queue(), ^{ if (![NSApp isActive]) post(o, 0x7fe0, 1, 0); else if (!of(NSApp.keyWindow)) post(o, 0x7fe0, 2, 0); }); return;
 #endif
     post(w, 6, 0, 0); if (![NSApp isActive]) post(w, 0x1c, 0, 0); }
-- (void)moved { if (w->fs) { fs_map(w); return; } NSRect c = [w->win contentRectForFrameRect:w->win.frame]; int x = c.origin.x, y = w64_screen().height - c.origin.y - c.size.height; post(w, 0x7fe1, (uint64_t)(uint32_t)x << 32 | (uint32_t)y, (int64_t)((uint64_t)(uint32_t)(int)c.size.width << 32 | (uint32_t)(int)c.size.height)); }
+- (void)moved { if (w->fs) { fs_map(w); return; } BIG_MOVED(w) NSRect c = [w->win contentRectForFrameRect:w->win.frame]; int x = c.origin.x, y = w64_screen().height - c.origin.y - c.size.height; post(w, 0x7fe1, (uint64_t)(uint32_t)x << 32 | (uint32_t)y, (int64_t)((uint64_t)(uint32_t)(int)c.size.width << 32 | (uint32_t)(int)c.size.height)); }
+#ifdef DAISY_W32
+- (void)windowDidDeminiaturize:(id)n { if (g_big == w) { g_bigmin = 0; big_bars(); } }
+#endif
 - (void)windowDidResize:(id)n { [self moved]; }
 - (void)windowDidMove:(id)n { [self moved]; }
 - (BOOL)windowShouldZoom:(NSWindow *)n toFrame:(NSRect)f { if (!w->fs) return YES; w64win *g = w; dispatch_async(dispatch_get_main_queue(), ^{ if (g->fs) fs_toggle(g); }); return NO; }   /* the green button: full screen */
@@ -217,6 +227,78 @@ static void fs_place(w64win *w) {   /* main thread */
 }
 /* Control-Command-F, the Mac's own shortcut: full screen or a window, for a game that has only the one; kept for its next start */
 static void fs_toggle(w64win *w) { g_fswin = !g_fswin; [[NSUserDefaults standardUserDefaults] setBool:g_fswin forKey:@"DAISYWindowed"]; g_letgo = 0; fs_place(w); mouse_apply(); }
+#ifdef DAISY_W32
+/* The same shortcut for a program that runs in a window and draws its own title bar, so that the Mac gives it no green
+   button: its main window, if the program lets the user size and maximize it, fills the screen, and gets its former place
+   back the next time. It is really resized, as by its edges, and the program draws itself sharp at the new size. Its
+   client area keeps its proportions, the rest of the screen is black: Chessmaster sizes its board by the width alone, and
+   the lower rows were cut off on a screen wider than its window. The window of a program that shows no title bar at the
+   moment (Chessmaster's home screen) stays as it is.
+   Such a program may keep the place of its window, for each of its screens or for its next start, and ask for it later: a
+   window put exactly where the shortcut put it fills the screen again, so the former place is kept too. */
+static int usable(w64win *w); static w64win *g_big; static int g_bigr[12], g_bigmin;   /* the window that fills the screen; x, y, w, h of its former place, of its place there, and of the screen; g_bigmin: it is in the Dock, or goes there */
+static int big_can(w64win *w) { return !w->parent && !W(w->owner) && w->win && !w->fs && (w->style & 0x50000) == 0x50000 && !(w->win.styleMask & NSWindowStyleMaskTitled); }
+static void big_rect(NSRect c, int *r) { r[0] = c.origin.x; r[1] = w64_screen().height - NSMaxY(c); r[2] = c.size.width; r[3] = c.size.height; }
+static NSRect big_mac(const int *r) { return NSMakeRect(r[0], w64_screen().height - r[1] - r[3], r[2], r[3]); }
+@interface W64Back : NSWindow @end
+@implementation W64Back   /* the black around it; a press there is one beside the program's windows, which closes its menus */
+- (void)sendEvent:(NSEvent *)e { if ((e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeRightMouseDown) && g_big) { [NSApp activateIgnoringOtherApps:YES]; [g_big->win makeKeyWindow]; } else [super sendEvent:e]; }
+@end
+static void big_bars(void) {   /* main thread: the menu bar, the Dock and the black, as they should be now */
+    static int was; static W64Back *back; NSWindow *n = g_big ? g_big->win : nil; int on = n.isVisible && !g_bigmin;
+    if (on != was) [NSApp setPresentationOptions:on ? NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar : NSApplicationPresentationDefault]; was = on;
+    if (back.parentWindow && (!on || back.parentWindow != n)) { [back.parentWindow removeChildWindow:back]; [back orderOut:nil]; } if (!on) return;
+    if (!back) { back = [[W64Back alloc] initWithContentRect:NSMakeRect(0, 0, 1, 1) styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO]; back.releasedWhenClosed = NO; back.backgroundColor = [NSColor blackColor]; back.hasShadow = NO; back.collectionBehavior = NSWindowCollectionBehaviorIgnoresCycle; }
+    if (!back.parentWindow) [n addChildWindow:back ordered:NSWindowBelow]; NSRect f = big_mac(g_bigr + 8); if (!NSEqualRects(back.frame, f)) [back setFrame:f display:YES];   /* it moves with its parent */
+}
+/* a panel keeps its distance to the nearer edge of the main window, on each axis, or stays in its middle, and so comes back to its place */
+static int big_at(int x, int w, int from, int fromw, int to, int tow) { int a = x - from, b = from + fromw - x - w; return abs(a - b) < 2 ? to + (tow - w) / 2 : a < b ? to + a : to + tow - b - w; }
+static void big_panels(w64win *w, const int *from, const int *to) {
+    for (int i = 0; i < g_nw; i++) { w64win *v = g_w[i], *o = v; if (!v || v == w || v->parent || !v->win || !v->shown) continue; while (o && o != w) o = W(o->owner); if (!o) continue;
+        int r[4]; big_rect([v->win contentRectForFrameRect:v->win.frame], r); r[0] = big_at(r[0], r[2], from[0], from[2], to[0], to[2]); r[1] = big_at(r[1], r[3], from[1], from[3], to[1], to[3]);
+        if (g_big) { const int *s = g_bigr + 8; r[0] = MAX(s[0], MIN(r[0], s[0] + s[2] - r[2])); r[1] = MAX(s[1], MIN(r[1], s[1] + s[3] - r[3])); }   /* one that was beside the window is still on the screen */
+        [v->win setFrame:[v->win frameRectForContentRect:big_mac(r)] display:YES]; }
+}
+static void big_toggle(w64win *w) {   /* main thread; the program learns of each new place from windowDidMove and windowDidResize */
+    NSWindow *n = w->win; int now[4], *to; big_rect([n contentRectForFrameRect:n.frame], now);
+    if (g_big == w) { g_big = 0; to = g_bigr; }
+    else { memcpy(g_bigr, now, sizeof now); big_rect((n.screen ?: [NSScreen mainScreen]).frame, g_bigr + 8);
+        int *s = g_bigr + 8, fw = w->nc[0] + w->nc[2], fh = w->nc[1] + w->nc[3]; double cw = MAX(1, now[2] - fw), ch = MAX(1, now[3] - fh), k = fmin((s[2] - fw) / cw, (s[3] - fh) / ch);
+        to = g_bigr + 4; to[2] = MIN(s[2], (int)lround(cw * k) + fw); to[3] = MIN(s[3], (int)lround(ch * k) + fh); to[0] = s[0] + (s[2] - to[2]) / 2; to[1] = s[1] + (s[3] - to[3]) / 2; g_big = w; g_bigmin = 0;
+        NSMutableArray *a = [NSMutableArray array]; for (int i = 0; i < 12; i++) [a addObject:@(g_bigr[i])]; [[NSUserDefaults standardUserDefaults] setObject:a forKey:@"DAISYFormerPlace"]; }
+    big_bars(); if (to[2] > now[2] || to[3] > now[3]) seethrough(n);
+    [n setFrame:[n frameRectForContentRect:big_mac(to)] display:YES]; big_bars(); big_panels(w, now, to); if (!n.screen) [n center];   /* its former screen is gone */
+}
+static int big_key(w64win *w, int rep) {   /* main thread: the shortcut, in this window or one it owns; 0: not for such a program */
+    for (w64win *o; (o = W(w->parent ? w->parent : w->owner)); ) w = o; if (!big_can(w)) return 0;
+    if (!rep && w->ownfr && w->shown && usable(w)) big_toggle(w); return 1;   /* not under a dialog that waits for an answer */
+}
+static int big_max(w64win *w, int on) {   /* main thread: SC_MAXIMIZE and SC_RESTORE, from the button or the title bar the program draws; 0: not for such a program */
+    if (!big_can(w)) return 0; if (w->ownfr && w->shown && usable(w) && (g_big == w) != on) big_toggle(w); return 1;
+}
+static void big_placed(w64win *w) {   /* the program itself placed or sized the window */
+    static int once; if (!once) { once = 1; NSArray *a = [[NSUserDefaults standardUserDefaults] arrayForKey:@"DAISYFormerPlace"]; if (a.count == 12) for (int i = 0; i < 12; i++) g_bigr[i] = [a[i] respondsToSelector:@selector(intValue)] ? [a[i] intValue] : 0; }
+    int now[4] = {w->rx, w->ry, w->rw, w->rh}, at = g_bigr[2] > 0 && g_bigr[3] > 0 && !memcmp(now, g_bigr + 4, sizeof now); if (!at && g_big != w) return;
+    on_main(^{ int on = 0, r[4]; if (at && big_can(w)) for (NSScreen *s in [NSScreen screens]) { big_rect(s.frame, r); if (!memcmp(r, g_bigr + 8, sizeof r)) on = 1; } if (on && g_big != w) { g_big = w; g_bigmin = w->win.miniaturized; } else if (!on && g_big == w) g_big = 0; big_bars(); });
+}
+static void big_min(w64win *w) { if (g_big == w) { g_bigmin = 1; big_bars(); } }   /* main thread: the Mac minimizes nothing while the Dock is hidden */
+static void big_gone(w64win *w) { if (g_big == w) { g_big = 0; on_main(^{ big_bars(); }); } }
+#define ISBIG(w) (g_big == (w))
+#define BIG_KEY(w, rep) big_key(w, rep)
+#define BIG_MAX(w, on) big_max(w, on)
+#define BIG_PLACED(w) big_placed(w);
+#define BIG_GONE(w) big_gone(w);
+#define BIG_BARS() big_bars();
+#define BIG_MIN(w) big_min(w);
+#else
+#define ISBIG(w) 0
+#define BIG_KEY(w, rep) 0
+#define BIG_MAX(w, on) 0
+#define BIG_PLACED(w)
+#define BIG_GONE(w)
+#define BIG_BARS()
+#define BIG_MIN(w)
+#endif
 void pe2_d3d_cursor_show(int on) { on_main(^{ g_d3dcur_on = on; mouse_apply(); }); }
 static void mouse_watch(void) {   /* main thread, once */
     static int once; if (once) return; once = 1; NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -239,7 +321,7 @@ static void events_until(double secs) {   /* Cocoa's events until one comes or s
         if (bar) ; else if (w) { NSPoint p = e.window == w->win ? e.locationInWindow : [w->win convertPointFromScreen:[NSEvent mouseLocation]]; double H = w->win.contentView.bounds.size.height;
             if (w->fs) { NSRect c = fs_content(w); double x = (p.x + c.origin.x - g_fsx) / g_fsk, y = (H - p.y + w64_screen().height - NSMaxY(c) - g_fsy) / g_fsk; p.x = fmax(0, fmin(x, w->mw - 1)); p.y = H - fmax(0, fmin(y, w->mh - 1)); }
             switch (e.type) {
-            case NSEventTypeKeyDown: if (w->fs && e.keyCode == 3 && (e.modifierFlags & NSEventModifierFlagCommand) && (e.modifierFlags & NSEventModifierFlagControl)) { if (!e.isARepeat) fs_toggle(w); fwd = 0; break; }
+            case NSEventTypeKeyDown: if (e.keyCode == 3 && (e.modifierFlags & NSEventModifierFlagCommand) && (e.modifierFlags & NSEventModifierFlagControl)) { if (w->fs) { if (!e.isARepeat) fs_toggle(w); fwd = 0; break; } if (BIG_KEY(w, e.isARepeat)) { fwd = 0; break; } }
                 { int cmd = (e.modifierFlags & NSEventModifierFlagCommand) != 0, desk = w->kid || w->menu || w->owner; if (cmd && desk && e.keyCode != 12 && e.keyCode != 4) { g_key[0x11] = 0x80; keyev(w, e.keyCode, 1, e.isARepeat); keyev(w, e.keyCode, 0, 0); fwd = 0; } else if (!cmd) { keyev(w, e.keyCode, 1, e.isARepeat); g_chars = e.characters.length ? [e.characters characterAtIndex:0] : 0; if (desk && g_chars >= 32 && g_chars < 0xf700 && g_chars != 127 && !(e.modifierFlags & NSEventModifierFlagControl)) g_typed[e.keyCode & 127] = (uint16_t)g_chars; else g_typed[e.keyCode & 127] = 0; fwd = 0; } break; }
             case NSEventTypeKeyUp: keyev(w, e.keyCode, 0, 0); fwd = 0; break;
             case NSEventTypeFlagsChanged: if ((e.modifierFlags & NSEventModifierFlagCommand) && (g_clip || g_hide) && !g_letgo) { g_letgo = 1; mouse_apply(); }   /* Command gives the pointer back */
