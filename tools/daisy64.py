@@ -270,8 +270,11 @@ if sc and os.path.isdir(sc):
     # a shader that cannot be built is reported and left out; the program still builds and draws everything else
     g = subprocess.run([sys.executable, '-I', '-B', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gsmerge.py'), sc])
     c = subprocess.run([os.environ.get('DAISY_CONV12', os.path.join(DATA, 'dxilconv/conv12')), sc, sc + '/out'])
+    m5 = [q[:-4] for q in sorted(os.listdir(sc)) if _re.fullmatch('(vs|ps|cs)_[0-9a-f]{16}_[0-9a-f]{16}[.]req', q)]; m5 = [(q, *(f'{sc}/{h}' for h in q.split('_')[1:])) for q in m5]   # shaders of model 5: Metal source, by the Direct3D 11 tool
+    m5 = [f'{s}.dxc\t{sc}/out/{q}\t\t{r}.rts\n' for q, s, r in m5 if os.path.exists(s + '.dxc') and os.path.exists(r + '.rts') and not os.path.exists(f'{sc}/out/{q}.metal') and b'DXIL' not in open(s + '.dxc', 'rb').read()]
+    if m5: print('shaders of model 5:', subprocess.run([sys.executable, '-I', '-B', H + '/tools/dxone.py', '--serve'], input=''.join(m5), capture_output=True, text=True).stdout.count('ok\n'), 'of', len(m5))
     if g.returncode or c.returncode: print(f'shaders: merge rc={g.returncode}, convert rc={c.returncode}; some recorded shaders were not built')
-    if os.path.isdir(sc + '/out'): shutil.copytree(sc + '/out', res + '/sc', dirs_exist_ok=True); print('shaders: %d converted' % len([f for f in os.listdir(sc + '/out') if f.endswith('.metallib')]))
+    if os.path.isdir(sc + '/out'): shutil.copytree(sc + '/out', res + '/sc', dirs_exist_ok=True); print('shaders: %d converted' % len([f for f in os.listdir(sc + '/out') if f.endswith(('.metallib', '.metal'))]))
 host = os.environ.get('DAISY_HOST', 'local'); R = f'pe2mac-run/app_{name}'
 script = f'''cd {R} && rm -f bin && clang -arch x86_64 -O1 -g -fdebug-prefix-map=$PWD=. -ffile-prefix-map=$PWD=. -Wl,-oso_prefix,$PWD/ -Wno-everything -Wl,-no_pie -Wl,-no_fixup_chains -Wl,-w -Wl,-no_compact_unwind -Wl,-pagezero_size,0x10000 -Wl,-image_base,0x100000000 -framework Cocoa -framework Metal -framework QuartzCore -framework IOSurface -framework OpenGL -framework AudioToolbox -framework CoreAudio -framework GameController -framework Security -I src -o bin src/*.c $(ls src/*.m 2>/dev/null) $(ls src/m*.s) src/w64/*.c src/w64/*.s src/w64/*.m -Wa,-Isrc $(cat src/flags) 2>&1 | grep -E 'error|Undefined|"_' | head -20
 A={name}.app; rm -rf $A; mkdir -p $A/Contents/MacOS $A/Contents/Resources; cp bin $A/Contents/MacOS/{name}; cp -R Resources/* $A/Contents/Resources/ 2>/dev/null

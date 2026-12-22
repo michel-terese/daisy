@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """conv12.py <work folder> <folder of libmetalirconverter.dylib>: tools/msc12/conv12.c built for this Mac's processor
-converts a vertex and a pixel shader (tests/d3d12/shaders.h) to Metal libraries that name their entry points."""
+converts a vertex and a pixel shader (tests/d3d12/shaders.h) to Metal libraries that name their entry points, and leaves
+out a shader of model 5, which Apple's converter cannot read, without losing the others."""
 import json, os, platform, re, shutil, struct, subprocess, sys
 HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 def rootsig():
@@ -17,7 +18,9 @@ if __name__ == '__main__':
     src = open(HERE + '/tests/d3d12/shaders.h').read(); open(i + f'/{9:016x}.rts', 'wb').write(rootsig()); bad = 0
     for n, (k, entry) in enumerate((('vs', 'VSMain'), ('ps', 'PSMain')), 1):
         open(i + f'/{n:016x}.dxc', 'wb').write(bytes(map(int, re.search(r'g_%s\[\] = \{([\d,\s]+)\}' % k, src).group(1).strip(', \n').split(',')))); open(i + f'/{k}_{n:016x}_{9:016x}.req', 'w').close()
-    r = subprocess.run([w + '/conv12', i, o], capture_output=True, text=True)
+    open(i + f'/{3:016x}.dxc', 'wb').write(struct.pack('<4s16s4I4s2I', b'DXBC', b'', 1, 48, 1, 36, b'SHEX', 4, 0x50)); open(i + f'/ps_{3:016x}_{9:016x}.req', 'w').close()
+    r = subprocess.run([w + '/conv12', i, o], capture_output=True, text=True); ok = r.returncode == 0 and '2 converted, 0 already there, 1 not' in r.stdout
+    print('ok  ' if ok else 'FAIL', f'model 5 left out (exit {r.returncode})', '' if ok else r.stdout + r.stderr); bad += not ok
     for n, (k, entry) in enumerate((('vs', 'VSMain'), ('ps', 'PSMain')), 1):
         b = f'{o}/{k}_{n:016x}_{9:016x}'; ok = os.path.exists(b + '.metallib') and open(b + '.metallib', 'rb').read(4) == b'MTLB' and json.load(open(b + '.json'))['EntryPoint'] == entry
         ok = ok and [(x['Type'], x['Slot']) for x in json.load(open(b + '.json'))['TopLevelArgumentBuffer']] == [('CBV', 0)]

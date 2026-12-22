@@ -980,13 +980,15 @@ if [ "$bits" = 32 ]; then
     rm -f "$B"/learn/d3d9/*.metal; find "$B/learn" -type f | grep -q . && cp -R "$B/learn" "$A32/learn"
 fi
 # Direct3D 11: the same idea. Its shader rewriter is a Python tool, so a program that uses Direct3D 11 also gets the
-# interpreter (the Intel one: the converted program is Intel code) and the tool; "dxshader" runs them.
-if [ "$bits" = 64 ] && grep -qail 'd3d11\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][lL][lL] 2>/dev/null; then
+# interpreter (for the processors the app is built for) and the tool; "dxshader" runs them. A Direct3D 12 program gets
+# them too: its shaders of model 5 are of the same kind, and Apple's converter below does not read them.
+if [ "$bits" = 64 ] && grep -qail -e 'd3d11\.dll' -e 'd3d12\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][lL][lL] 2>/dev/null; then
     # Python and the tool go in Resources: under Helpers the system signing tool takes the Python folder for nested code
     # and refuses to sign the app
     H11="$B/$n.app/Contents/Helpers"; X11="$B/$n.app/Contents/Resources/dx"; mkdir -p "$H11" "$X11/tools" "$X11/pe2mac"
-    cp -R "$R/py/x86_64" "$X11/py" && cp "$K/kit/tools/dxone.py" "$X11/tools/" && cp "$K/kit/pe2mac/dxbc.py" "$X11/pe2mac/" || { echo "FAILED: could not add the Direct3D 11 shader tool"; exit 1; }
-    printf '#!/bin/sh\nPATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH\nd="${0%%/*}/../Resources/dx"\nPYTHONDONTWRITEBYTECODE=1 exec "$d/py/bin/python3" -I -B "$d/tools/dxone.py" "$@"\n' > "$H11/dxshader"; chmod 755 "$H11/dxshader"    # a program that compiles HLSL while it runs (D3DCompile; OBS builds every effect this way) gets the vkd3d-shader
+    mkdir -p "$X11/py"; for pa in arm64 x86_64; do case "$A64" in $pa|universal) cp -R "$R/py/$pa" "$X11/py/$pa" || { echo "FAILED: could not add the shader tool's Python"; exit 1; };; esac; done
+    cp "$K/kit/tools/dxone.py" "$X11/tools/" && cp "$K/kit/pe2mac/dxbc.py" "$X11/pe2mac/" || { echo "FAILED: could not add the Direct3D 11 shader tool"; exit 1; }
+    printf '#!/bin/sh\nPATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH\nd="${0%%/*}/../Resources/dx"\nfor a in arm64 x86_64; do p="$d/py/$a/bin/python3"; "$p" -I -c "" 2>/dev/null && PYTHONDONTWRITEBYTECODE=1 exec "$p" -I -B "$d/tools/dxone.py" "$@"; done; exit 1\n' > "$H11/dxshader"; chmod 755 "$H11/dxshader"    # a program that compiles HLSL while it runs (D3DCompile; OBS builds every effect this way) gets the vkd3d-shader
     # compiler (LGPL-2.1, from the Wine project, unmodified; its licence goes with it)
     if grep -qail 'd3dcompiler' "$f"/*.[eE][xX][eE] "$f"/*.[dD][lL][lL] 2>/dev/null; then
         cp "$R/bin/hlslc" "$H11/hlslc" && chmod 755 "$H11/hlslc" && cp "$R/bin/hlslc-LICENSE.txt" "$X11/hlslc-LICENSE.txt" \

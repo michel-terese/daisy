@@ -103,10 +103,45 @@ static inline uint d_bfi(uint w, uint o, uint a, uint b) { w &= 31; o &= 31; uin
 static inline float d_f16(uint x) { return as_type<half2>(x & 0xffff).x; }
 static inline uint d_t16(float x) { return as_type<uint>(half2(half(x), 0)); }
 '''
+REC = 'template<typename P> struct D_rec { P r; ulong a, b; }; template<typename P> struct D_tex { ulong a; P r; ulong b; };\n'   # one descriptor: buffer or sampler, texture
+class Root:
+    """a Direct3D 12 root signature (RTS0): where a shader finds each register in the block of root arguments that
+    w64/d3d12.h binds as buffer 2. A table is a pointer to records of 24 bytes; offsets as in its CreateRootSignature."""
+    def __init__(s, b):
+        q = [o for o in struct.unpack_from('<%dI' % struct.unpack_from('<I', b, 28)[0], b, 32) if b[o:o+4] == b'RTS0']
+        if not q: raise Bad('no root signature')
+        b = b[q[0]+8:]; u = lambda o, n: struct.unpack_from('<%dI' % n, b, o); ver, np, po, ns, so = u(0, 5); off = 0; s.p = []; al = lambda v, n: (v + n - 1) & -n
+        for i in range(np):
+            t, vis, d = u(po + 12 * i, 3)
+            if t == 1: reg, sp, n = u(d, 3); off = al(off, 4); s.p.append((2, reg, 1, sp, vis, 'words', off, n)); off += 4 * n; continue
+            off = al(off, 8)
+            if t: reg, sp = u(d, 2); s.p.append(({2: 2, 3: 0, 4: 1}[t], reg, 1, sp, vis, 'ptr', off, 0))
+            else:
+                n, ro = u(d, 2); at = 0; w = 6 if ver >= 2 else 5
+                for k in range(n):
+                    e = u(ro + 4 * w * k, w); at = at if e[-1] == 0xffffffff else e[-1]; s.p.append((e[0], e[2], e[1], e[3], vis, 'table', off, at)); at += e[1]
+            off += 8
+        for i in range(ns): e = u(so + 52 * i, 13); s.p.append((3, e[10], 1, e[11], e[12], 'table', al(off, 8), i))
+    def find(s, kind, cls, reg, sp):
+        for c, r0, n, q, vis, how, off, at in s.p:
+            if c == cls and q == sp and r0 <= reg < r0 + n and vis in (0, {'vs': 1, 'ps': 5}.get(kind, 0)): return how, off, at + (reg - r0 if how == 'table' else 0)
+        raise Bad(f'register {"tubs"[cls]}{reg} space {sp} not in the root signature')
 class Gen:
+    root = None
+    def reg(g, x, args, cls, P, name, text):
+        """declare a resource: an argument of the function (Direct3D 11), or read from the root arguments (Direct3D 12)"""
+        if not g.root: args.append(text); return
+        ix = [i[0] for i in x.ops[0].idx]; lo, sp = ix[0], 0
+        if g.s.ver & 0xff == 0x51:   # shader model 5.1 numbers its resources and says apart which registers each one takes
+            if ix[1] != ix[2]: raise Bad('array of resources')
+            lo, sp = ix[1], x.rest[-1]
+        how, off, at = g.root.find(g.s.kind, cls, lo, sp)
+        if how == 'words': g.decl.append(f'uint4 {name}[{max(x.rest[0] if g.s.ver & 0xff == 0x51 else x.ops[0].idx[1][0], at + 3 >> 2, 1)}] = {{}}; for (uint i = 0; i < {at}u; i++) {name}[i >> 2][i & 3] = ((constant uint *)(root + {off}))[i];'); return
+        if how == 'ptr': g.decl.append(f'{P} {name} = ((constant D_rec<{P}> *)(root + {off}))->r;'); return
+        rec = 'D_tex' if P.startswith('texture') or P.startswith('depth') else 'D_rec'; g.decl.append(f'constant {rec}<{P}> &{name}_ = (*(constant D_rec<constant {rec}<{P}> *> *)(root + {off})).r[{at}]; {P} {name} = {name}_.r;')
     def __init__(g, sh, fname):
         g.s = sh; g.f = fname; g.out = []; g.ind = 1; g.bind = dict(kind=sh.kind, cb=[], srv=[], uav=[], samp=[], attr=[], targets=[], flags=[]); g.nbuf = 0
-        g.tex = {}; g.uav = {}; g.cbs = {}; g.tg = {}; g.smp = {}; g.tmp = 0; g.lit = []; g.xt = {}; g.ps = {}; g.thread = None; g.icb = None; g.sysin = {}; g.n = 0; g.compat = set(); g.need = set()
+        g.tex = {}; g.uav = {}; g.cbs = {}; g.tg = {}; g.smp = {}; g.tmp = 0; g.lit = []; g.xt = {}; g.ps = {}; g.thread = None; g.icb = None; g.sysin = {}; g.n = 0; g.compat = set(); g.need = set(); g.decl = []
     def w(g, t): g.out.append('    ' * g.ind + t)
     def buf(g): g.nbuf += 1; return g.nbuf - 1
     def index(g, ix):
@@ -119,7 +154,7 @@ class Gen:
         if t == INPUT: return f'v[{g.index(o.idx[-1])}]'
         if t == OUTPUT: return f'o[{g.index(o.idx[0])}]'
         if t == XTEMP: return f'x{o.idx[0][0]}[{g.index(o.idx[1])}]'
-        if t == CB: return f'cb{o.idx[0][0]}[{g.index(o.idx[1])}]'
+        if t == CB: return f'cb{o.idx[0][0]}[{g.index(o.idx[-1])}]'
         if t == ICB: return f'icb[{g.index(o.idx[0])}]'
         n = {TID: 'vTid', GID: 'vGid', TIG: 'vTig', TIGF: 'vTigf', ODEPTH: 'oDepth', ODGE: 'oDepth', ODLE: 'oDepth', OMASK: 'oMask', ICOV: 'vCov', PRIMID: 'vPrim'}.get(t)
         if n: g.need.add(n); return n
@@ -252,9 +287,10 @@ class Gen:
             for d, e in res: g.put(d, e, 'uint')
         elif nm.startswith('sample') and nm not in ('samplepos', 'sampleinfo'):
             t = g.res(o[2]); sm = f's{o[3].idx[0][0]}'; u = g.coord(o[1], t); of = g.offs(x, t); grad = {5: 'gradient3d', 6: 'gradientcube', 10: 'gradientcube'}.get(t['dim'], 'gradient2d')
-            if nm == 'sample': e = f'{t["n"]}.sample({sm}, {u}{of})' if g.s.kind == 'ps' else f'{t["n"]}.sample({sm}, {u}, level(0){of})'
+            lb = f'as_type<float>(uint({sm}_.b))' if g.root else ''
+            if nm == 'sample': e = f'{t["n"]}.sample({sm}, {u}{f", bias({lb})" if lb else ""}{of})' if g.s.kind == 'ps' else f'{t["n"]}.sample({sm}, {u}, level(0){of})'
             elif nm == 'sample_l': e = f'{t["n"]}.sample({sm}, {u}, level({g.src(o[4], [0], "float")}){of})'
-            elif nm == 'sample_b': e = f'{t["n"]}.sample({sm}, {u}, bias({g.src(o[4], [0], "float")}){of})'
+            elif nm == 'sample_b': e = f'{t["n"]}.sample({sm}, {u}, bias({g.src(o[4], [0], "float")}{" + " + lb if lb else ""}){of})'
             elif nm == 'sample_d':
                 k = [0] if t['dim'] in (2, 7) else list(range(TEX[t['dim']][1])); z = [g.src(q, k, 'float') for q in o[4:6]]
                 if len(k) == 1: z = [f'float2({q}, 0.0f)' for q in z]
@@ -353,25 +389,27 @@ class Gen:
             if not nm.startswith('dcl_'): continue
             rt = lambda v: {3: 'int', 4: 'uint'}.get(v & 15, 'float')
             if nm == 'dcl_constantbuffer':
-                k, n = x.ops[0].idx[0][0], x.ops[0].idx[1][0]; b = g.buf(); args.append(f'constant uint4 *cb{k} [[buffer({b})]]'); g.bind['cb'].append([k, b, n])
-            elif nm == 'dcl_sampler': k = x.ops[0].idx[0][0]; args.append(f'sampler s{k} [[sampler({len(g.bind["samp"])})]]'); g.bind['samp'].append([k, len(g.bind['samp']), (x.tok >> 11 & 15) == 1])
+                k, n = x.ops[0].idx[0][0], x.ops[0].idx[1][0]; b = g.buf(); g.reg(x, args, 2, 'constant uint4 *', f'cb{k}', f'constant uint4 *cb{k} [[buffer({b})]]'); g.bind['cb'].append([k, b, n])
+            elif nm == 'dcl_sampler': k = x.ops[0].idx[0][0]; g.reg(x, args, 3, 'sampler', f's{k}', f'sampler s{k} [[sampler({len(g.bind["samp"])})]]'); g.bind['samp'].append([k, len(g.bind['samp']), (x.tok >> 11 & 15) == 1])
             elif nm == 'dcl_resource':
                 k = x.ops[0].idx[0][0]; dim = x.tok >> 11 & 31; T = rt(x.rest[0]); ti = len([q for q in g.bind['srv'] + g.bind['uav'] if q[2] == 'tex']); n = f't{k}'
+                if dim == 1 and g.root: raise Bad('typed buffer')
                 if dim == 1: args.append(f'texture_buffer<{T}> {n} [[texture({ti})]]')
                 else:
-                    tn = TEX[dim][0]; dep = k in cmp_t and T == 'float'; tn2 = tn.replace('texture', 'depth') if dep else tn; args.append(f'{tn2}<{T}{", access::read" if "_ms" in tn else ""}> {n} [[texture({ti})]]')
+                    tn = TEX[dim][0]; dep = k in cmp_t and T == 'float'; tn2 = tn.replace('texture', 'depth') if dep else tn; P = f'{tn2}<{T}{", access::read" if "_ms" in tn else ""}>'; g.reg(x, args, 0, P, n, f'{P} {n} [[texture({ti})]]')
                 g.tex[k] = dict(n=n, dim=dim, T=T, depth=dim != 1 and k in cmp_t); g.bind['srv'].append([k, ti, 'tex', dim, T, bool(g.tex[k]['depth'])])
             elif nm in ('dcl_resource_raw', 'dcl_resource_structured'):
-                k = x.ops[0].idx[0][0]; b = g.buf(); st = x.rest[0] if nm.endswith('structured') else 0; args.append(f'device const uint *t{k} [[buffer({b})]]'); g.tex[k] = dict(n=f't{k}', stride=st, slot=b); g.bind['srv'].append([k, b, 'buf', st, 'uint', False])
+                k = x.ops[0].idx[0][0]; b = g.buf(); st = x.rest[0] if nm.endswith('structured') else 0; g.reg(x, args, 0, 'device const uint *', f't{k}', f'device const uint *t{k} [[buffer({b})]]'); g.tex[k] = dict(n=f't{k}', stride=st, slot=b); g.bind['srv'].append([k, b, 'buf', st, 'uint', False])
             elif nm == 'dcl_uav_typed':
                 k = x.ops[0].idx[0][0]; dim = x.tok >> 11 & 31; T = rt(x.rest[0]); ti = len([q for q in g.bind['srv'] + g.bind['uav'] if q[2] == 'tex']); n = f'u{k}'
                 rd = any(y.name in ('ld_uav_typed',) and y.ops[2].idx[0][0] == k for y in s.ins); acc = 'access::read_write' if rd else 'access::write'
                 at = [y for y in s.ins if 'atomic_' in y.name and any(z.type == UAV and z.idx[0][0] == k for z in y.ops[:2])]
+                if dim == 1 and g.root: raise Bad('typed buffer')
                 if at and dim == 1: b = g.buf(); args.append(f'device uint *{n} [[buffer({b})]]'); g.uav[k] = dict(n=n, stride=4, slot=b, typed=1, T=T); g.bind['uav'].append([k, b, 'buf', 4, 'uint', True]); continue
                 if at: acc = 'access::read_write'; rd = True
-                args.append(f'{"texture_buffer" if dim == 1 else TEX[dim][0]}<{T}, {acc}> {n} [[texture({ti})]]'); g.uav[k] = dict(n=n, dim=dim, T=T); g.bind['uav'].append([k, ti, 'tex', dim, T, rd])
+                P = f'{"texture_buffer" if dim == 1 else TEX[dim][0]}<{T}, {acc}>'; g.reg(x, args, 1, P, n, f'{P} {n} [[texture({ti})]]'); g.uav[k] = dict(n=n, dim=dim, T=T); g.bind['uav'].append([k, ti, 'tex', dim, T, rd])
             elif nm in ('dcl_uav_raw', 'dcl_uav_structured'):
-                k = x.ops[0].idx[0][0]; b = g.buf(); st = x.rest[0] if nm.endswith('structured') else 0; args.append(f'device uint *u{k} [[buffer({b})]]'); g.uav[k] = dict(n=f'u{k}', stride=st, slot=b); g.bind['uav'].append([k, b, 'buf', st, 'uint', True])
+                k = x.ops[0].idx[0][0]; b = g.buf(); st = x.rest[0] if nm.endswith('structured') else 0; g.reg(x, args, 1, 'device uint *', f'u{k}', f'device uint *u{k} [[buffer({b})]]'); g.uav[k] = dict(n=f'u{k}', stride=st, slot=b); g.bind['uav'].append([k, b, 'buf', st, 'uint', True])
             elif nm == 'dcl_tgsm_structured': k = x.ops[0].idx[0][0]; g.tg[k] = dict(n=f'g{k}', stride=x.rest[0], words=x.rest[0] * x.rest[1] // 4)
             elif nm == 'dcl_tgsm_raw': k = x.ops[0].idx[0][0]; g.tg[k] = dict(n=f'g{k}', stride=0, words=x.rest[0] // 4)
             elif nm == 'dcl_temps': temps = x.raw[0]
@@ -390,7 +428,7 @@ class Gen:
                 elif svn(e) == 'SV_INSTANCEID': args += ['uint iid [[instance_id]]', 'uint bin [[base_instance]]']; pre.append(f'v[{e["reg"]}].{sw} = iid - bin;')
                 elif e['sv'] and svn(e) != 'SV_POSITION': raise Bad('vertex input ' + e['name'])
                 else:
-                    T = {1: 'uint', 2: 'int'}.get(e['type'], 'float'); sin.append(f'{T}4 a{e["reg"]} [[attribute({e["reg"]})]];'); pre.append(f'v[{e["reg"]}] = as_type<uint4>(in.a{e["reg"]});'); g.bind['attr'].append([e['name'], e['idx'], e['reg'], T])
+                    T = {1: 'uint', 2: 'int'}.get(e['type'], 'float'); sin.append(f'{T}4 a{e["reg"]} [[attribute({e["reg"] + (11 if g.root else 0)})]];'); pre.append(f'v[{e["reg"]}] = as_type<uint4>(in.a{e["reg"]});'); g.bind['attr'].append([e['name'], e['idx'], e['reg'], T])
         if kind == 'ps':
             done = set()
             for e in s.isgn:
@@ -431,8 +469,10 @@ class Gen:
         # ---- assemble
         for n, a in (('vTid', 'uint3 vTid_ [[thread_position_in_grid]]'), ('vGid', 'uint3 vGid_ [[threadgroup_position_in_grid]]'), ('vTig', 'uint3 vTig_ [[thread_position_in_threadgroup]]'), ('vTigf', 'uint vTigf_ [[thread_index_in_threadgroup]]'), ('vCov', 'uint vCov_ [[sample_mask]]'), ('vPrim', 'uint vPrim_ [[primitive_id]]')):
             if n in g.need: args.append(a); pre.append(f'uint4 {n} = uint4({n}_{", 0, 0, 0" if a.startswith("uint ") else ", 0"});')
+        if 'lens' in g.need and g.root: raise Bad('size of a buffer')
         if 'lens' in g.need: b = g.buf(); args.append(f'constant uint *lens [[buffer({b})]]'); g.bind['lens'] = b
         T = HELP
+        if g.root: T += REC; args.append('constant uchar *root [[buffer(2)]]')
         if g.icb: T += f'constant uint4 icb[{len(g.icb) // 4}] = {{' + ', '.join('uint4(%#xu, %#xu, %#xu, %#xu)' % tuple(g.icb[k:k+4]) for k in range(0, len(g.icb), 4)) + '};\n'
         if sin: T += 'struct In { ' + ' '.join(sin) + ' };\n'; args.insert(0, 'In in [[stage_in]]')
         if sout: T += 'struct Out { ' + ' '.join(dict.fromkeys(sout)) + ' };\n'
@@ -446,15 +486,18 @@ class Gen:
         if sout: T += f'    uint4 o[{onr}] = {{}}; float oDepth = 0; uint oMask = ~0u; (void)oDepth; (void)oMask;\n'
         for k in range(temps): T += f'    uint4 r{k} = 0;\n'
         for k, n in g.xt.items(): T += f'    uint4 x{k}[{n}] = {{}};\n'
-        T += ''.join(f'    {q}\n' for q in pre) + '\n'.join(g.out) + '\n}\n'
+        T += ''.join(f'    {q}\n' for q in g.decl + pre) + '\n'.join(g.out) + '\n}\n'
         return T
 
-def rewrite(b, name, layer=None):
+def rewrite(b, name, layer=None, root=None):
+    """root: the root signature the shader is used with, for Direct3D 12; the binding list then says what w64/d3d12.h asks"""
     s = Shader(b)
     if layer:   # the vertex shader's own output that names the slice becomes the slice
         for e in s.osgn:
             if e['reg'] == layer[0] and e['mask'] >> layer[1] & 1: e['name'] = 'SV_RenderTargetArrayIndex'; e['sv'] = 4
-    g = Gen(s, name); t = g.run(); return t, g.bind
+    g = Gen(s, name); g.root = root and Root(root); t = g.run()
+    if root: g.bind.update(EntryPoint=name, state=dict(tg_size=g.bind['threads'], vertex_inputs=[dict(name=f'{n}{i}', index=k) for n, i, k, _ in g.bind['attr']]))
+    return t, g.bind
 def slice_gs(s):
     """a geometry shader that hands on each of its three vertices unchanged and names the slice from one of their values:
     (what it needs from the vertex shader, register, component) or None"""

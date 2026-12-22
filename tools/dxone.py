@@ -1,6 +1,7 @@
-"""dxone.py <shader.dxbc> <out base> [<geometry shader.dxbc>]: rewrite one Direct3D 11 shader to Metal.
+"""dxone.py <shader.dxbc> <out base> [<geometry shader.dxbc> [<root signature>]]: rewrite one Direct3D 11 shader to Metal.
 Writes <out base>.metal (the Metal source, when the shader has code of its own) and <out base>.json (how its
 resources are bound). With a geometry shader given, the vertex shader is rewritten in the form that shader needs.
+With a root signature given ("" for the geometry shader), the shader is one of model 5 that a Direct3D 12 program uses.
 Run by a converted app's shader helper the first time the program creates a shader."""
 import sys; sys.dont_write_bytecode = True
 import os, json
@@ -12,7 +13,7 @@ def put(path, text):   # whole file or nothing: the app may be reading the folde
     with open(path + '.tmp', 'w') as f: f.write(text)
     os.replace(path + '.tmp', path)
 
-def one(src, base, gs=None):
+def one(src, base, gs=None, rts=None):
     """rewrite one shader; returns None when done, else the reason it was not"""
     name = os.path.basename(base); b = open(src, 'rb').read()
     try:
@@ -21,10 +22,10 @@ def one(src, base, gs=None):
             if not r: return 'geometry shader form not handled'
             text, bind = dxbc.rewrite(b, name, layer=(r[1], r[2]))
         else:
-            text, bind = dxbc.rewrite(b, name)
+            text, bind = dxbc.rewrite(b, name, root=open(rts, 'rb').read() if rts else None)
         put(base + '.metal', text); put(base + '.json', json.dumps(bind))
     except dxbc.Bad as e:
-        if str(e) == 'geometry shader' and not gs and dxbc.slice_gs(dxbc.Shader(b)):
+        if str(e) == 'geometry shader' and not gs and not rts and dxbc.slice_gs(dxbc.Shader(b)):
             put(base + '.json', json.dumps({'pass': 1}))
         else:
             return f'{name}: {e}'
@@ -33,12 +34,12 @@ def one(src, base, gs=None):
     return None
 
 if sys.argv[1:] == ['--serve']:
-    # the program starts this once and sends one request per line, "<shader>\t<out base>[\t<geometry shader>]";
+    # the program starts this once and sends one request per line, "<shader>\t<out base>[\t<geometry shader>[\t<root signature>]]";
     # each answer is one line, "ok" or "fail <reason>". Saves an interpreter start for every new shader.
     for line in sys.stdin:
         f = line.rstrip('\n').split('\t')
-        why = one(*f[:3]) if len(f) >= 2 else 'bad request'
+        why = one(*f[:4]) if len(f) >= 2 else 'bad request'
         sys.stdout.write('ok\n' if why is None else 'fail ' + why.replace('\n', ' ') + '\n'); sys.stdout.flush()
 else:
-    why = one(*sys.argv[1:4])
+    why = one(*sys.argv[1:5])
     if why: sys.exit(why)

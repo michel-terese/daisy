@@ -280,8 +280,11 @@ M(ID3D12CommandQueue, Wait, uint32_t, t12 *q, t12 *f, uint64_t v) { @autorelease
 static uint64_t g12fold; static const void *g12gs; static uint64_t g12gsn; /* a geometry shader folded into the vertex shader at build (tools/gsmerge.py) */
 static int g12x; static char g12xt[4096]; /* stages merged into one vertex shader (tools/stagemerge.py) */
 static void keep12(const char *dir, const void *c, uint64_t n) { char p[1200]; FILE *f; snprintf(p, 1200, "%s/%016llx.dxc", dir, fnv(c, n)); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(c, 1, n, f); fclose(f); } }
-static NSDictionary *load12(NSString *b, id<MTLFunction> *fn) { /* one converted function: <b>.metallib and what the converter said about it (<b>.json) */
-    NSError *e = nil; id<MTLLibrary> L = [g_dev newLibraryWithURL:[NSURL fileURLWithPath:[b stringByAppendingPathExtension:@"metallib"]] error:&e]; NSData *j = [NSData dataWithContentsOfFile:[b stringByAppendingPathExtension:@"json"]];
+static NSDictionary *load12(NSString *b, id<MTLFunction> *fn) { /* one converted function: <b>.metallib, or <b>.metal for a shader of model 5, and what the converter said about it (<b>.json) */
+    NSError *e = nil; id<MTLLibrary> L = [g_dev newLibraryWithURL:[NSURL fileURLWithPath:[b stringByAppendingPathExtension:@"metallib"]] error:&e];
+    NSString *src = L ? nil : [NSString stringWithContentsOfFile:[b stringByAppendingPathExtension:@"metal"] encoding:NSUTF8StringEncoding error:nil];
+    if (src) { MTLCompileOptions *o = [[MTLCompileOptions new] autorelease]; o.fastMathEnabled = NO; L = [g_dev newLibraryWithSource:src options:o error:&e]; if (!L) fprintf(stderr, "d3d12: shader source %s did not compile: %s\n", b.lastPathComponent.UTF8String, e.localizedDescription.UTF8String); }
+     NSData *j = [NSData dataWithContentsOfFile:[b stringByAppendingPathExtension:@"json"]];
     if (L && j) { NSDictionary *r = [NSJSONSerialization JSONObjectWithData:j options:0 error:nil]; NSString *en = r[@"EntryPoint"]; *fn = [L newFunctionWithName:en]; if (!*fn && L.functionNames.count) *fn = [L newFunctionWithName:L.functionNames[0]]; [L release]; return r; }
     [L release]; return nil; }
 /* A shader the app was not built with is converted the moment the program creates it, by the converter the app carries
@@ -302,6 +305,13 @@ static int conv12_now(const char *dir, const char *k, uint64_t h0, uint64_t rh, 
         ok = done && WIFEXITED(st) && !WEXITSTATUS(st);
     } else ok = 0;
     unlink(d); unlink(r); unlink(q); rmdir(t); return ok; }
+/* Direct3D 12 also takes shaders of model 5, which hold no DXIL and which Apple's converter cannot read. They go to the
+   tool that rewrites Direct3D 11's (tools/dxone.py), with the root signature that says where their resources are. */
+static int isdxil(const uint8_t *c, uint64_t n) { if (n < 32 || memcmp(c, "DXBC", 4)) return 0; uint32_t np = RD32(c, 28); for (uint32_t i = 0; i < np && 36 + 4ull * i <= n; i++) { uint32_t o = RD32(c, 32 + 4 * i); if ((uint64_t)o + 4 <= n && !memcmp(c + o, "DXIL", 4)) return 1; } return 0; }
+static int dxbc12_now(const char *dir, const char *nm, uint64_t h0, uint64_t rh) {
+    NSString *tool = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"Contents/Helpers/dxshader"]; if (access(tool.fileSystemRepresentation, X_OK)) return 0;
+    char a[1300], b[1300], r[1300]; snprintf(b, sizeof b, "%s/out", dir); mkdir(b, 0755); snprintf(a, sizeof a, "%s/%016llx.dxc", dir, h0); snprintf(b, sizeof b, "%s/out/%s", dir, nm); snprintf(r, sizeof r, "\t%s/%016llx.rts", dir, rh);
+    return helper_ask(tool.fileSystemRepresentation, a, b, r); }
 static NSDictionary *lib12(const char *k, const void *code, uint64_t n, t12 *rs, int emu, id<MTLFunction> *fn) { /* converted function and what the converter said about it */
     uint64_t h0 = fnv(code, n), h = g12fold ? g12fold : h0; char nm[96]; snprintf(nm, 96, "%s_%016llx_%016llx%s", k, h, rs->hash, emu ? "_g" : ""); NSString *N = [NSString stringWithUTF8String:nm];
     NSDictionary *r0 = load12([g12sc stringByAppendingPathComponent:N], fn); if (r0) return r0;
@@ -310,7 +320,7 @@ static NSDictionary *lib12(const char *k, const void *code, uint64_t n, t12 *rs,
     static int said; if (said++ < 20) fprintf(stderr, "d3d12: MISSING SHADER %s (%.4s, %llu bytes)\n", nm, (char *)code, n);
     if (dir && g12fold && !g12x) { char p[1200]; FILE *f; uint64_t gh = fnv(g12gs, g12gsn); snprintf(p, 1200, "%s/%016llx.dxc", dir, gh); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(g12gs, 1, g12gsn, f); fclose(f); } snprintf(p, 1200, "%s/%016llx_%016llx_%016llx_%016llx.reqm", dir, h, h0, gh, rs->hash); if ((f = fopen(p, "wb"))) fclose(f); }
     if (dir) { char p[1200]; FILE *f; snprintf(p, 1200, "%s/%016llx.dxc", dir, h0); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(code, 1, n, f); fclose(f); } snprintf(p, 1200, "%s/%016llx.rts", dir, rs->hash); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(rs->blob, 1, rs->blobn, f); fclose(f); } if (!g12fold || g12x) { if (g12x) snprintf(p, 1200, "%s/%016llx_%016llx.reqx", dir, g12fold, rs->hash); else snprintf(p, 1200, "%s/%s_%016llx_%016llx.%s", dir, k, h, rs->hash, emu ? "reqg" : "req"); if ((f = fopen(p, "wb"))) { if (g12x) fputs(g12xt, f); fclose(f); } } }
-    if (dir && !g12fold && !g12x && conv12_now(dir, k, h0, rs->hash, emu) && (r0 = load12([lo stringByAppendingPathComponent:N], fn))) {
+    if (dir && !g12fold && !g12x && (isdxil(code, n) ? conv12_now(dir, k, h0, rs->hash, emu) : !emu && strlen(k) == 2 && strcmp(k, "pd") && dxbc12_now(dir, nm, h0, rs->hash)) && (r0 = load12([lo stringByAppendingPathComponent:N], fn))) {
         static int conv; if (conv++ < 20) fprintf(stderr, "d3d12: converted %s now\n", nm); return r0; }
     return nil; }
 typedef struct { t12 *rs; const void *c[8]; uint64_t n[8]; const uint32_t *blend; uint32_t mask; const uint32_t *rast, *ds; const uint8_t *il; uint32_t nil_, topo, nrt; const uint32_t *fmts; uint32_t dsv, samples; const uint32_t *so; } pdesc; /* VS PS DS HS GS CS */

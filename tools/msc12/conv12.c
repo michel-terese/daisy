@@ -12,6 +12,8 @@
 #include <sys/stat.h>
 static uint8_t *rd(const char *p, size_t *n) { FILE *f = fopen(p, "rb"); if (!f) return 0; fseek(f, 0, 2); *n = ftell(f); rewind(f); uint8_t *b = malloc(*n + 1); fread(b, 1, *n, f); fclose(f); return b; }
 static void wr(const char *p, const void *b, size_t n) { char t[1200]; snprintf(t, 1200, "%s.tmp", p); FILE *f = fopen(t, "wb"); if (!f) return; fwrite(b, 1, n, f); fclose(f); rename(t, p); }
+/* a shader of model 5 holds no DXIL, and the converter crashes on it, which would lose the requests after it: dxone.py takes those */
+static int dxil(const uint8_t *b, size_t n) { if (n < 32 || memcmp(b, "DXBC", 4)) return 0; uint32_t np = *(uint32_t *)(b + 28); for (uint32_t i = 0; i < np && 36 + 4ull * i <= n; i++) { uint32_t o = *(uint32_t *)(b + 32 + 4 * i); if ((uint64_t)o + 4 <= n && !memcmp(b + o, "DXIL", 4)) return 1; } return 0; }
 int main(int c, char **v) {
     DIR *d = opendir(v[1]); struct dirent *e; int ok = 0, bad = 0, had = 0; if (!d) return 1; mkdir(v[2], 0755);
     while ((e = readdir(d))) {
@@ -19,6 +21,7 @@ int main(int c, char **v) {
         char nm[256], k[8], sh[32], rs[32], p[1200]; snprintf(nm, 256, "%.*s%s", (int)(x - e->d_name), e->d_name, emu ? "_g" : ""); if (sscanf(nm, "%4[a-z0-9]_%16[0-9a-f]_%16[0-9a-f]", k, sh, rs) != 3) continue;
         snprintf(p, 1200, "%s/%s.metallib", v[2], nm); struct stat st; if (!stat(p, &st)) { had++; continue; }
         size_t n, m; snprintf(p, 1200, "%s/%s.dxc", v[1], sh); uint8_t *b = rd(p, &n); snprintf(p, 1200, "%s/%s.rts", v[1], rs); uint8_t *r = rd(p, &m); if (!b || !r) { printf("%s: no input\n", nm); bad++; continue; }
+        if (!dxil(b, n)) { printf("%s: no DXIL\n", nm); bad++; free(b); free(r); continue; }
         IRError *er = 0; IRVersionedRootSignatureDescriptor *rd_ = IRVersionedRootSignatureDescriptorCreateFromBlob(r, m, &er);
         if (!rd_) { printf("%s: root signature %d\n", nm, er ? IRErrorGetCode(er) : -1); bad++; continue; }
         IRRootParameter1 xp[96]; if (!strcmp(k, "vx")) { /* merged stages: the hidden buffers come after the game's own root parameters */
