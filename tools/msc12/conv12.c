@@ -1,6 +1,10 @@
 /* conv12 <in dir> <out dir>: every <kind>_<shader>_<root>.req in <in> becomes <out>/<name>.metallib + .json (Apple's converter; run once, at build).
    <in>: <shader>.dxc (DXIL container), <root>.rts (root signature). Emulation requests (geometry/tessellation) are .reqg: the vertex shader is built for it. */
+#if __has_include(<metal_irconverter/metal_irconverter.h>)
 #include <metal_irconverter/metal_irconverter.h>
+#else
+#include "irdecl.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
