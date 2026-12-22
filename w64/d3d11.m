@@ -482,7 +482,7 @@ static WINAPI64 uint32_t d_adapter(obj *t, obj **o) { obj *f = fac(); c_release(
 static WINAPI64 uint32_t d_parent(obj *t, const void *iid, obj **o) { *o = fac(); return 0; }
 W64ADDR(IDXGIDevice1, GetAdapter, d_adapter) W64ADDR(IDXGIAdapter1, GetParent, d_parent) W64ADDR(IDXGIDevice1, SetMaximumFrameLatency, c_zero)
 /* ---- swap chain: the back buffer is an ordinary texture, copied to the window's drawable by Present */
-NSView *w64_view(void *);
+NSView *w64_view(void *); void w64_realize(void *);
 struct t12; static uint32_t present12(obj *s, uint32_t sync, uint32_t fl); static void sw12_make(obj *s, struct t12 *q, uint32_t n); static void swbufs(obj *s); static void sw12_count(obj *s, uint32_t n); static void *sw12_buf(obj *s, uint32_t i); static int is12(void *dev);
 /* a 0 width or height means "the window's size". Take the size the program gave its window first: the Mac view may not
    be laid out yet and must not be read off the main thread. A 0 x 0 back buffer made SDL drop Direct3D 11 in 3 of 4
@@ -494,7 +494,7 @@ static void swsize(void *hwnd, uint32_t *w, uint32_t *h) {
         if (!*w) *w = z.width; if (!*h) *h = z.height; }
     if (!*w) *w = 1; if (!*h) *h = 1; }
 static obj *mkswap(const uint32_t *d) { /* DXGI_SWAP_CHAIN_DESC: w h refresh(2) fmt order scaling samples qual usage bufs pad hwnd(8) windowed effect flags */
-    obj *s = mk(K_SWAP, "IDXGISwapChain1", "IDXGIObject IDXGIDeviceSubObject IDXGISwapChain"); memcpy(s->st, d, 72); void *h = *(void **)(d + 12); NSView *v = w64_view(h); uint32_t aw = s->st[0], ah = s->st[1]; swsize(h, &s->st[0], &s->st[1]);
+    obj *s = mk(K_SWAP, "IDXGISwapChain1", "IDXGIObject IDXGIDeviceSubObject IDXGISwapChain"); memcpy(s->st, d, 72); void *h = *(void **)(d + 12); w64_realize(h); /* a window still hidden may have no view yet */ NSView *v = w64_view(h); uint32_t aw = s->st[0], ah = s->st[1]; swsize(h, &s->st[0], &s->st[1]);
     fprintf(stderr, "d3d11: swap chain %ux%u (asked %ux%u), format %u, view %s\n", s->st[0], s->st[1], aw, ah, s->st[4], v ? "ok" : "MISSING");
     s->layer = [CAMetalLayer layer]; s->layer.device = g_dev; s->layer.pixelFormat = MTLPixelFormatBGRA8Unorm; s->layer.framebufferOnly = NO; s->layer.drawableSize = CGSizeMake(s->st[0], s->st[1]); s->layer.frame = v.bounds; s->layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable; CAMetalLayer *ly = [s->layer retain]; __block NSWindow *wn = nil; void (^at)(void) = ^{ [CATransaction begin]; [CATransaction setDisableActions:YES];
         /* the game's layer sits on top of the window's own layer, filling it: replacing the layer of a layer-backed view is

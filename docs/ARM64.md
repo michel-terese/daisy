@@ -167,6 +167,9 @@ render target).
 message is sent; `tests/w64/curthread.py <work>` asks about a thread by `GetCurrentThread`'s handle. Like `fibers.py`, they need no
 Windows compiler: clang assembles the code and the test writes the .exe.
 
+`tests/w64/hiddenwin.py <work>` gives a window made hidden on a second thread its swap chain before showing it. Such a
+window has no Mac window until it is shown or Direct3D asks for its view (`w64_realize`).
+
 `tests/arm64/diff.sh <32-bit exe dir> <work> <64-bit exe dir>` converts each program through both paths on an Apple
 silicon Mac, runs both (x86-64 under Rosetta), and requires identical output; `con32.c` built natively is a third
 answer, and a deliberately changed line must be caught. Programs named `win*` open a window and are skipped unless

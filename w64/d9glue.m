@@ -14,7 +14,7 @@
 typedef pe2_fn d9_fn;
 void *w64_native_fn(const char *dll, const char *name);
 void *w64_proc_or_missing(const char *dll, const char *name);
-NSView *w64_view(void *h);
+NSView *w64_view(void *h); void w64_realize(void *h);
 void w64_client_size(void *p, int *a, int *b);
 
 static uint64_t no_body(const uint64_t *a) { (void)a; return 0x80004001u; /* E_NOTIMPL */ }
@@ -87,6 +87,7 @@ void *com_new(uint32_t vtbl, uint32_t size) {
 }
 
 CAMetalLayer *pe2_window_layer(gp h) {
+    w64_realize((void *)(uintptr_t)h);   /* a window still hidden may have no view yet */
     NSView *v = w64_view((void *)(uintptr_t)h); if (!v) return nil;
     CAMetalLayer *ly = [CAMetalLayer layer];
     void (^at)(void) = ^{ ly.frame = v.bounds; ly.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
