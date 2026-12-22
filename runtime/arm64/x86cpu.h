@@ -17,6 +17,16 @@
 typedef union { uint8_t b[16]; uint16_t w[8]; uint32_t d[4]; uint64_t q[2]; float f[4]; double g[2];
                 int8_t sb[16]; int16_t sw[8]; int32_t sd[4]; int64_t sq[2]; } xmm_t;
 
+/* An xmm_t as a vector, for the packed integer instructions, one operation each: written lane by lane, inside a longer
+   piece of code, they went through general registers and every lane cost several instructions. Not members of the union:
+   packed doubles, which are computed one by one (sse_fix), would then be taken out of a vector each time. */
+#define XV(t, n) typedef t n __attribute__((vector_size(16), aligned(8), may_alias));
+XV(uint8_t, xv_b) XV(uint16_t, xv_w) XV(uint32_t, xv_d) XV(uint64_t, xv_q) XV(int8_t, xv_sb) XV(int16_t, xv_sw) XV(int32_t, xv_sd) XV(int64_t, xv_sq)
+#undef XV
+typedef int32_t xv_sd8 __attribute__((vector_size(32)));
+typedef uint32_t xv_d8 __attribute__((vector_size(32)));
+#define VEC(t, x) (*(xv_##t *)&(x))
+
 /* F16C (vcvtph2ps, vcvtps2ph): four half precision values packed in 64 bits, to and from single precision. rc is
    MXCSR.RC: 0 nearest even, 1 down, 2 up, 3 toward zero. A signalling NaN comes out quiet with the top of its payload.
    tests/arm64/f16c.py checks both versions over every input. */
