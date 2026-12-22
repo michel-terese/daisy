@@ -13,7 +13,7 @@ typedef struct t12 { void **vt; int ref, kind; const char *iface, *also; pthread
     /* resource */ id<MTLBuffer> buf; id<MTLTexture> tex; uint8_t desc[56]; uint32_t heap; uint64_t va; NSMutableDictionary *views; struct t12 *pheap, *twin, *hold; uint64_t poff;
     /* heaps */ slot *slots; uint32_t nslots, hflags, htype;
     /* queue, list */ uint32_t ltype; id<MTLCommandBuffer> cb; id<MTLRenderCommandEncoder> re; id<MTLComputeCommandEncoder> ce; id<MTLBlitCommandEncoder> be; struct lst *L;
-    /* fence */ id<MTLSharedEvent> ev; uint64_t val; struct { uint64_t v; void *h; } wait[64]; int nwait; pthread_cond_t cv;
+    /* fence */ id<MTLSharedEvent> ev; uint64_t val, top; uint32_t sent, seen; struct { uint64_t v; void *h; } wait[64]; int nwait; pthread_cond_t cv;
     /* root signature */ rparam rp[64]; int nrp; uint32_t rsize, sampoff; id<MTLBuffer> samp; uint64_t hash; void *blob; uint64_t blobn;
     /* pipeline */ struct pso12 *P; /* bundle */ NSMutableData *blog;
     /* signature */ uint32_t stride, nargs, argt[16][4]; } t12;
@@ -282,10 +282,15 @@ M(ID3D12Device, CreateDepthStencilView, void, t12 *t, t12 *r, const uint8_t *d, 
 M(ID3D12Device, CreateSampler, void, t12 *t, const uint32_t *d, slot *s) { @autoreleasepool { slot v = {0}; const float *f = (float *)d; id<MTLSamplerState> ss = samp12(d[0], d[1], d[2], d[3], d[5], d[6], f[7], f[10], f[11], f[12]); MTLResourceID id_ = ss.gpuResourceID; memcpy(v.e, &id_, 8); v.e[2] = d[4]; setslot(s, &v); } }
 /* ---- fences and queues */
 static void set_event(void *h) { WINAPI64 int (*f)(void *) = w64_native_fn("kernel32.dll", "SetEvent"); if (f && h) f(h); }
-static void fence_done(t12 *f, uint64_t v) { void *h[64]; int n = 0; pthread_mutex_lock(&f->mu); if (v > f->val) f->val = v; for (int i = 0; i < f->nwait;) if (f->wait[i].v <= f->val) { h[n++] = f->wait[i].h; f->wait[i] = f->wait[--f->nwait]; } else i++; pthread_cond_broadcast(&f->cv); pthread_mutex_unlock(&f->mu); for (int i = 0; i < n; i++) set_event(h[i]); }
-M(ID3D12Device, CreateFence, uint32_t, t12 *t, uint64_t v, uint32_t fl, const void *iid, t12 **o) { t12 *f = mk12(T_FENCE, "ID3D12Fence1", "ID3D12Object ID3D12DeviceChild ID3D12Pageable ID3D12Fence"); f->val = v; f->ev = [g_dev newSharedEvent]; f->ev.signaledValue = v; pthread_cond_init(&f->cv, 0); *o = f; return 0; }
+/* A signal sets the fence to its value, also a lower one: UNCHARTED makes a fence at the highest value there is, signals the
+   number of each picture and waits until it reads that very number. A Metal event only goes up, so a fence that goes down gets
+   a new one, for the signals and waits asked for from then on. The end of a signal can be told late, after the end of the one
+   that followed: sent and seen number them, and one that comes late no longer lowers the value. */
+static uint32_t fence_ask(t12 *f, uint64_t v, id<MTLSharedEvent> *ev) { pthread_mutex_lock(&f->mu); if (v < f->top) { [f->ev autorelease]; f->ev = [g_dev newSharedEvent]; } f->top = v; uint32_t at = ++f->sent; *ev = [[f->ev retain] autorelease]; pthread_mutex_unlock(&f->mu); return at; }
+static void fence_done(t12 *f, uint64_t v, uint32_t at) { void *h[64]; int n = 0; pthread_mutex_lock(&f->mu); int later = (int32_t)(at - f->seen) > 0; if (later) f->seen = at; if (later || v > f->val) f->val = v; for (int i = 0; i < f->nwait;) if (f->wait[i].v <= f->val) { h[n++] = f->wait[i].h; f->wait[i] = f->wait[--f->nwait]; } else i++; pthread_cond_broadcast(&f->cv); pthread_mutex_unlock(&f->mu); for (int i = 0; i < n; i++) set_event(h[i]); }
+M(ID3D12Device, CreateFence, uint32_t, t12 *t, uint64_t v, uint32_t fl, const void *iid, t12 **o) { t12 *f = mk12(T_FENCE, "ID3D12Fence1", "ID3D12Object ID3D12DeviceChild ID3D12Pageable ID3D12Fence"); f->val = f->top = v; f->ev = [g_dev newSharedEvent]; f->ev.signaledValue = v; pthread_cond_init(&f->cv, 0); *o = f; return 0; }
 M(ID3D12Fence, GetCompletedValue, uint64_t, t12 *t) { return __atomic_load_n(&t->val, __ATOMIC_ACQUIRE); }
-WINAPI64 uint32_t signal_cpu(t12 *f, uint64_t v) { pthread_mutex_lock(&f->mu); f->val = v; pthread_mutex_unlock(&f->mu); f->ev.signaledValue = v; fence_done(f, v); return 0; }
+WINAPI64 uint32_t signal_cpu(t12 *f, uint64_t v) { @autoreleasepool { id<MTLSharedEvent> e; uint32_t at = fence_ask(f, v, &e); e.signaledValue = v; fence_done(f, v, at); return 0; } }
 W64ADDR(ID3D12Fence, Signal, signal_cpu)
 M(ID3D12Fence1, GetCreationFlags, uint32_t, t12 *t) { return 0; }
 M(ID3D12Fence, SetEventOnCompletion, uint32_t, t12 *f, uint64_t v, void *h) { pthread_mutex_lock(&f->mu); if (f->val >= v) { pthread_mutex_unlock(&f->mu); set_event(h); return 0; } if (!h) { while (f->val < v) pthread_cond_wait(&f->cv, &f->mu); pthread_mutex_unlock(&f->mu); return 0; } if (f->nwait < 64) { f->wait[f->nwait].v = v; f->wait[f->nwait++].h = h; } else once12("too many waits on one fence"); pthread_mutex_unlock(&f->mu); return 0; }
@@ -304,8 +309,8 @@ static void widepend(t12 *q) { if ((!g12wpend && !g12whost) || q->ltype == 3) re
 static void wrote12(lst *L) { if (L->nwr) { pthread_mutex_lock(&g12wmu); for (tri12 *w = g12w; w; w = w->next) for (int i = 0; i < L->nwr; i++) if (w->a < L->wr[i].b && w->b > L->wr[i].a) w->pend = g12wpend = 1; pthread_mutex_unlock(&g12wmu); L->nwr = 0; } }
 static void setcommit(void) { if (!g12set) return; pthread_mutex_lock(&g12mu); if (g12setdirty) { if (@available(macOS 15, *)) [g12set commit]; g12setdirty = 0; } pthread_mutex_unlock(&g12mu); }
 M(ID3D12CommandQueue, ExecuteCommandLists, void, t12 *q, uint32_t n, t12 **l) { @autoreleasepool { setcommit(); for (uint32_t i = 0; i < n; i++) { if (!l[i]->cb) { once12("a command list was run twice"); continue; } widepend(q); endl(l[i]); if (g12gpt && g12frame == g12gpt) { lst *L = l[i]->L; char *nm = strdup(L->lab); uint32_t nd = L->ndraw, nc = L->ndisp; long fr = g12frame; [l[i]->cb addCompletedHandler:^(id<MTLCommandBuffer> b) { fprintf(stderr, "gputime %ld %.3f ms %u draws %u dispatches %s\n", fr, (b.GPUEndTime - b.GPUStartTime) * 1e3, nd, nc, nm); free(nm); }]; } if (q->ltype && l[i]->L->nwr) { g12side++; [l[i]->cb addCompletedHandler:^(id<MTLCommandBuffer> b) { g12side--; }]; } commit12(q, l[i]->cb); [l[i]->cb release]; l[i]->cb = nil; wrote12(l[i]->L); } } }
-M(ID3D12CommandQueue, Signal, uint32_t, t12 *q, t12 *f, uint64_t v) { @autoreleasepool { id<MTLCommandBuffer> cb = [g12q[qidx(q->ltype)] commandBuffer]; [cb encodeSignalEvent:f->ev value:v]; t_addref(f); [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { fence_done(f, v); t_release(f); }]; [cb commit]; return 0; } }
-M(ID3D12CommandQueue, Wait, uint32_t, t12 *q, t12 *f, uint64_t v) { @autoreleasepool { id<MTLCommandBuffer> cb = [g12q[qidx(q->ltype)] commandBuffer]; [cb encodeWaitForEvent:f->ev value:v]; [cb commit]; return 0; } }
+M(ID3D12CommandQueue, Signal, uint32_t, t12 *q, t12 *f, uint64_t v) { @autoreleasepool { id<MTLCommandBuffer> cb = [g12q[qidx(q->ltype)] commandBuffer]; id<MTLSharedEvent> e; uint32_t at = fence_ask(f, v, &e); [cb encodeSignalEvent:e value:v]; t_addref(f); [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { fence_done(f, v, at); t_release(f); }]; [cb commit]; return 0; } }
+M(ID3D12CommandQueue, Wait, uint32_t, t12 *q, t12 *f, uint64_t v) { @autoreleasepool { id<MTLCommandBuffer> cb = [g12q[qidx(q->ltype)] commandBuffer]; pthread_mutex_lock(&f->mu); id<MTLSharedEvent> e = [[f->ev retain] autorelease]; pthread_mutex_unlock(&f->mu); [cb encodeWaitForEvent:e value:v]; [cb commit]; return 0; } }
 /* ---- pipelines */
 static uint64_t g12fold; static const void *g12gs; static uint64_t g12gsn; /* a geometry shader folded into the vertex shader at build (tools/gsmerge.py) */
 static int g12x; static char g12xt[4096]; /* stages merged into one vertex shader (tools/stagemerge.py) */
