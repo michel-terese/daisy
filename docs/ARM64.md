@@ -156,6 +156,10 @@ fibers, callbacks, floating point through natives), and `win.c` as `win32.exe`/`
 GDI drawn into a memory bitmap and read back, BitBlt and StretchBlt, a Direct3D 9 clear and triangle read back from the
 render target).
 
+`tests/w64/bigbase.py <work>` converts a 64-bit program whose own address is inside the app made from it. An app is at
+4 GB plus a random shift, so one over about 1 GB covers 0x140000000, the usual address of a Windows program:
+`tools/daisy64.py` estimates the app's size from the code it converts and moves the program to 1 TB, with its libraries.
+
 `tests/arm64/diff.sh <32-bit exe dir> <work> <64-bit exe dir>` converts each program through both paths on an Apple
 silicon Mac, runs both (x86-64 under Rosetta), and requires identical output; `con32.c` built natively is a third
 answer, and a deliberately changed line must be caught. Programs named `win*` open a window and are skipped unless
