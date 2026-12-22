@@ -709,7 +709,7 @@ K(UnregisterWait, int, void *h) { return 1; }   /* RegisterWaitForSingleObject r
 K(CompareStringA, int, uint32_t l, uint32_t f, const char *a, int n, const char *b, int m) { int la = n < 0 ? (int)strlen(a) : n, lb = m < 0 ? (int)strlen(b) : m, k = la < lb ? la : lb, r = f & 1 ? strncasecmp(a, b, k) : strncmp(a, b, k); if (!r) r = la - lb; return r < 0 ? 1 : r > 0 ? 3 : 2; }
 
 /* ---- third group */
-/* fiber-local storage: per thread, in a block the thread block points to (FlsData, +0x17c8), so the values are still
+/* fiber-local storage, in a block the thread block points to (FlsData, +0x17c8) and SwitchToFiber changes (gap.c), so the values are still
    there when the thread ends; each slot's callback then runs with its value, as on Windows (a C runtime frees its
    per-thread data there; nothing ran before) */
 static void *g_flsf[128]; static uint8_t g_flsu[128];
@@ -725,7 +725,9 @@ int w64_tid_state(uint32_t tid) { int r = -1; pthread_mutex_lock(&g_thm);
     for (int i = 0; i < 1024 && r < 0; i++) if (g_th[i] && g_th[i]->tid == tid) r = !g_th[i]->done;
     for (int i = 0; i < 256 && r < 0; i++) if (g_deadt[i] && g_deadt[i] == tid) r = 0;
     pthread_mutex_unlock(&g_thm); return r; }
-void w64_k32_thread_end(void) { uint32_t me = *(uint32_t *)(w64_teb() + 0x48); pthread_mutex_lock(&g_thm); g_deadt[g_deadn++ % 256] = me; pthread_mutex_unlock(&g_thm); void **v = flsv(0); if (v) { for (int i = 0; i < 128; i++) if (g_flsu[i] && g_flsf[i] && v[i]) { void *x = v[i]; v[i] = 0; ((WINAPI64 void (*)(void *))A64_FN(g_flsf[i]))(x); } free(v); *(void ***)(w64_teb() + 0x17c8) = 0; } mutex_abandon(); }
+/* a thread or a fiber is over: each of its values goes to the function FlsAlloc was given for it */
+void w64_fls_end(void **v) { if (!v) return; for (int i = 0; i < 128; i++) if (g_flsu[i] && g_flsf[i] && v[i]) { void *x = v[i]; v[i] = 0; ((WINAPI64 void (*)(void *))A64_FN(g_flsf[i]))(x); } free(v); }
+void w64_k32_thread_end(void) { uint32_t me = *(uint32_t *)(w64_teb() + 0x48); pthread_mutex_lock(&g_thm); g_deadt[g_deadn++ % 256] = me; pthread_mutex_unlock(&g_thm); void **v = flsv(0); w64_fls_end(v); if (v) *(void ***)(w64_teb() + 0x17c8) = 0; mutex_abandon(); }
 K(GetACP, uint32_t, void) { return 65001; }
 K(GetOEMCP, uint32_t, void) { return 65001; }
 K(GetConsoleCP, uint32_t, void) { return 65001; }

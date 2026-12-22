@@ -21,7 +21,7 @@ void *w64_native_fn(const char *, const char *); void w64_tend(uint32_t); uint64
 #define RET(D, n, v) W64(D, n, uint64_t, void) { return v; }
 static int wl(const uint16_t *s) { int n = 0; while (s[n]) n++; return n; }
 /* ---- fibers: each has its own stack; the switch saves what a Windows call must keep */
-typedef struct fib { void *sp, *base, *lo, *hi; H void (*f)(void *); void *arg; uint64_t seh; } fib;
+typedef struct fib { void *sp, *base, *lo, *hi; H void (*f)(void *); void *arg; uint64_t seh; void **fls; } fib;
 void w64_fib_switch(void **save, void *to);
 #if W64_LIFTED
 /* a fiber is a saved register file of the program's (w64/a64glue.c): the switch swaps it, no host stack changes */
@@ -52,8 +52,9 @@ K(CreateFiber, void *, uint64_t n, void *fn, void *a) { if (n < 1 << 18) n = 1 <
 #endif
     return f; }
 K(CreateFiberEx, void *, uint64_t c, uint64_t n, uint32_t fl, void *fn, void *a) { return w_KERNEL32_CreateFiber(n ? n : c, fn, a); }
-K(DeleteFiber, void, fib *f) { if (f == CURF) { w64_tend(0); pthread_exit(0); } free(f->base); free(f); }
-K(SwitchToFiber, void, fib *f) { fib *c = CURF; if (c == f) return; CURF = f; uint8_t *t = w64_teb(); memcpy(t + 8, &f->hi, 8); memcpy(t + 16, &f->lo, 8); w64_fib_switch(&c->sp, f->sp); }
+void w64_fls_end(void **v);   /* k32.c */
+K(DeleteFiber, void, fib *f) { if (f == CURF) { w64_tend(0); pthread_exit(0); } w64_fls_end(f->fls); free(f->base); free(f); }
+K(SwitchToFiber, void, fib *f) { fib *c = CURF; if (c == f) return; CURF = f; uint8_t *t = w64_teb(); memcpy(t + 8, &f->hi, 8); memcpy(t + 16, &f->lo, 8); /* fiber-local storage follows the fiber to the thread that runs it */ memcpy(&c->fls, t + 0x17c8, 8); memcpy(t + 0x17c8, &f->fls, 8); f->fls = 0; w64_fib_switch(&c->sp, f->sp); }
 K(IsThreadAFiber, int, void) { return CURF != 0; }
 /* ---- processors and memory */
 static int ncpu(void) { int n = 1; size_t z = sizeof n; sysctlbyname("hw.logicalcpu", &n, &z, 0, 0); return n > 64 ? 64 : n; }

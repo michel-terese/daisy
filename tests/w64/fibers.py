@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """fibers.py <work folder>: a fiber made on one thread and run on two others in turn (arm64). Each time it runs it has to
-see the thread it is on: its id at gs:[0x48], and the block itself at gs:[0x30]. The program ends with 42, or with the
+see the thread it is on, by its id at gs:[0x48] and the block itself at gs:[0x30], and still have the fiber-local value
+it stored the first time, which the threads that run it do not see. The program ends with 42, or with the
 number of a check that failed."""
 import os, struct, subprocess, sys
 HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -13,12 +14,13 @@ def program(code, data, imports):
         tables += f'La{k}: ' + ''.join(f'.quad {at("Ln" + f)}\n' for f in fns) + f'.quad 0\nLt{k}: ' + ''.join(f'Li{f}: .quad {at("Ln" + f)}\n' for f in fns) + '.quad 0\n'
         names += ''.join(f'Ln{f}: .short 0\n .asciz "{f}"\n' for f in fns)
     return 'LS:\n' + code + ' .org 0x1000\n' + t + '.zero 20\n' + tables + data + names
-IMPORTS = {'KERNEL32.dll': 'ConvertThreadToFiber CreateFiber SwitchToFiber CreateThread WaitForSingleObject GetCurrentThreadId ExitProcess'.split()}
-DATA = 'Ljob: .quad 0\nLback: .quad 0\nLbad: .long 0\nLruns: .long 0\n'
+IMPORTS = {'KERNEL32.dll': 'ConvertThreadToFiber CreateFiber SwitchToFiber CreateThread WaitForSingleObject GetCurrentThreadId ExitProcess FlsAlloc FlsSetValue FlsGetValue'.split()}
+DATA = 'Ljob: .quad 0\nLback: .quad 0\nLbad: .long 0\nLruns: .long 0\nLslot: .quad 0\n'
 CODE = '''
  sub $56, %rsp
  xor %ecx, %ecx\n call *LiConvertThreadToFiber(%rip)
  xor %ecx, %ecx\n lea Lfiber(%rip), %rdx\n xor %r8d, %r8d\n call *LiCreateFiber(%rip)\n mov %rax, Ljob(%rip)
+ xor %ecx, %ecx\n call *LiFlsAlloc(%rip)\n mov %eax, Lslot(%rip)
  mov $2, %ebx
 1: xor %ecx, %ecx\n xor %edx, %edx\n lea Lworker(%rip), %r8\n xor %r9d, %r9d\n mov %r9, 32(%rsp)\n mov %r9, 40(%rsp)\n call *LiCreateThread(%rip)
  mov %rax, %rcx\n mov $-1, %edx\n call *LiWaitForSingleObject(%rip)
@@ -30,10 +32,13 @@ Lworker: push %rbx\n sub $32, %rsp
  xor %ecx, %ecx\n call *LiConvertThreadToFiber(%rip)\n mov %rax, Lback(%rip)
  mov Ljob(%rip), %rcx\n call *LiSwitchToFiber(%rip)
  mov Ljob(%rip), %rcx\n call *LiSwitchToFiber(%rip)
- xor %eax, %eax\n add $32, %rsp\n pop %rbx\n ret
+ mov Lslot(%rip), %ecx\n call *LiFlsGetValue(%rip)\n test %rax, %rax\n je 1f\n movl $5, Lbad(%rip)
+1: xor %eax, %eax\n add $32, %rsp\n pop %rbx\n ret
  .p2align 4
 Lfiber: sub $40, %rsp
-1: incl Lruns(%rip)
+ mov Lslot(%rip), %ecx\n mov $77, %edx\n call *LiFlsSetValue(%rip)
+1: mov Lslot(%rip), %ecx\n call *LiFlsGetValue(%rip)\n cmp $77, %rax\n je 2f\n movl $4, Lbad(%rip)
+2: incl Lruns(%rip)
  call *LiGetCurrentThreadId(%rip)
  cmp %gs:0x48, %eax\n je 2f\n movl $1, Lbad(%rip)
 2: mov %gs:0x30, %rcx\n cmp 0x48(%rcx), %eax\n je 3f\n movl $2, Lbad(%rip)
