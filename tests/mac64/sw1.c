@@ -6,7 +6,7 @@
    instructions and never jumped through (its entries are the offsets of data that sits in the code). */
 #include <stdio.h>
 #ifdef __x86_64__
-long sw_reg(long i, long n); long sw_slot(long i, long n); long sw_range(long i, long n); long sw_data(long i); long sw_other(long i, long (*f)(long));
+long sw_reg(long i, long n); long sw_slot(long i, long n); long sw_range(long i, long n); long sw_data(long i); long sw_other(long i, long (*f)(long)); long sw_near(long i, long (*f)(long)); long sw_late(long i);
 #define BODY(n, next) \
     "L" n "0: leaq 1(%rax,%rax,2), %rax\n" "L" n "3: leaq 2(%rax,%rax,2), %rax\n" "L" n "2: leaq 3(%rax,%rax,2), %rax\n" "L" n "1: leaq 4(%rax,%rax,2), %rax\n" \
     "decq %rsi\n jne " next "\n"
@@ -25,11 +25,16 @@ __asm__(".text\n"
     "movq -24(%rbp), %rdi\n leaq _tab4_range(%rip), %rcx\n movslq (%rcx,%rdi,4), %rdx\n addq %rcx, %rdx\n movq %rdx, %r11\nLrange_again: movq %rsi, %rdi\n andl $3, %edi\n"
     "leaq _tab4_inner(%rip), %rcx\n movslq (%rcx,%rdi,4), %rdx\n addq %rcx, %rdx\n jmpq *%rdx\nLinner0: incq %rax\nLinner3: xorq $9, %rax\nLinner2: incq %rax\nLinner1: movq %r11, %r8\n jmpq *%r8\n"
     BODY("range", "Lrange_again") "Lrange_out: addq $32, %rsp\n popq %rbp\n retq\n" TABLE("range") TABLE("inner")
-    /* the same reads for data: the sum is an address to load from; the register is written again before a jump. (The jump
-       is kept away from the read: within 12 instructions of one, jump_tables takes any table for the jump's) */
+    /* the same reads for data: the sum is an address to load from; the register is written again before a jump, far
+       from the read (sw_other) or right after it (sw_near) */
     ".globl _sw_data\n_sw_data: andl $3, %edi\n leaq _not4_data(%rip), %rcx\n movslq (%rcx,%rdi,4), %rax\n addq %rcx, %rax\n movzbl (%rax), %eax\n retq\n"
     "Ldata0: .byte 0x11\nLdata1: .byte 0x0f\nLdata2: .byte 0x0b\nLdata3: .byte 0x66\n .p2align 4, 0x90\n"
     ".globl _sw_other\n_sw_other: andl $3, %edi\n leaq _not4_data(%rip), %rcx\n movslq (%rcx,%rdi,4), %rax\n addq %rcx, %rax\n movzbl (%rax), %edi\n .rept 6\n incq %rdi\n decq %rdi\n .endr\n movq %rsi, %rax\n jmpq *%rax\n"
+    ".globl _sw_near\n_sw_near: andl $3, %edi\n leaq _not4_data(%rip), %rcx\n movslq (%rcx,%rdi,4), %rax\n addq %rcx, %rax\n movzbl (%rax), %edi\n"
+    "movq %rsi, %rax\n jmpq *%rax\n"
+    /* a switch whose base register already holds another table when it jumps */
+    ".globl _sw_late\n_sw_late: andl $3, %edi\n leaq _tab4_late(%rip), %rcx\n movslq (%rcx,%rdi,4), %rdx\n addq %rcx, %rdx\n leaq _not4_data(%rip), %rcx\n"
+    "xorl %eax, %eax\n jmpq *%rdx\nLlate0: incq %rax\nLlate3: incq %rax\nLlate2: incq %rax\nLlate1: movslq (%rcx,%rax,4), %rax\n movzbl (%rcx,%rax), %eax\n retq\n" TABLE("late")
     ".section __TEXT,__const\n .p2align 2\n .globl _not4_data\n_not4_data: .long Ldata0-_not4_data, Ldata1-_not4_data, Ldata2-_not4_data, Ldata3-_not4_data\n .text\n");
 #else
 static long body(long i, long a) {
@@ -45,11 +50,13 @@ static long sw_range(long i, long n) {
 }
 static long sw_data(long i) { static const unsigned char d[] = {0x11, 0x0f, 0x0b, 0x66}; return d[i & 3]; }
 static long sw_other(long i, long (*f)(long)) { return f(sw_data(i)); }
+static long sw_near(long i, long (*f)(long)) { return f(sw_data(i)); }
+static long sw_late(long i) { return sw_data((i + 3) & 3); }
 #endif
 static long twice(long x) { return 2 * x; }
 int main(void) {
     for (long i = 0; i < 6; i++)
         for (long n = 1; n < 10; n += 4) printf("%ld x%ld: %ld %ld %ld\n", i, n, sw_reg(i, n), sw_slot(i, n), sw_range(i, n));
-    for (long i = 0; i < 4; i++) printf("data %ld: %ld %ld\n", i, sw_data(i), sw_other(i, twice));
+    for (long i = 0; i < 4; i++) printf("data %ld: %ld %ld %ld %ld\n", i, sw_data(i), sw_other(i, twice), sw_near(i, twice), sw_late(i));
     return 0;
 }

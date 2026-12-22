@@ -2235,6 +2235,56 @@ def reg_family(name):
     return 'r' + n if n in ('si', 'di', 'bp', 'sp') and re.fullmatch(r'[re]?(si|di|bp|sp)l?', name) else name
 
 
+def reg_of(i, rg): return reg_family(i.reg_name(rg)) if rg else ''
+
+
+def stack_slot(i, o):
+    """a stack slot, as (base register, displacement), or None"""
+    if o.type == X.X86_OP_MEM and not o.mem.index and reg_of(i, o.mem.base) in ('rbp', 'rsp'): return reg_of(i, o.mem.base), o.mem.disp
+
+
+def regs_written(i): return {reg_of(i, w) for w in i.regs_access()[1]}
+
+
+def jumps_taking(ins, base, jump_cases, r, rel):
+    """the indirect jumps that take the sum of the table entry read at r and the address rel, which the register the
+    table is read through holds, followed over every path and copy, stack slots included. msvc often loads rel again,
+    into another register, for the sum. jump_cases: the cases already known of other jumps"""
+    REG, IMM, fam, slot = X.X86_OP_REG, X.X86_OP_IMM, reg_of, stack_slot
+    i = ins[r]; reg = fam(i, i.operands[0].reg)
+    # a state: where, the registers that hold rel (None once it is added), and where the entry or the sum is
+    work, seen, jumps = [(r + i.size, frozenset({fam(i, i.operands[1].mem.base)} - {reg}), reg)], set(), set()
+    while work and len(seen) < 50000:
+        st = work.pop()
+        if st in seen or st[0] not in ins: continue
+        seen.add(st); a, rels, loc = st; i = ins[a]; m, o = i.mnemonic, i.operands; f = flow_mn(m); nxt = a + i.size
+        here = lambda x: x.type == REG and fam(i, x.reg) == loc or loc == slot(i, x)
+        if f in ('jmp', 'call', 'ret') or f in JCC or f in LOOPS or f in ('jrcxz', 'jecxz'):
+            if f == 'jmp' and o[0].type != IMM:
+                if rels is None and here(o[0]): jumps.add(a)
+                else: work += [(t, rels, loc) for t in jump_cases.get(a, ())]
+                continue
+            if f == 'ret' or f == 'call' and loc in VOLATILE64: continue
+            if f == 'call' and rels: rels -= VOLATILE64
+            if f != 'call': work.append((o[0].imm - base, rels, loc))
+            if f != 'jmp': work.append((nxt, rels, loc))
+            continue
+        w = regs_written(i)
+        if rels is not None:
+            two = {fam(i, o[0].reg), fam(i, o[1].reg)} if m == 'add' and o[0].type == o[1].type == REG else \
+                  {fam(i, o[1].mem.base), fam(i, o[1].mem.index)} if m == 'lea' and o[1].mem.scale == 1 and not o[1].mem.disp else ()
+            if len(two) == 2 and loc in two and two - {loc} <= rels: work.append((nxt, None, fam(i, o[0].reg)))
+            rels -= w
+            if m == 'lea' and o[1].mem.base == X.X86_REG_RIP and nxt + o[1].mem.disp == rel: rels |= w
+        if m == 'mov' and o[0].size == 8 and here(o[1]):
+            to = fam(i, o[0].reg) if o[0].type == REG else slot(i, o[0])
+            if to: work.append((nxt, None if rels is None else rels - {to}, to))
+        if (loc[0] if isinstance(loc, tuple) else loc) in w: continue
+        if o and m not in ('cmp', 'test') and slot(i, o[0]) == loc: continue
+        work.append((nxt, rels, loc))
+    return jumps
+
+
 class Disc64:
     """Code discovery for a 64-bit PE: the function table (.pdata) gives every function that has unwind data, and its
     whole range is decoded (switch case blocks included, which no recursive descent reaches); the entry point, the
@@ -2600,6 +2650,7 @@ class Disc64:
                 elif load is None and b.mnemonic in ('movsxd', 'mov') and len(ops) == 2 and ops[1].type == X.X86_OP_MEM \
                         and ops[1].mem.scale == 4 and ops[1].size == 4 and ops[1].mem.index:
                     load = (ops[1].mem.base, ops[1].mem.index, ops[1].mem.disp, b.mnemonic, b)
+                    lea = {}   # the table's base is what its register held at the read, not what it was given since
                 elif load and bound is None and b.mnemonic == 'cmp' and ops[1].type == X.X86_OP_IMM:
                     bound = ops[1].imm + 1
                 if b.mnemonic in ('ret', 'call') or (flow_mn(b.mnemonic) == 'jmp' and b is not i): break
@@ -2627,7 +2678,7 @@ class Disc64:
                     pb = struct.unpack_from('<I', pe.img, q)[0]
                     if not pb < f0[0]: break
                     f0 = (pb, f0[1])
-                for j in range(k - 1, -1, -1):
+                for j in range(at[load[4].address - base] - 1, -1, -1):
                     q = ins[order[j]]
                     if f0 and order[j] < f0[0]: break
                     if not f0 and k - j > 400: break
@@ -2635,6 +2686,8 @@ class Disc64:
                             and q.operands[1].mem.base == X.X86_REG_RIP:
                         lea[load[0]] = q.address + q.size + q.operands[1].mem.disp - base; break
             if not load or load[0] not in lea: continue
+            # a table of offsets to data can be read just before a jump that has nothing to do with it
+            if r not in jumps_taking(ins, base, self.jump_cases, load[4].address - base, lea[load[0]]): continue
             if bound is None:
                 # no compare guards it when the index can only be small: CPython's opcode switch (python312.dll) indexes
                 # its 256-entry table with movzx ecx, bl. The last write of the index register sets the length; without
@@ -2668,17 +2721,12 @@ class Disc64:
         loop does not change is read once before it (clang, SDL2's unrolled blitters), and the address waits in a
         register or, when none is free, in a stack slot:
            lea rB, [rip + T]; movsxd rX, dword ptr [rB + rI*4]; add rX, rB; mov [rbp - S], rX; ... jmp [rbp - S]
-        A table of offsets to data is read with the same instructions, so a table counts only when the sum is followed,
-        over every path and copy, to an indirect jump."""
+        A table of offsets to data is read with the same instructions, so a table counts only when an indirect jump takes
+        its sum (jumps_taking)."""
         ins, img, base = self.insns, self.pe.img, self.pe.base
         REG, MEM, IMM, RIP = X.X86_OP_REG, X.X86_OP_MEM, X.X86_OP_IMM, X.X86_REG_RIP
-        fam = lambda i, rg: reg_family(i.reg_name(rg)) if rg else ''
+        fam, slot, written = reg_of, stack_slot, regs_written
         out = set()
-
-        def slot(i, o):   # a stack slot, as (base register, displacement)
-            if o.type == MEM and not o.mem.index and fam(i, o.mem.base) in ('rbp', 'rsp'): return fam(i, o.mem.base), o.mem.disp
-
-        def written(i): return {fam(i, w) for w in i.regs_access()[1]}
 
         def chain(r):
             # the instructions from the function's start to r, in step: the sweep also decoded the tables, whose bytes
@@ -2721,36 +2769,6 @@ class Disc64:
             return {ins[a].operands[0].imm - base for a in own if (flow_mn(ins[a].mnemonic) in JCC or flow_mn(ins[a].mnemonic) == 'jmp')
                     and ins[a].operands[0].type == IMM}
 
-        def jump_of(r, reg, rb):
-            # the indirect jumps that take the sum of reg (the entry loaded at r) and rb (what the entries are relative to)
-            work, seen, jumps = [(r + ins[r].size, False, reg)], set(), set()
-            while work and len(seen) < 50000:
-                st = work.pop()
-                if st in seen or st[0] not in ins: continue
-                seen.add(st); a, full, loc = st; i = ins[a]; m, o = i.mnemonic, i.operands; f = flow_mn(m); nxt = a + i.size
-                here = lambda x: x.type == REG and fam(i, x.reg) == loc or loc == slot(i, x)
-                if f in ('jmp', 'call', 'ret') or f in JCC or f in LOOPS or f in ('jrcxz', 'jecxz'):
-                    if f == 'jmp' and o[0].type != IMM:
-                        if full and here(o[0]): jumps.add(a)
-                        else: work += [(t, full, loc) for t in self.jump_cases.get(a, ())]
-                        continue
-                    if f == 'ret' or f == 'call' and (loc in VOLATILE64 or not full and rb in VOLATILE64): continue
-                    if f != 'call': work.append((o[0].imm - base, full, loc))
-                    if f != 'jmp': work.append((nxt, full, loc))
-                    continue
-                if not full and m == 'add' and o[0].type == o[1].type == REG and {fam(i, o[0].reg), fam(i, o[1].reg)} == {loc, rb}:
-                    work.append((nxt, True, fam(i, o[0].reg))); continue
-                if not full and m == 'lea' and {fam(i, o[1].mem.base), fam(i, o[1].mem.index)} == {loc, rb} and o[1].mem.scale == 1 and not o[1].mem.disp:
-                    work.append((nxt, True, fam(i, o[0].reg)))
-                if m == 'mov' and o[0].size == 8 and here(o[1]):
-                    to = fam(i, o[0].reg) if o[0].type == REG else slot(i, o[0])
-                    if to: work.append((nxt, full, to))
-                w = written(i)
-                if (loc[0] if isinstance(loc, tuple) else loc) in w or not full and rb in w: continue
-                if o and m not in ('cmp', 'test') and slot(i, o[0]) == loc: continue
-                work.append((nxt, full, loc))
-            return jumps
-
         for r in order:
             i = ins[r]
             if r in self.table_loads: continue
@@ -2774,7 +2792,7 @@ class Disc64:
             if i.mnemonic == 'mov' and rel: continue
             tab = rel + o[1].mem.disp
             if not self.in_code(entry(0)): continue
-            jumps = jump_of(r, fam(i, o[0].reg), rb)
+            jumps = jumps_taking(ins, base, self.jump_cases, r, rel)
             if not jumps: continue
             own, a = set(c), r
             while a < end and a in ins: own.add(a); a += ins[a].size

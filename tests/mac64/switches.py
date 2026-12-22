@@ -21,7 +21,7 @@ def arm(what, ok, got=''):
 def program(path):
     d = Disc(MachO64(path)); d.discover()
     names = re.findall(r'^([0-9a-f]+) \S _((tab|not)(\d)_\w+)$', subprocess.run(['/usr/bin/nm', path], capture_output=True, text=True, check=True).stdout, re.M)
-    arm('sw1 has its tables', len(names) == 5, names)
+    arm('sw1 has its tables', len(names) == 6, names)
     for at, name, kind, n in names:
         T, n = int(at, 16) - d.base, int(n)
         to = [T + v for v in struct.unpack_from(f'<{n + 1}i', d.img, T)]
@@ -30,10 +30,13 @@ def program(path):
         else: arm(f'{name} (negative control): offsets of data give no case', not any(found[:n]), found)
 
 
-def msvc(end):
-    """lea rdx, [image]; mov r9d, [rdx + rax*4 + table]; add r9, rdx; lea rdx, [other]; then end"""
+ADD = b'\x49\x01\xd1' + b'\x48\x8d\x15\0\1\0\0'   # add r9, rdx; lea rdx, [other]
+
+
+def msvc(end, add=ADD):
+    """lea rdx, [image]; mov r9d, [rdx + rax*4 + table]; add; then end"""
     img = bytearray(0x1200)
-    code = b'\x48\x8d\x15' + struct.pack('<i', -0x1007) + b'\x44\x8b\x8c\x82' + struct.pack('<i', 0x1100) + b'\x49\x01\xd1' + b'\x48\x8d\x15\0\1\0\0' + end
+    code = b'\x48\x8d\x15' + struct.pack('<i', -0x1007) + b'\x44\x8b\x8c\x82' + struct.pack('<i', 0x1100) + add + end
     img[0x1000:0x1030] = code.ljust(0x20, b'\x90') + b'\xc3' * 0x10
     struct.pack_into('<4I', img, 0x1100, 0x1020, 0x1024, 0x1028, 0x0a0a0a00)   # three cases, then other data
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64); md.detail = True
@@ -46,4 +49,7 @@ def msvc(end):
 program(sys.argv[1])
 got = msvc(b'\x41\xff\xe1'); arm('msvc: its register used again before jmp r9, three cases', got == {0x1020, 0x1024, 0x1028}, got)
 got = msvc(b'\x4c\x89\xc8\xc3'); arm('msvc (negative control): the sum returned, not jumped to, no case', not got, got)
+def again(to): return b'\x48\x8d\x05' + struct.pack('<i', to - 0x1016) + b'\x49\x01\xc1'   # lea rax, [to]; add r9, rax
+got = msvc(b'\x41\xff\xe1', again(0)); arm('msvc: the image loaded again into another register for the sum, three cases', got == {0x1020, 0x1024, 0x1028}, got)
+got = msvc(b'\x41\xff\xe1', again(0x40)); arm('msvc (negative control): another address added, no case', not got, got)
 print(f'switches: {failed} failed'); sys.exit(failed != 0)
