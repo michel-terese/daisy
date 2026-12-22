@@ -585,7 +585,7 @@ class Disc:
         self.code = [(lo - m.base, hi - m.base) for lo, hi in m.code]
         self.cases = set()
         D = lift_a64.Disc64
-        for name in ('in_code', 'u32', 'decode', 'jump_tables'):
+        for name in ('in_code', 'u32', 'decode', 'jump_tables', 'carried_tables'):
             setattr(self, name, getattr(D, name).__get__(self))
 
     def discover(self):

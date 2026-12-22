@@ -2222,6 +2222,19 @@ class Slim64:
         return getattr(full, name)
 
 
+VOLATILE64 = {'rax', 'rcx', 'rdx', 'r8', 'r9', 'r10', 'r11'}   # what a call may change, under Windows' rules and System V's
+
+
+def reg_family(name):
+    """the 64-bit register a register's name belongs to (r10d: r10, cl: rcx); any other name unchanged"""
+    m = re.fullmatch(r'(r\d+)[dwb]?', name)
+    if m: return m[1]
+    n = re.sub(r'^[re]', '', name)
+    if re.fullmatch(r'[abcd][xhl]', n): return f'r{n[0]}x'
+    n = n[:2]
+    return 'r' + n if n in ('si', 'di', 'bp', 'sp') and re.fullmatch(r'[re]?(si|di|bp|sp)l?', name) else name
+
+
 class Disc64:
     """Code discovery for a 64-bit PE: the function table (.pdata) gives every function that has unwind data, and its
     whole range is decoded (switch case blocks included, which no recursive descent reaches); the entry point, the
@@ -2574,6 +2587,7 @@ class Disc64:
             j = bisect.bisect_right(ents, r)
             return (ents[j - 1], ents[j] if j < len(ents) else g1) if j else None
         out = set(); self.cases = getattr(self, 'cases', set())
+        if not hasattr(self, 'jump_cases'): self.jump_cases, self.table_loads, self.first_entries = {}, set(), ents
         for r in order:
             i = ins[r]
             if flow_mn(i.mnemonic) != 'jmp' or i.operands[0].type != X.X86_OP_REG: continue
@@ -2646,6 +2660,132 @@ class Disc64:
                 v = struct.unpack_from('<i', pe.img, tab + 4 * e)[0]; t = (rel + v) & 0xffffffff
                 if not self.in_code(t) or (not bound and (not f or not f[0] <= t < f[1])): break
                 out.add(t); self.cases.add(t)
+                self.jump_cases.setdefault(r, set()).add(t); self.table_loads.add(load[4].address - base)
+        return out | self.carried_tables(order)
+
+    def carried_tables(self, order):
+        """the case targets of a switch whose address is computed away from its jump. A switch in a loop on a value the
+        loop does not change is read once before it (clang, SDL2's unrolled blitters), and the address waits in a
+        register or, when none is free, in a stack slot:
+           lea rB, [rip + T]; movsxd rX, dword ptr [rB + rI*4]; add rX, rB; mov [rbp - S], rX; ... jmp [rbp - S]
+        A table of offsets to data is read with the same instructions, so a table counts only when the sum is followed,
+        over every path and copy, to an indirect jump."""
+        ins, img, base = self.insns, self.pe.img, self.pe.base
+        REG, MEM, IMM, RIP = X.X86_OP_REG, X.X86_OP_MEM, X.X86_OP_IMM, X.X86_REG_RIP
+        fam = lambda i, rg: reg_family(i.reg_name(rg)) if rg else ''
+        out = set()
+
+        def slot(i, o):   # a stack slot, as (base register, displacement)
+            if o.type == MEM and not o.mem.index and fam(i, o.mem.base) in ('rbp', 'rsp'): return fam(i, o.mem.base), o.mem.disp
+
+        def written(i): return {fam(i, w) for w in i.regs_access()[1]}
+
+        def chain(r):
+            # the instructions from the function's start to r, in step: the sweep also decoded the tables, whose bytes
+            # can leave instructions that overlap the real ones
+            j = bisect.bisect_right(self.first_entries, r) - 1
+            for j in range(j, max(-1, j - 8), -1):
+                a, c = self.first_entries[j], []
+                while a < r and a in ins and r - a < 0x40000: c.append(a); a += ins[a].size
+                if a == r: yield c, self.first_entries[j + 1] if j + 1 < len(self.first_entries) else len(img)
+
+        def base_of(c, reg):   # the address in reg, when its last write is a lea
+            for a in reversed(c):
+                i = ins[a]
+                if i.mnemonic == 'call' and reg in VOLATILE64: return None
+                if reg not in written(i): continue
+                o = i.operands
+                return a + i.size + o[1].mem.disp if i.mnemonic == 'lea' and o[1].mem.base == RIP else None
+
+        def count(c, reg, joins):
+            # the number of cases, from the range check or mask of the index, followed back through its copies as far as
+            # one path leads here (another may bring a larger index); None when nothing there says. The width of a byte
+            # index only caps it (msvc reads a byte table first): negative
+            key, ja, nxt = reg, None, None
+            for a in reversed(c):
+                if nxt in joins: return None
+                i = ins[a]; m, o = i.mnemonic, i.operands; nxt = a
+                if flow_mn(m) in JCC: ja = {'ja': 1, 'jae': 0}.get(m); continue
+                if m in ('call', 'ret') or flow_mn(m) == 'jmp': return None
+                if m == 'cmp' and ja is not None and o[1].type == IMM and key == (slot(i, o[0]) or (o[0].type == REG and fam(i, o[0].reg))):
+                    return (o[1].imm & 0xffffffff) + ja
+                if m not in ('cmp', 'test'): ja = ja if m.startswith(('mov', 'lea')) else None
+                if key not in written(i) and not (o and slot(i, o[0]) == key and m not in ('cmp', 'test')): continue
+                if m == 'and' and o[1].type == IMM and 0 <= o[1].imm < 4096: return o[1].imm + 1
+                if m == 'movzx' and o[1].size == 1: return -256
+                if m not in ('mov', 'movsxd') or o[1].size < 4: return None
+                key = fam(i, o[1].reg) if o[1].type == REG else slot(i, o[1])
+                if not key: return None
+
+        def joins(own):   # where the direct branches of these instructions go
+            return {ins[a].operands[0].imm - base for a in own if (flow_mn(ins[a].mnemonic) in JCC or flow_mn(ins[a].mnemonic) == 'jmp')
+                    and ins[a].operands[0].type == IMM}
+
+        def jump_of(r, reg, rb):
+            # the indirect jumps that take the sum of reg (the entry loaded at r) and rb (what the entries are relative to)
+            work, seen, jumps = [(r + ins[r].size, False, reg)], set(), set()
+            while work and len(seen) < 50000:
+                st = work.pop()
+                if st in seen or st[0] not in ins: continue
+                seen.add(st); a, full, loc = st; i = ins[a]; m, o = i.mnemonic, i.operands; f = flow_mn(m); nxt = a + i.size
+                here = lambda x: x.type == REG and fam(i, x.reg) == loc or loc == slot(i, x)
+                if f in ('jmp', 'call', 'ret') or f in JCC or f in LOOPS or f in ('jrcxz', 'jecxz'):
+                    if f == 'jmp' and o[0].type != IMM:
+                        if full and here(o[0]): jumps.add(a)
+                        else: work += [(t, full, loc) for t in self.jump_cases.get(a, ())]
+                        continue
+                    if f == 'ret' or f == 'call' and (loc in VOLATILE64 or not full and rb in VOLATILE64): continue
+                    if f != 'call': work.append((o[0].imm - base, full, loc))
+                    if f != 'jmp': work.append((nxt, full, loc))
+                    continue
+                if not full and m == 'add' and o[0].type == o[1].type == REG and {fam(i, o[0].reg), fam(i, o[1].reg)} == {loc, rb}:
+                    work.append((nxt, True, fam(i, o[0].reg))); continue
+                if not full and m == 'lea' and {fam(i, o[1].mem.base), fam(i, o[1].mem.index)} == {loc, rb} and o[1].mem.scale == 1 and not o[1].mem.disp:
+                    work.append((nxt, True, fam(i, o[0].reg)))
+                if m == 'mov' and o[0].size == 8 and here(o[1]):
+                    to = fam(i, o[0].reg) if o[0].type == REG else slot(i, o[0])
+                    if to: work.append((nxt, full, to))
+                w = written(i)
+                if (loc[0] if isinstance(loc, tuple) else loc) in w or not full and rb in w: continue
+                if o and m not in ('cmp', 'test') and slot(i, o[0]) == loc: continue
+                work.append((nxt, full, loc))
+            return jumps
+
+        for r in order:
+            i = ins[r]
+            if r in self.table_loads: continue
+            if i.mnemonic == 'mov':   # (mov r32, [rB + rI*4 + disp32], told by its bytes: most instructions are a mov)
+                if i.size not in (7, 8): continue
+                b = i.bytes; b = b[1:] if b[0] & 0xf0 == 0x40 else b
+                if len(b) != 7 or b[0] != 0x8b or b[1] & 0xc7 != 0x84 or b[2] >> 6 != 2: continue
+            elif i.mnemonic != 'movsxd': continue
+            o = i.operands
+            if o[1].type != MEM or o[1].size != 4 or o[1].mem.scale != 4 or not o[1].mem.index or not o[1].mem.base \
+                    or (i.mnemonic == 'movsxd') == bool(o[1].mem.disp): continue
+            entry = lambda e: rel + struct.unpack_from('<i', img, tab + 4 * e)[0] if 0 <= tab + 4 * e <= len(img) - 4 else -1
+            if i.mnemonic == 'mov':   # msvc's entries are relative to the image: known before its lea is looked for
+                rel, tab = 0, o[1].mem.disp
+                if not self.in_code(entry(0)): continue
+            rb = fam(i, o[1].mem.base)
+            for c, end in chain(r):
+                rel = base_of(c, rb)
+                if rel is not None: break
+            else: continue
+            if i.mnemonic == 'mov' and rel: continue
+            tab = rel + o[1].mem.disp
+            if not self.in_code(entry(0)): continue
+            jumps = jump_of(r, fam(i, o[0].reg), rb)
+            if not jumps: continue
+            own, a = set(c), r
+            while a < end and a in ins: own.add(a); a += ins[a].size
+            to = joins(own); n = None if r in to else count(c, fam(i, o[1].mem.index), to)
+            for e in range(min(abs(n or 4096), 4096)):
+                t = entry(e)
+                # without a count, as far as the entries are instructions: of this function when nothing caps it
+                if not self.in_code(t) or n is None and t not in own or n and n < 0 and t not in ins: break
+                out.add(t); self.cases.add(t)
+                for j in jumps: self.jump_cases.setdefault(j, set()).add(t)
+            self.table_loads.add(r)
         return out
 
 

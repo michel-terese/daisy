@@ -27,6 +27,8 @@
 #   gl1    batch 5: OpenGL without a window (CGL, a framebuffer object, a triangle, glReadPixels)
 #   jt1    batch 5: a JIT with a fallback: executable memory refused, the fallback gives the same answer
 #   mx1    MMX: the x86_64 build runs the instructions, the native one works the results out in C; cpuid names MMX
+#   sw1    switches read once before a loop and jumped through inside it (SDL2's blitters); switches.py then checks
+#          which tables code discovery took, tables of data read the same way being the negative control
 #   l1     batch 3: a library of the program's own (@rpath) and a plug-in bundle (dlopen/dlsym, NSBundle), a class
 #          subclassed across images, the library's __thread variable, an exception thrown in the library
 # Prints PASS / FAIL / KNOWN-GAP / SKIP per test; the exit status is the number of failures.
@@ -115,6 +117,9 @@ one mt1 mt1.m 11.0 "-framework Foundation -framework Metal"
 one gl1 gl1.m 11.0 "-framework Foundation -framework OpenGL -Wno-deprecated-declarations"
 one jt1 jt1.c 11.0 ""
 one mx1 mx1.c 11.0 ""
+one sw1 sw1.c 11.0 "-Wno-implicit-fallthrough"
+if python3 -I -B "$T/switches.py" "$W/sw1/x86" > "$W/sw1/switches.log" 2>&1; then pass "switches: $(grep -c '^ok' "$W/sw1/switches.log") checks"
+else fail "switches: $(grep -m3 -v '^ok' "$W/sw1/switches.log" | tr '\n' ' ' | cut -c1-300)"; fi
 # l1: the program's own library and a plug-in bundle (batch 3): built into a folder each (x86/, native/), the
 # rewritten program beside copies of them (as an app keeps them), the plug-in named with --with
 l1() {
