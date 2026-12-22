@@ -3,6 +3,7 @@
    tools/msc12 with Apple's shader converter. What is not there is written to W64_LEARN_DIR for the next build.
    Bindings follow that converter: root arguments in one block at buffer 2, descriptor heaps at 0 and 1, 24-byte descriptors. */
 #include <pthread.h>
+#include <sys/mman.h>
 enum { T_DEV = 100, T_QUEUE, T_ALLOC, T_LIST, T_FENCE, T_RES, T_HEAP, T_DHEAP, T_RS, T_PSO, T_QH, T_SIG, T_BLOB, T_LIB };
 /* one descriptor: its handle (CPU and GPU alike) is the address of this record */
 typedef struct slot { uint64_t e[3]; uint64_t *gpu; uint64_t gva; id<MTLTexture> tex; struct t12 *res; uint32_t level, slice, count, fmt, kind, pad; } slot;
@@ -280,8 +281,14 @@ M(ID3D12CommandQueue, Wait, uint32_t, t12 *q, t12 *f, uint64_t v) { @autorelease
 static uint64_t g12fold; static const void *g12gs; static uint64_t g12gsn; /* a geometry shader folded into the vertex shader at build (tools/gsmerge.py) */
 static int g12x; static char g12xt[4096]; /* stages merged into one vertex shader (tools/stagemerge.py) */
 static void keep12(const char *dir, const void *c, uint64_t n) { char p[1200]; FILE *f; snprintf(p, 1200, "%s/%016llx.dxc", dir, fnv(c, n)); if (access(p, F_OK) && (f = fopen(p, "wb"))) { fwrite(c, 1, n, f); fclose(f); } }
+/* a Metal library from a file that is not kept open, as newLibraryWithURL keeps it: a game has thousands of shaders, and a
+   program started from the Terminal or the Finder may open few files. The file is mapped, so its pages stay the system's. */
+static id<MTLLibrary> libfile12(NSString *p, NSError **e) {
+    int fd = open(p.fileSystemRepresentation, O_RDONLY | O_CLOEXEC); if (fd < 0) return nil;
+    struct stat st; size_t n = fstat(fd, &st) ? 0 : (size_t)st.st_size; void *m = n ? mmap(0, n, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED; close(fd); if (m == MAP_FAILED) return nil;
+    dispatch_data_t d = dispatch_data_create(m, n, 0, ^{ munmap(m, n); }); id<MTLLibrary> l = [g_dev newLibraryWithData:d error:e]; dispatch_release(d); return l; }
 static NSDictionary *load12(NSString *b, id<MTLFunction> *fn) { /* one converted function: <b>.metallib, or <b>.metal for a shader of model 5, and what the converter said about it (<b>.json) */
-    NSError *e = nil; id<MTLLibrary> L = [g_dev newLibraryWithURL:[NSURL fileURLWithPath:[b stringByAppendingPathExtension:@"metallib"]] error:&e];
+    NSError *e = nil; id<MTLLibrary> L = libfile12([b stringByAppendingPathExtension:@"metallib"], &e);
     NSString *src = L ? nil : [NSString stringWithContentsOfFile:[b stringByAppendingPathExtension:@"metal"] encoding:NSUTF8StringEncoding error:nil];
     if (src) { MTLCompileOptions *o = [[MTLCompileOptions new] autorelease]; o.fastMathEnabled = NO; L = [g_dev newLibraryWithSource:src options:o error:&e]; if (!L) fprintf(stderr, "d3d12: shader source %s did not compile: %s\n", b.lastPathComponent.UTF8String, e.localizedDescription.UTF8String); }
      NSData *j = [NSData dataWithContentsOfFile:[b stringByAppendingPathExtension:@"json"]];

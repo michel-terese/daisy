@@ -171,6 +171,9 @@ Windows compiler: clang assembles the code and the test writes the .exe.
 window has no Mac window until it is shown or Direct3D asks for its view (`w64_realize`). `tests/w64/framealpha.py <work>` reads the
 window's color on the screen for a frame whose alpha is 0: Windows does not show a frame's alpha.
 
+`tests/w64/shaderfiles.py <work> <folder of libmetalirconverter.dylib>` checks that a Direct3D 12 program keeps none of its
+shaders' files open: they are mapped, for a game has more of them than a program may open files.
+
 `tests/arm64/diff.sh <32-bit exe dir> <work> <64-bit exe dir>` converts each program through both paths on an Apple
 silicon Mac, runs both (x86-64 under Rosetta), and requires identical output; `con32.c` built natively is a third
 answer, and a deliberately changed line must be caught. Programs named `win*` open a window and are skipped unless
