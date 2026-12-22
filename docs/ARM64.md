@@ -186,6 +186,12 @@ and in the C version an x86_64 build uses, against hashes an x86 processor's own
 (xmm, ymm, memory, the immediate's rounding and MXCSR's) as lifted code. The AVX-512 encodings of the same names must be
 refused.
 
+MMX is offered to 64-bit programs too, being part of x86-64 itself: SDL2 picks its MMX blitters by it, and some programs
+refuse a processor without it. The mm registers are `c->mm[]`, apart from x87, so `emms` does nothing; 3DNow! stops by
+name. `tests/arm64/mmxdiff.py` compares every form, lifted as 32-bit and as 64-bit code, with the processor's own under
+Rosetta; without Rosetta it compares the two lifts with each other and says so (exit 2). `mx1` in `tests/mac64/run.sh`
+is a whole 64-bit program using MMX.
+
 `tests/arm64/cbcall.py <work>` checks entries into the program from native code: three Windows x64 callbacks (int
 and double arguments, two of them on the stack, an integer and a double result) are lifted and called by native arm64
 functions through a typed entry, an entry made from the lifter's reading of the function, and the fault fallback.

@@ -26,6 +26,7 @@
 #   mt1    batch 5: Metal compute (a library from source, buffers, MTLSize by value, a completion block)
 #   gl1    batch 5: OpenGL without a window (CGL, a framebuffer object, a triangle, glReadPixels)
 #   jt1    batch 5: a JIT with a fallback: executable memory refused, the fallback gives the same answer
+#   mx1    MMX: the x86_64 build runs the instructions, the native one works the results out in C; cpuid names MMX
 #   l1     batch 3: a library of the program's own (@rpath) and a plug-in bundle (dlopen/dlsym, NSBundle), a class
 #          subclassed across images, the library's __thread variable, an exception thrown in the library
 # Prints PASS / FAIL / KNOWN-GAP / SKIP per test; the exit status is the number of failures.
@@ -113,6 +114,7 @@ one cx2 cx2.cpp 11.0 "-lc++"
 one mt1 mt1.m 11.0 "-framework Foundation -framework Metal"
 one gl1 gl1.m 11.0 "-framework Foundation -framework OpenGL -Wno-deprecated-declarations"
 one jt1 jt1.c 11.0 ""
+one mx1 mx1.c 11.0 ""
 # l1: the program's own library and a plug-in bundle (batch 3): built into a folder each (x86/, native/), the
 # rewritten program beside copies of them (as an app keeps them), the plug-in named with --with
 l1() {

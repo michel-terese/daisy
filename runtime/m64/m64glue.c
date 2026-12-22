@@ -334,11 +334,11 @@ int m64_avx(void) {
     return v;
 }
 void a64_cpuid(cpu_t *c) {
-    /* what the lifter implements: SSE to SSE4.2 with cmpxchg16b and popcnt; AVX and its companions when m64_avx() */
+    /* what the lifter implements: MMX, SSE to SSE4.2 with cmpxchg16b and popcnt; AVX and its companions when m64_avx() */
     uint32_t leaf = (uint32_t)c->r[0], a = 0, b = 0, cx = 0, d = 0;
     int avx = m64_avx();
     if (leaf == 0) { a = avx ? 7 : 1; b = 0x756e6547; d = 0x49656e69; cx = 0x6c65746e; }
-    else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23; d = 0x00008111 | 1u << 24 | 1u << 25 | 1u << 26;
+    else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23; d = 0x00008111 | 1u << 23 | 1u << 24 | 1u << 25 | 1u << 26;
         if (avx) cx |= 1u << 12 | 1u << 26 | 1u << 27 | 1u << 28 | 1u << 29; }   /* fma xsave osxsave avx f16c (xgetbv answers 7) */
     else if (leaf == 7 && avx && (uint32_t)c->r[1] == 0) b = 1u << 3 | 1u << 5 | 1u << 8;   /* bmi1 avx2 bmi2 */
     else if (leaf == 0x80000000) a = 0x80000001;

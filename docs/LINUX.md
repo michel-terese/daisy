@@ -993,7 +993,7 @@ lifted ahead of time to C and compiled for this Mac. Nothing interprets, transla
   instructions (Debian's libc: 373 undecodable and 43 `cli`). An indirect `jmp reg` no table explains (gcc's computed
   goto in glibc's vfprintf, a tail call through a pointer) makes every instruction of its function a block start. A
   GOT-relative `lea` of code (callbacks, ld.so's `_dl_runtime_resolve`) is an entry.
-- **MMX** (`Lifter.mmx` in `pe2mac/lift_a64.py`, shared with the 32-bit Windows route): moves on `c->mm[n]`; every
+- **MMX** (`Lifter.mmx` in `pe2mac/lift_a64.py`, shared with every x86 route, 32-bit and 64-bit): moves on `c->mm[n]`; every
   other MMX instruction is its 128-bit twin on a temporary holding the 64 bits (punpckh*, pack*, phadd/phsub, palignr,
   pshufb, pextrw/pinsrw with their layouts fixed up; pshufw as pshuflw; the SSE conversions with an mm operand as the
   dq forms' low half; maskmovq and cvtpi2ps written out). 3DNow! stops by name. `tests/arm64/mmxdiff.py` runs every

@@ -376,11 +376,9 @@ class Lifter:
             return self.trap(rva, 0), True
         if self.bits == 32 and i.prefix[3] == 0x67:
             raise Unlifted('16-bit addressing')
-        if self.bits == 32:
-            # MMX and 3DNow! (32-bit programs: the Windows route and Linux i386 share this)
-            if m in THREEDNOW: raise Unlifted(f'3DNow! {m}')
-            if m in ('emms', 'femms'): return [], False   # the mm registers are kept apart from x87: nothing to free
-            if any(self.is_mm(op) for op in i.operands): return self.mmx(i, list(i.operands)), False
+        if m in THREEDNOW: raise Unlifted(f'3DNow! {m}')
+        if m in ('emms', 'femms'): return [], False   # the mm registers are kept apart from x87: nothing to free
+        if any(self.is_mm(op) for op in i.operands): return self.mmx(i, list(i.operands)), False
         W, SP, CX = self.W, self.SP, self.CX
         # control flow
         if m in JCC or m in ('jecxz', 'jrcxz') or m in LOOPS:
@@ -444,8 +442,9 @@ class Lifter:
         return op.type == X.X86_OP_REG and self.rname(op).startswith('mm')
 
     def mmx(self, i, o):
-        """MMX: the 64-bit integer SIMD 32-bit code uses (glibc's i386 string and memory functions; games and codecs of
-        the 1990s and 2000s). An mm register is c->mm[n] (kept apart from x87, as cpu_t says). A move is done here;
+        """MMX: the 64-bit integer SIMD of 32-bit code (glibc's i386 string and memory functions; games and codecs of
+        the 1990s and 2000s) and of some 64-bit code (SDL2's blitters). An mm register is c->mm[n] (kept apart from x87,
+        as cpu_t says). A move is done here;
         every other instruction is its 128-bit twin (the SSE2 instruction of the same name, or MMX_TWIN) on a temporary
         xmm_t holding the 64 bits (lane operations give the same low half), with the layouts fixed up below: punpckh*
         reads the high half of 64 bits (the data goes in q[1] and the result comes from q[1]); pack*, phadd* and
@@ -456,18 +455,20 @@ class Lifter:
         def v64(op):
             if self.is_mm(op): return mm(op)
             if op.type == X.X86_OP_MEM: return f'LD64(M, {self.ea(op)})'
+            if self.rname(op) in self.names: return self.rd(op, 8)        # movq mm, r64
             return f'{self.xr(op)}.q[0]'                                  # movdq2q
         if m in ('movq', 'movntq', 'movdq2q', 'movq2dq'):
             d, s_ = o
             if self.is_mm(d): return [f'{mm(d)} = {v64(s_)};']
             if d.type == X.X86_OP_MEM: return [f'ST64(M, {self.ea(d)}, {mm(s_)});']
+            if self.rname(d) in self.names: return [self.wr(d, mm(s_))]   # movq r64, mm
             return [f'{{ xmm_t v = {{0}}; v.q[0] = {mm(s_)}; {self.xr(d)} = v; }}']   # movq2dq
         if m == 'movd':
             d, s_ = o
             if self.is_mm(d): return [f'{mm(d)} = (uint32_t){self.rd(s_, 4)};']
             return [self.wr(d, f'(uint32_t){mm(s_)}')]
         if m == 'maskmovq':
-            # the bytes of the first whose mask byte (the second) has its top bit set, stored at ds:edi
+            # the bytes of the first whose mask byte (the second) has its top bit set, stored at edi/rdi
             return [f'{{ uint64_t v_ = {mm(o[0])}, k_ = {mm(o[1])}; for (int b_ = 0; b_ < 8; b_++) '
                     f'if ((k_ >> (8 * b_ + 7)) & 1) ST8(M, {self.DI} + b_, (uint8_t)(v_ >> (8 * b_))); }}']
         if m == 'cvtpi2ps':

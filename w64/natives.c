@@ -67,7 +67,7 @@ W64(KERNEL32, GetProcAddress, void *, void *h, const char *n) { return w64_proc(
    lacks what Wine lacks there; a standalone program is not shown it, since some refuse to run under Wine. */
 W64(KERNEL32, wine_get_version, const char *, void) { return "9.0"; }   /* ntdll's lookups land in KERNEL32 (find_native) */
 W64(KERNEL32, LoadLibraryW, void *, const uint16_t *n) { char b[1024]; int i = 0; for (; n[i] && i < 1023; i++) b[i] = (char)n[i]; b[i] = 0; return w64_module(b); }
-W64(KERNEL32, IsProcessorFeaturePresent, int, uint32_t f) { return f == 6 || f == 10 || f == 13 || f == 17; }   /* SSE, SSE2, SSE3, XSAVE */
+W64(KERNEL32, IsProcessorFeaturePresent, int, uint32_t f) { return f == 3 || f == 6 || f == 10 || f == 13 || f == 17; }   /* MMX, SSE, SSE2, SSE3, XSAVE */
 W64(KERNEL32, IsDBCSLeadByteEx, int, uint32_t cp, uint8_t c) { return 0; }
 W64(KERNEL32, GetCurrentProcess, void *, void) { return (void *)-1; }
 #include <mach/mach.h>
