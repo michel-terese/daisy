@@ -111,7 +111,7 @@ K(GetConsoleWindow, void *, void) { return 0; }
 K(GetConsoleCursorInfo, int, void *h, uint32_t *o) { o[0] = 25; o[1] = 1; return 1; }
 K(SetConsoleCursorInfo, int, void *h, void *o) { return 1; }
 K(GetNumberOfConsoleInputEvents, int, void *h, uint32_t *n) { *n = 0; return 1; }
-K(WaitForMultipleObjectsEx, uint32_t, uint32_t n, void *h, int all, uint32_t ms, int al) { return ((WINAPI64 uint32_t (*)(uint32_t, void *, int, uint32_t))w64_native_fn("KERNEL32.dll", "WaitForMultipleObjects"))(n, h, all, ms); }
+K(WaitForMultipleObjectsEx, uint32_t, uint32_t n, void *h, int all, uint32_t ms, int al) { uint32_t w64_waitx(uint32_t, void **, int, uint32_t, int); return w64_waitx(n, h, all, ms, al); }
 /* the work-item pool: a queue and up to 2 x the processors (WT_EXECUTELONGFUNCTION, 0x10, may add one more each)
    worker threads that stay for the next item, as Windows' pool does. A thread per item made a program queueing
    thousands of small items start thousands of threads. */

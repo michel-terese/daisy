@@ -203,7 +203,7 @@ WS(WSACreateEvent, uint64_t, void) { return K1("CreateEventW", 0, 1, 0, 0, 0); }
 WS(WSACloseEvent, int, uint64_t e) { return (int)K1("CloseHandle", e, 0, 0, 0, 0); }
 WS(WSASetEvent, int, uint64_t e) { return (int)K1("SetEvent", e, 0, 0, 0, 0); }
 WS(WSAResetEvent, int, uint64_t e) { return (int)K1("ResetEvent", e, 0, 0, 0, 0); }
-WS(WSAWaitForMultipleEvents, uint32_t, uint32_t n, void *h, int all, uint32_t ms, int al) { uint64_t t0 = nt2() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0; uint32_t r = (uint32_t)K1("WaitForMultipleObjects", n, (uint64_t)h, all, ms, 0);
+WS(WSAWaitForMultipleEvents, uint32_t, uint32_t n, void *h, int all, uint32_t ms, int al) { uint64_t t0 = nt2() ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0; uint32_t w64_waitx(uint32_t, void **, int, uint32_t, int), r = w64_waitx(n, h, all, ms, al);
     NT("WSAWaitForMultipleEvents(%u events, %u ms) = %#x after %llu ms\n", n, ms, r, (unsigned long long)((clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0) / 1000000)); return r; }
 WS(WSAEventSelect, int, uint64_t s, uint64_t ev, uint32_t mask) { static int on; pthread_mutex_lock(&g_m); if (!on) { on = 1; pthread_t t; pthread_create(&t, 0, watch, 0); } int i = slot(FD(s), 1); if (i >= 0) { g_s[i].ev = mask ? ev : 0; g_s[i].want = mask; g_s[i].armed = mask & ~(g_s[i].conn ? 0 : 0x10); g_s[i].got = 0; } pthread_mutex_unlock(&g_m); if (i < 0) { g_e = 10055; return -1; } int f = fcntl(FD(s), F_GETFL); fcntl(FD(s), F_SETFL, f | O_NONBLOCK); NT("WSAEventSelect(%#llx, %#llx, %#x) = %d\n", (unsigned long long)s, (unsigned long long)ev, mask, 0); return 0; }
 /* Qt's socket notifiers (and older programs): the same watcher, a window message for each event instead of an event
