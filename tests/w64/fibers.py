@@ -4,10 +4,19 @@ see the thread it is on: its id at gs:[0x48], and the block itself at gs:[0x30].
 number of a check that failed."""
 import os, struct, subprocess, sys
 HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-FNS = 'ConvertThreadToFiber CreateFiber SwitchToFiber CreateThread WaitForSingleObject GetCurrentThreadId ExitProcess'.split()
-# one section, its labels local to the assembler (L), so nothing is left to relocate: the code at 0, the data at 0x1000, cut in two below (.text at 0x1000, .data at 0x2000)
-ASM = '''
-LS: sub $56, %rsp
+def program(code, data, imports):
+    """the source of one section, its labels local to the assembler (L) so that nothing is left to relocate: the code at
+    0, at 0x1000 the import table, a pointer Li<name> for each function, and the data; exe() cuts it in two there"""
+    at = lambda l: f'{l} - LS + 0x1000'; t = tables = names = ''
+    for k, (dll, fns) in enumerate(imports.items()):
+        t += f'.long {at(f"La{k}")}, 0, 0, {at(f"Ld{k}")}, {at(f"Lt{k}")}\n'; names += f'Ld{k}: .asciz "{dll}"\n'
+        tables += f'La{k}: ' + ''.join(f'.quad {at("Ln" + f)}\n' for f in fns) + f'.quad 0\nLt{k}: ' + ''.join(f'Li{f}: .quad {at("Ln" + f)}\n' for f in fns) + '.quad 0\n'
+        names += ''.join(f'Ln{f}: .short 0\n .asciz "{f}"\n' for f in fns)
+    return 'LS:\n' + code + ' .org 0x1000\n' + t + '.zero 20\n' + tables + data + names
+IMPORTS = {'KERNEL32.dll': 'ConvertThreadToFiber CreateFiber SwitchToFiber CreateThread WaitForSingleObject GetCurrentThreadId ExitProcess'.split()}
+DATA = 'Ljob: .quad 0\nLback: .quad 0\nLbad: .long 0\nLruns: .long 0\n'
+CODE = '''
+ sub $56, %rsp
  xor %ecx, %ecx\n call *LiConvertThreadToFiber(%rip)
  xor %ecx, %ecx\n lea Lfiber(%rip), %rdx\n xor %r8d, %r8d\n call *LiCreateFiber(%rip)\n mov %rax, Ljob(%rip)
  mov $2, %ebx
@@ -29,10 +38,7 @@ Lfiber: sub $40, %rsp
  cmp %gs:0x48, %eax\n je 2f\n movl $1, Lbad(%rip)
 2: mov %gs:0x30, %rcx\n cmp 0x48(%rcx), %eax\n je 3f\n movl $2, Lbad(%rip)
 3: mov Lback(%rip), %rcx\n call *LiSwitchToFiber(%rip)\n jmp 1b
- .org 0x1000
-LD: .long Lnames - LS + 0x1000, 0, 0, Ldll - LS + 0x1000, Liat - LS + 0x1000, 0, 0, 0, 0, 0
-Lnames: ''' + ''.join(f'.quad Ln{f} - LS + 0x1000\n' for f in FNS) + '.quad 0\nLiat:\n' + ''.join(f'Li{f}: .quad Ln{f} - LS + 0x1000\n' for f in FNS) + '''.quad 0
-Ljob: .quad 0\nLback: .quad 0\nLbad: .long 0\nLruns: .long 0\nLdll: .asciz "KERNEL32.dll"\n''' + ''.join(f'Ln{f}: .short 0\n .asciz "{f}"\n' for f in FNS)
+'''
 def section(o):
     """the bytes of the first section of a Mach-O object"""
     b = open(o, 'rb').read(); q = 32
@@ -47,13 +53,14 @@ def exe(path, code):
     for i, (n, va, ro, fl) in enumerate(((b'.text', 0x1000, 0x400, 0x60000020), (b'.data', 0x2000, 0x1400, 0xc0000040))):
         struct.pack_into('<8sIIIIIIHHI', h, 88 + 240 + 40 * i, n, 0x1000, va, 0x1000, ro, 0, 0, 0, 0, fl)
     open(path, 'wb').write(h + text + data)
-def main(w):
-    f, o = w + '/fibers', w + '/fibers.out'; os.makedirs(f, exist_ok=True); open(w + '/f.s', 'w').write(ASM)
-    subprocess.run(['clang', '-arch', 'x86_64', '-c', w + '/f.s', '-o', w + '/f.o'], check=True); exe(f + '/fibers.exe', section(w + '/f.o'))
-    b = subprocess.run([sys.executable, '-I', '-B', HERE + '/tools/daisy64.py', f, 'fibers.exe', 'fibers', '--arch', 'arm64'], env={**os.environ, 'DAISY_OUT': o, 'DAISY_HOST': 'local'}, capture_output=True, text=True)
-    r = subprocess.run([f'{o}/fibers.app/Contents/MacOS/fibers'], env={**os.environ, 'W64_NOALERT': '1'}, capture_output=True, text=True, timeout=60) if b.returncode == 0 else b
+def run(w, name, asm, what):
+    """assemble, convert and run a program, which ends with 42 when all is well"""
+    f, o = f'{w}/{name}', f'{w}/{name}.out'; os.makedirs(f, exist_ok=True); open(f'{w}/{name}.s', 'w').write(asm)
+    subprocess.run(['clang', '-arch', 'x86_64', '-c', f'{w}/{name}.s', '-o', f'{w}/{name}.o'], check=True); exe(f'{f}/{name}.exe', section(f'{w}/{name}.o'))
+    b = subprocess.run([sys.executable, '-I', '-B', HERE + '/tools/daisy64.py', f, name + '.exe', name, '--arch', 'arm64'], env={**os.environ, 'DAISY_OUT': o, 'DAISY_HOST': 'local'}, capture_output=True, text=True)
+    r = subprocess.run([f'{o}/{name}.app/Contents/MacOS/{name}'], env={**os.environ, 'W64_NOALERT': '1'}, capture_output=True, text=True, timeout=60) if b.returncode == 0 else b
     ok = b.returncode == 0 and r.returncode == 42
-    print('ok  ' if ok else 'FAIL', f'fibers: a fiber sees the thread it runs on (exit {r.returncode})', '' if ok else (r.stdout + r.stderr)[-500:]); return ok
+    print('ok  ' if ok else 'FAIL', f'{name}: {what} (exit {r.returncode})', '' if ok else (r.stdout + r.stderr)[-500:]); return ok
 if __name__ == '__main__':
     if len(sys.argv) != 2: sys.exit(__doc__)
-    sys.exit(not main(os.path.abspath(sys.argv[1])))
+    sys.exit(not run(os.path.abspath(sys.argv[1]), 'fibers', program(CODE, DATA, IMPORTS), 'a fiber sees the thread it runs on'))

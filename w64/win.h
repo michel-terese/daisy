@@ -185,11 +185,8 @@ static int setpos(w64win *w, void *after, int x, int y, int cx, int cy, uint32_t
        frames it during WM_CREATE, and an unconditional WM_SIZE laid out WinMerge's splitter before it had its panes */
     int fc = 0; if (f & 0x20 && !sz) { int cw, ch; nccalc(w, 1); csize(w, &cw, &ch); fc = w->lcset && (cw != w->lcw || ch != w->lch); }
     /* nothing moved, was resized, restacked, shown or hidden: Windows then says nothing. Chessmaster places its main window
-       again each time it is told of a place, so it never came back from the first. Only for 32-bit programs so far. */
-    int same = 0;
-#ifdef DAISY_W32
-    same = !mv && !sz && !(f & 0x20) && f & 4 && !(f & 0x80) && (!(f & 0x40) || (w->parent ? w->style & 0x10000000 : w->shown));
-#endif
+       again each time it is told of a place, so it never came back from the first; UNCHARTED does at each size. */
+    int same = !mv && !sz && !(f & 0x20) && f & 4 && !(f & 0x80) && (!(f & 0x40) || (w->parent ? w->style & 0x10000000 : w->shown));
     if (mv || sz || f & 0x20) { resized(w, fc ? ow - 1 : ow, oh, mv, !fc); }   /* the client area was just worked out for fc: asking again costs Chessmaster the drawing of its frame, 0.1 s */ else if (!same) wsend(w, 0x47, 0, (int64_t)b);
 #ifdef DAISY_W32
     /* put in front without SWP_NOACTIVATE: it becomes the active window. Chessmaster's menu takes over this way from the submenu
