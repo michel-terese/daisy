@@ -120,7 +120,7 @@ int pe2_present_surface(CAMetalLayer *ly, id<MTLTexture> src, id<MTLCommandBuffe
             r->t[i] = [cb.device newTextureWithDescriptor:d iosurface:r->s[i] plane:0]; if (!r->t[i]) { fprintf(stderr, "d3d: no texture on IOSurface %dx%d format %lu\n", w, h, (unsigned long)f); return 0; }
         }
         objc_setAssociatedObject(ly, &key, r, OBJC_ASSOCIATION_RETAIN);
-        dispatch_async(dispatch_get_main_queue(), ^{ ly.contentsGravity = kCAGravityResize; });
+        dispatch_async(dispatch_get_main_queue(), ^{ ly.contentsGravity = kCAGravityResize; ly.backgroundColor = CGColorGetConstantColor(kCGColorBlack); });   /* black behind: Windows ignores a frame's alpha, a layer adds what is behind */
         fprintf(stderr, "d3d: frames shown through IOSurfaces %dx%d\n", w, h);
     }
     int i = r->n++ % 3; if (!copy) draw(src, r->t[i]);
