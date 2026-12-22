@@ -562,7 +562,7 @@ def states(mode, adj, rnd, taddr=0):
 
 
 def avx_cases(add):
-    """AVX, AVX2, FMA, BMI1/2: every VEX form a64_cpuid offers, at 128 and 256 bits, register and memory, with the
+    """AVX, AVX2, FMA, F16C, BMI1/2: every VEX form a64_cpuid offers, at 128 and 256 bits, register and memory, with the
     destination also a source (the copy into a temporary must not lose it)"""
     y, x = 'ymmword ptr [rbx + 8]', 'xmmword ptr [rbx + 8]'
     q, d = 'qword ptr [rbx + 8]', 'dword ptr [rbx + 8]'
@@ -617,6 +617,12 @@ def avx_cases(add):
               'vcomiss xmm1, xmm2', 'vucomisd xmm1, xmm2', 'vpsrlw xmm1, xmm2, 3', 'vpcmpeqd xmm1, xmm1, xmm1', 'vpxor xmm1, xmm1, xmm1',
               'vpabsw ymm1, ymm2', 'vzeroupper', 'vzeroall', 'vpmovzxbw xmm1, xmm2'):
         add(t)
+    # F16C: the immediate's rounding, or MXCSR's (4); tests/arm64/f16c.py covers every value and MXCSR's other modes
+    for t in ('vcvtph2ps xmm1, xmm2', 'vcvtph2ps ymm1, xmm2', 'vcvtph2ps ymm2, xmm2', 'vcvtph2ps xmm1, ' + q, 'vcvtph2ps ymm1, ' + x):
+        add(t)
+    for im in range(5):
+        for t in ('vcvtps2ph xmm1, xmm2', 'vcvtps2ph xmm1, ymm2', 'vcvtps2ph xmm2, ymm2', f'vcvtps2ph {q}, xmm2', f'vcvtps2ph {x}, ymm2'):
+            add(f'{t}, {im}')
     add('vptest ymm1, ymm2', 0x894); add('vptest xmm1, xmm2', 0x894); add('vptest ymm1, ' + y, 0x894)
     for op in 'psllw pslld psllq psrlw psrld psrlq psraw psrad'.split():
         add(f'v{op} ymm1, ymm2, 3'); add(f'v{op} ymm1, ymm2, 20'); add(f'v{op} ymm1, ymm3, xmm2', 0, 'shcount'); add(f'v{op} xmm1, xmm3, xmm2', 0, 'shcount')

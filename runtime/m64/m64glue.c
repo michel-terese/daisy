@@ -339,7 +339,7 @@ void a64_cpuid(cpu_t *c) {
     int avx = m64_avx();
     if (leaf == 0) { a = avx ? 7 : 1; b = 0x756e6547; d = 0x49656e69; cx = 0x6c65746e; }
     else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23; d = 0x00008111 | 1u << 24 | 1u << 25 | 1u << 26;
-        if (avx) cx |= 1u << 12 | 1u << 26 | 1u << 27 | 1u << 28; }   /* fma xsave osxsave avx (xgetbv answers 7) */
+        if (avx) cx |= 1u << 12 | 1u << 26 | 1u << 27 | 1u << 28 | 1u << 29; }   /* fma xsave osxsave avx f16c (xgetbv answers 7) */
     else if (leaf == 7 && avx && (uint32_t)c->r[1] == 0) b = 1u << 3 | 1u << 5 | 1u << 8;   /* bmi1 avx2 bmi2 */
     else if (leaf == 0x80000000) a = 0x80000001;
     else if (leaf == 0x80000001) { cx = 1u << 5; d = 1u << 20 | 1u << 29; }
@@ -352,8 +352,8 @@ void a64_cpuid(cpu_t *c) {
 static int x86_feature(const char *n, int *v) {
     int avx = m64_avx();
     static const char *const base[] = {"mmx", "sse", "sse2", "sse3", "supplementalsse3", "sse4_1", "sse4_2", "x86_64", "popcnt", "cx16", 0};
-    static const char *const vex[] = {"avx1_0", "avx2_0", "fma", "bmi1", "bmi2", 0};
-    static const char *const none[] = {"aes", "rdrand", "f16c", "enfstrg", "avx512f", "avx512cd", "avx512dq", "avx512bw", "avx512vl", "avx512ifma", "avx512vbmi", "sgx", "adx", "mpx", "rtm", "hle", 0};
+    static const char *const vex[] = {"avx1_0", "avx2_0", "fma", "bmi1", "bmi2", "f16c", 0};
+    static const char *const none[] = {"aes", "rdrand", "enfstrg", "avx512f", "avx512cd", "avx512dq", "avx512bw", "avx512vl", "avx512ifma", "avx512vbmi", "sgx", "adx", "mpx", "rtm", "hle", 0};
     for (int i = 0; base[i]; i++) if (!strcmp(n, base[i])) { *v = 1; return 1; }
     for (int i = 0; vex[i]; i++) if (!strcmp(n, vex[i])) { *v = avx; return 1; }
     for (int i = 0; none[i]; i++) if (!strcmp(n, none[i])) { *v = 0; return 1; }
@@ -380,6 +380,7 @@ void m64_cpu_init(void) {
     uint32_t f = 1u << 0 | 1u << 2 | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 6 | 1u << 7 | 1u << 8 | 1u << 1;   /* cmov popcnt sse sse2 sse3 ssse3 sse4.1 sse4.2 mmx */
     if (m64_avx()) f |= 1u << 9 | 1u << 10 | 1u << 12 | 1u << 15 | 1u << 16;   /* avx avx2 fma bmi bmi2 */
     m64_cpu_model[3] = f;
+    if (m64_avx()) m64_cpu_features2[0] |= 1u << 17;   /* f16c (FEATURE_F16C, 32 + 17) */
     m64_raw_name("sysctlbyname", raw_sysctlbyname);
     m64_raw_name("__cpu_indicator_init", raw_cpu_init);
 }

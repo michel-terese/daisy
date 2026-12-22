@@ -2098,6 +2098,21 @@ class Lifter:
     def i_vcvttpd2dq(self, i, o): return self.vnarrow(i, o, 'cvttpd2dq')
     def i_vcvtdq2pd(self, i, o): return self.vwiden(i, o, 'cvtdq2pd', 8)
     def i_vcvtps2pd(self, i, o): return self.vwiden(i, o, 'cvtps2pd', 8)
+    # F16C: four half precision values are 64 bits, so the narrow side of a ymm conversion is one xmm register. There is
+    # no legacy form to go through, so the AVX-512 encodings (masks, zmm, xmm16 and up) are refused here
+    def i_vcvtph2ps(self, i, o):
+        if opcode_byte(i) != 0xc4: raise Unlifted(f'{i.mnemonic}: not VEX')
+        wide = self.isymm(o[0]); pre, s = self.xsrc(o[1], 16 if wide else 8)
+        hi = f'f16_to_f32({s}.q[1])' if wide else '(xmm_t){0}'
+        return ['{'] + pre + [f'xmm_t l_ = f16_to_f32({s}.q[0]), h_ = {hi};'] + self.vset(o[0], 'l_', 'h_') + ['}']
+    def i_vcvtps2ph(self, i, o):
+        if opcode_byte(i) != 0xc4: raise Unlifted(f'{i.mnemonic}: not VEX')
+        wide = self.isymm(o[1]); n = self.vreg(o[1]); im = o[2].imm
+        rc = 'c->mxcsr >> 13 & 3' if im & 4 else str(im & 3)
+        out = ['{', f'xmm_t v_ = {{0}}; v_.q[0] = f32_to_f16({self.xn(n)}, {rc});'] + ([f'v_.q[1] = f32_to_f16(c->yh[{n}], {rc});'] if wide else [])
+        if o[0].type == X.X86_OP_MEM:
+            return out + [f'memcpy(MEM({self.ea(o[0])}), &v_, {16 if wide else 8}); }}']
+        return out + self.vset(o[0], 'v_', '(xmm_t){0}') + ['}']
 
     def i_vptest(self, i, o):
         if not self.vwide(o):
@@ -2678,10 +2693,10 @@ NOT_NDS = {'pshufd', 'pshuflw', 'pshufhw', 'roundps', 'roundpd', 'pextrb', 'pext
 # immediates whose upper-half bits sit higher at 256 bits (one bit per element, or a second 3-bit field)
 IMM_HI = {'blendps': 4, 'blendpd': 2, 'shufpd': 2, 'mpsadbw': 3, 'pblendd': 4, 'permilpdi': 2}
 # VEX instructions of features a64_cpuid does not offer: a program never runs them, so leaving them unlifted does not
-# turn AVX off (AES, PCLMUL, F16C, GFNI, AVX-VNNI, AVX-IFMA). The SSE4.2 string compares are lifted (pcmpstr), VEX
+# turn AVX off (AES, PCLMUL, GFNI, AVX-VNNI, AVX-IFMA). The SSE4.2 string compares are lifted (pcmpstr), VEX
 # forms included, so they no longer turn AVX off: the Microsoft C runtime takes AVX to mean SSE4.2 as well.
-VEX_UNOFFERED = {'vaesenc', 'vaesenclast', 'vaesdec', 'vaesdeclast', 'vaesimc', 'vaeskeygenassist', 'vpclmulqdq', 'vcvtph2ps',
-                 'vcvtps2ph', 'vgf2p8affineqb', 'vgf2p8affineinvqb', 'vgf2p8mulb', 'vpdpbusd', 'vpdpbusds', 'vpdpwssd', 'vpdpwssds',
+VEX_UNOFFERED = {'vaesenc', 'vaesenclast', 'vaesdec', 'vaesdeclast', 'vaesimc', 'vaeskeygenassist', 'vpclmulqdq',
+                 'vgf2p8affineqb', 'vgf2p8affineinvqb', 'vgf2p8mulb', 'vpdpbusd', 'vpdpbusds', 'vpdpwssd', 'vpdpwssds',
                  'vpmadd52luq', 'vpmadd52huq'}
 # same-register forms whose result does not depend on the register (arg_kinds: not a read of an argument)
 ZERO_IDIOM = {'xor', 'sub', 'sbb', 'pxor', 'xorps', 'xorpd', 'psubb', 'psubw', 'psubd', 'psubq', 'vpxor', 'vxorps', 'vxorpd',

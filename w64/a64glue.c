@@ -291,7 +291,7 @@ void a64_cpuid(cpu_t *c) {
     /* ecx: sse3 (0), ssse3 (9), cx16 (13), sse4.1 (19), sse4.2 (20: crc32, pcmpgtq and the string compares), popcnt (23).
        tests/arm64/certify.py proves every one of these against x86 */
     else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23; d = 0x00008111 | 1u << 24 | 1u << 25 | 1u << 26;
-        if (avx) cx |= 1u << 12 | 1u << 26 | 1u << 27 | 1u << 28; }   /* fma xsave osxsave avx (xgetbv answers 7) */
+        if (avx) cx |= 1u << 12 | 1u << 26 | 1u << 27 | 1u << 28 | 1u << 29; }   /* fma xsave osxsave avx f16c (xgetbv answers 7) */
     else if (leaf == 7 && avx && (uint32_t)c->r[1] == 0) b = 1u << 3 | 1u << 5 | 1u << 8;   /* bmi1 avx2 bmi2 */
     else if (leaf == 0x80000000) a = 0x80000001;
     else if (leaf == 0x80000001) { cx = 1u << 5; d = 1u << 20 | 1u << 29; }

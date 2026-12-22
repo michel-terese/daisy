@@ -17,6 +17,51 @@
 typedef union { uint8_t b[16]; uint16_t w[8]; uint32_t d[4]; uint64_t q[2]; float f[4]; double g[2];
                 int8_t sb[16]; int16_t sw[8]; int32_t sd[4]; int64_t sq[2]; } xmm_t;
 
+/* F16C (vcvtph2ps, vcvtps2ph): four half precision values packed in 64 bits, to and from single precision. rc is
+   MXCSR.RC: 0 nearest even, 1 down, 2 up, 3 toward zero. A signalling NaN comes out quiet with the top of its payload.
+   tests/arm64/f16c.py checks both versions over every input. */
+#ifdef __aarch64__
+#include <arm_neon.h>
+static inline xmm_t f16_to_f32(uint64_t q) { xmm_t r; vst1q_f32(r.f, vcvt_f32_f16(vreinterpret_f16_u64(vcreate_u64(q)))); return r; }
+static inline uint64_t f32_to_f16(xmm_t v, uint32_t rc) {
+    float32x4_t s = vld1q_f32(v.f);
+    if (rc == 0) return vget_lane_u64(vreinterpret_u64_f16(vcvt_f16_f32(s)), 0);
+    /* FPCR.RMode numbers up and down the other way round. One asm, so the compiler moves no other floating point
+       operation between the two writes */
+    uint64_t old, set; float16x4_t h; uint64_t rm = (uint64_t)(rc == 3 ? 3 : 3 - rc) << 22;
+    __asm__ volatile("mrs %0, fpcr\n\tbic %1, %0, #0xc00000\n\torr %1, %1, %4\n\tmsr fpcr, %1\n\tfcvtn %2.4h, %3.4s\n\tmsr fpcr, %0"
+                     : "=&r"(old), "=&r"(set), "=&w"(h) : "w"(s), "r"(rm));
+    return vget_lane_u64(vreinterpret_u64_f16(h), 0);
+}
+#else   /* the Linux route also compiles lifted code for x86_64 (docs/LINUX.md), where F16C itself may be missing */
+static inline uint32_t f16_to_f32_1(uint32_t h) {
+    uint32_t s = (h & 0x8000) << 16, e = h >> 10 & 31, m = h & 0x3ff;
+    if (e == 31) return s | 0x7f800000 | m << 13 | (m ? 0x400000 : 0);
+    if (e == 0) {
+        if (!m) return s;
+        int k = __builtin_clz(m) - 21;   /* a denormal: move its top bit to bit 10 */
+        m = m << k & 0x3ff; e = (uint32_t)(1 - k);
+    }
+    return s | (e + 112) << 23 | m << 13;
+}
+static inline uint32_t f32_to_f16_1(uint32_t x, uint32_t rc) {
+    uint32_t s = x >> 16 & 0x8000, a = x & 0x7fffffff, h, rest, half;
+    if (a > 0x7f800000) return s | 0x7e00 | (a >> 13 & 0x3ff);
+    if (a == 0x7f800000) return s | 0x7c00;
+    if (a >= 0x38800000) { h = (a - 0x38000000) >> 13; rest = a & 0x1fff; half = 0x1000; }
+    else {   /* under 2^-14 the result counts units of 2^-24 */
+        uint32_t e = a >> 23, m = e ? (a & 0x7fffff) | 0x800000 : a, k = 126 - (e ? e : 1);
+        if (k > 26) k = 26;   /* all of it is below half a unit */
+        h = m >> k; rest = m & ((1u << k) - 1); half = 1u << (k - 1);
+    }
+    h += rc == 0 ? rest > half || (rest == half && (h & 1)) : rc == 1 ? s && rest : rc == 2 ? !s && rest : 0;
+    if (h >= 0x7c00) h = rc == 0 || (rc == 1 && s) || (rc == 2 && !s) ? 0x7c00 : 0x7bff;
+    return s | h;
+}
+static inline xmm_t f16_to_f32(uint64_t q) { xmm_t r; for (int k = 0; k < 4; k++) r.d[k] = f16_to_f32_1((uint32_t)(q >> 16 * k) & 0xffff); return r; }
+static inline uint64_t f32_to_f16(xmm_t v, uint32_t rc) { uint64_t q = 0; for (int k = 0; k < 4; k++) q |= (uint64_t)f32_to_f16_1(v.d[k], rc) << 16 * k; return q; }
+#endif
+
 #ifdef GUEST64
 /* a 64-bit program: its addresses are host addresses (no window), 16 registers of 64 bits */
 typedef uint64_t greg_t;

@@ -162,8 +162,8 @@ answer, and a deliberately changed line must be caught. Programs named `win*` op
 `WINDOWED=1`; `NORUN=1` converts without running (a headless Mac), and `tests/arm64/runwin.sh <work>` later runs and
 compares what was built, on a Mac with a display. `wingui32` is `win32.exe` built with the full 32-bit window layer.
 
-`tests/arm64/certify.py <work>` is the instruction certifier: 2,063 instruction forms (every width and operand kind
-the lifter handles: integer, flags, string, stack, SSE/SSE2 to SSE4.2, AVX/AVX2/FMA/BMI, x87, and every branch: jcc, jmp, loop, jecxz/jrcxz, call,
+`tests/arm64/certify.py <work>` is the instruction certifier: 4,140 instruction forms (every width and operand kind
+the lifter handles: integer, flags, string, stack, SSE/SSE2 to SSE4.2, AVX/AVX2/FMA/F16C/BMI, x87, and every branch: jcc, jmp, loop, jecxz/jrcxz, call,
 indirect jumps and calls, ret), 16 register, flag, xmm, x87 and memory states each, run as x86 code (Rosetta) and as
 lifted arm64 code. Every general register, the defined flags, DF, every xmm register, MXCSR's control bits, 512 bytes
 of memory, the x87 stack (top, tags, values, the control word, C0-C3 where the manual defines them) and, for a branch,
@@ -179,6 +179,12 @@ both ways, against states built to match (a small alphabet, terminators at chose
 haystack, explicit lengths around 0, 8 and 16 of both signs). They are lifted through `s42_*` in
 `runtime/arm64/x86cpu.h`, written from the manual's definition, so `a64_cpuid` offers SSE4.2 and an image that uses
 them keeps AVX.
+
+F16C (`vcvtph2ps`, `vcvtps2ph`) is offered with AVX. `tests/arm64/f16c.py [work]` checks it without Rosetta: every half
+and every single precision value in the four rounding modes through `f16_to_f32` and `f32_to_f16`, in their NEON version
+and in the C version an x86_64 build uses, against hashes an x86 processor's own instructions gave; then each form
+(xmm, ymm, memory, the immediate's rounding and MXCSR's) as lifted code. The AVX-512 encodings of the same names must be
+refused.
 
 `tests/arm64/cbcall.py <work>` checks entries into the program from native code: three Windows x64 callbacks (int
 and double arguments, two of them on the stack, an integer and a double result) are lifted and called by native arm64
