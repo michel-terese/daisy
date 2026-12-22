@@ -41,11 +41,14 @@ static void bury(id x, int res) { if (!x) return; pthread_mutex_lock(&g12dmu); N
 static void exhume(void) { pthread_mutex_lock(&g12dmu); g12age = (g12age + 1) % 5; NSMutableArray *a = g12dead[g12age]; g12dead[g12age] = nil; NSMutableArray *r = [NSMutableArray array]; for (id x in a) if ([g12deadres containsObject:x]) { [r addObject:x]; [g12deadres removeObject:x]; } pthread_mutex_unlock(&g12dmu); for (id x in r) resident(x, 0); [a release]; }
 static pthread_mutex_t g12pmu = PTHREAD_MUTEX_INITIALIZER; static t12 **g12pl; static int g12npl, g12cpl; /* textures placed in heaps, to find a compressed texture and the plain one that writes its blocks */
 static void unplace(t12 *o) { pthread_mutex_lock(&g12pmu); for (int i = 0; i < g12npl; i++) if (g12pl[i] == o) { g12pl[i] = g12pl[--g12npl]; break; } if (o->twin) { if (o->twin->twin == o) o->twin->twin = 0; o->twin = 0; } pthread_mutex_unlock(&g12pmu); }
-static WINAPI64 uint32_t t_release(t12 *o) { uint32_t r = __sync_sub_and_fetch(&o->ref, 1); if (r || o->kind == T_DEV) return r;
+/* A program may release an object once too often: on Windows the memory it left mostly still answers. So the last objects gone keep
+   their empty shell, with a count below one, and nothing new comes at their address meanwhile. */
+static void shell12(t12 *o) { static t12 *ring[4096]; static uint32_t at; void **vt = o->vt; int kind = o->kind; const char *iface = o->iface, *also = o->also; memset(o, 0, sizeof *o); o->vt = vt; o->kind = kind; o->iface = iface; o->also = also; pthread_mutex_init(&o->mu, 0); free(__atomic_exchange_n(&ring[__sync_fetch_and_add(&at, 1) % 4096], o, __ATOMIC_ACQ_REL)); }
+static WINAPI64 uint32_t t_release(t12 *o) { int r = __sync_sub_and_fetch(&o->ref, 1); if (r < 0) return 0; if (r || o->kind == T_DEV) return r;
     @autoreleasepool { if (o->kind == T_RES) { if (o->buf && !o->hold) vadel(o->va); if (o->pheap) unplace(o); }
     if (o->kind == T_LIST) { endl(o); [o->cb release]; free(o->L); }
     if (o->P) { [o->P->cps release]; [o->P->rps release]; [o->P->rd release]; [o->P->var release]; [o->P->dss release]; [o->P->vs release]; [o->P->ps release]; if (o->P->rs) t_release(o->P->rs); free(o->P); }
-    bury(o->buf, (o->kind == T_RES && !o->hold) || o->kind == T_DHEAP); if (o->hold) t_release(o->hold); bury(o->tex, o->kind == T_RES); bury(o->views, 0); [o->ev release]; [o->samp release]; free(o->blob); free(o->slots); free(o); } return 0; }
+    bury(o->buf, (o->kind == T_RES && !o->hold) || o->kind == T_DHEAP); if (o->hold) t_release(o->hold); bury(o->tex, o->kind == T_RES); bury(o->views, 0); [o->ev release]; [o->samp release]; free(o->blob); free(o->slots); shell12(o); } return 0; }
 static WINAPI64 uint32_t t_qi(t12 *o, const uint8_t *iid, void **out) {
     for (size_t i = 0; i < sizeof iids / sizeof *iids; i++) if (!memcmp(iids[i].g, iid, 16)) { char pad[512]; snprintf(pad, 512, " IUnknown %s %s ", o->iface, o->also ? o->also : ""); char w[80]; snprintf(w, 80, " %s ", iids[i].name);
         if (strstr(pad, w)) { t_addref(o); if (out) *out = o; return 0; } }
