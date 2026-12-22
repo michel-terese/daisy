@@ -624,7 +624,7 @@ K(GlobalAlloc, void *, uint32_t f, uint64_t n) { return w64_zslack(f & 0x40 ? ca
 K(GlobalLock, void *, void *p) { return p; }
 K(GlobalUnlock, int, void *p) { return 1; }
 K(GlobalFree, void *, void *p) { free(p); return 0; }
-K(GetExitCodeThread, int, obj *o, uint32_t *c) { *c = o->done ? o->code : 259; return 1; }
+K(GetExitCodeThread, int, obj *o, uint32_t *c) { *c = o != (obj *)-2 && o->done ? o->code : 259; return 1; }   /* -2: GetCurrentThread's handle */
 void w64_sleep_ms(uint32_t); K(SleepEx, uint32_t, uint32_t ms, int a) { w64_sleep_ms(ms); return 0; }
 K(EnumResourceNamesW, int, void *m, void *t, void *f, int64_t l) { err(1813); return 0; }
 K(SetEnvironmentVariableA, int, const char *n, const char *v) { int r = v ? !setenv(n, v, 1) : !unsetenv(n); w64_penv_changed(); return r; }
@@ -873,7 +873,7 @@ K(OpenMutexW, uint64_t, uint32_t a, int i, const void *n) { return named(3, n, 1
 K(CreateSemaphoreExW, uint64_t, void *s, int i, int m, const void *n, uint32_t f, uint32_t a) { return named(2, n, 1, ^{ return mksem(i, m); }); }
 K(CreateWaitableTimerExW, uint64_t, void *s, const void *n, uint32_t f, uint32_t a) { return mkev(f & 1, 0); }
 K(SignalObjectAndWait, uint32_t, sobj *a, void *b, uint32_t ms, int al) { w_KERNEL32_SetEvent(a); return waitn(1, &b, 0, ms); }
-K(GetThreadId, uint32_t, obj *o) { uint64_t t = 0; if (o->kind == 1) pthread_threadid_np(o->t, &t); return (uint32_t)t; }
+K(GetThreadId, uint32_t, obj *o) { uint64_t t = 0; if (o == (obj *)-2) return w_KERNEL32_GetCurrentThreadId();   /* GetCurrentThread's handle */ if (o->kind == 1) pthread_threadid_np(o->t, &t); return (uint32_t)t; }
 K(GetCurrentProcessorNumber, uint32_t, void) { return 0; }
 /* the machine's real topology from sysctl: one entry per physical core (mask = its logical CPUs), caches, one package,
    one NUMA node. Returning no entries made the Final Fantasy XIV benchmark count 0 cores and divide by it. 32 bytes each. */

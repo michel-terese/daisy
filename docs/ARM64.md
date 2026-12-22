@@ -164,7 +164,8 @@ render target).
 `a64_fiber_switch` keeps it when it swaps the register files.
 
 `tests/w64/winsize.py <work>` places a window where it already is, from its own `WM_SIZE`: nothing changed, so no
-message is sent. Like `fibers.py`, it needs no Windows compiler: clang assembles the code and the test writes the .exe.
+message is sent; `tests/w64/curthread.py <work>` asks about a thread by `GetCurrentThread`'s handle. Like `fibers.py`, they need no
+Windows compiler: clang assembles the code and the test writes the .exe.
 
 `tests/arm64/diff.sh <32-bit exe dir> <work> <64-bit exe dir>` converts each program through both paths on an Apple
 silicon Mac, runs both (x86-64 under Rosetta), and requires identical output; `con32.c` built natively is a third
