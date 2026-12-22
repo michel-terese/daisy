@@ -160,6 +160,9 @@ render target).
 4 GB plus a random shift, so one over about 1 GB covers 0x140000000, the usual address of a Windows program:
 `tools/daisy64.py` estimates the app's size from the code it converts and moves the program to 1 TB, with its libraries.
 
+`tests/w64/fibers.py <work>` makes a fiber on one thread and runs it on two others: `gs:` belongs to the thread, so
+`a64_fiber_switch` keeps it when it swaps the register files.
+
 `tests/arm64/diff.sh <32-bit exe dir> <work> <64-bit exe dir>` converts each program through both paths on an Apple
 silicon Mac, runs both (x86-64 under Rosetta), and requires identical output; `con32.c` built natively is a third
 answer, and a deliberately changed line must be caught. Programs named `win*` open a window and are skipped unless

@@ -313,7 +313,10 @@ void *a64_fiber_new(uint64_t top, uint64_t fn, uint64_t arg) {
 void a64_fiber_switch(void **save, void *to) {
     cpu_t *c = a64_cpu();
     if (!*save && posix_memalign(save, 64, sizeof *c)) abort();
-    memcpy(*save, c, sizeof *c); memcpy(c, to, sizeof *c);
+    /* gs: is the thread's, not the fiber's: a fiber runs on whichever thread switches to it (a job system makes its
+       fibers on one thread and runs them on others), and reads that thread's block and thread storage */
+    greg_t teb = c->fsbase;
+    memcpy(*save, c, sizeof *c); memcpy(c, to, sizeof *c); c->fsbase = teb;
 }
 
 /* ---------------------------------------------------------------- calls into the program from native code */
