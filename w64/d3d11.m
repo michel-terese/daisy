@@ -24,7 +24,7 @@ struct obj { void **vt; int ref, kind; const char *iface, *also; obj *res; void 
     /* layout */ struct { char sem[32]; uint32_t idx, fmt, slot, off, cls, step; } el[32]; int nel;
     /* state */ uint32_t st[72]; id<MTLDepthStencilState> dss; id<MTLSamplerState> ss;
     /* query */ uint32_t qtype; id<MTLCommandBuffer> qcb; uint32_t qoff[16]; int nq; uint64_t qval;
-    /* swap chain */ NSWindow *win; CAMetalLayer *layer; obj *back; };
+    /* swap chain */ NSWindow *win; CAMetalLayer *layer; obj *back; uint64_t due; };
 static id<MTLDevice> g_dev; static id<MTLCommandQueue> g_q; static id<MTLCommandBuffer> g_cb, g_last; static id<MTLRenderCommandEncoder> g_re; static id<MTLLibrary> g_lib; static NSDictionary *g_bind;
 static obj *g_device, *g_ctx; static NSMutableDictionary *g_pso; static id<MTLBuffer> g_vis; static uint32_t g_visn; static id<MTLSamplerState> g_defsamp;
 typedef struct { obj *sh, *cb[14], *srv[128], *samp[16]; uint32_t cbo[14]; } stage;
@@ -509,6 +509,17 @@ M(IDXGISwapChain, GetDesc, uint32_t, obj *s, uint32_t *d) { memcpy(d, s->st, 72)
 M(IDXGISwapChain, ResizeBuffers, uint32_t, obj *s, uint32_t n, uint32_t w, uint32_t h, uint32_t f, uint32_t fl) { end_enc(); swsize(*(void **)(s->st + 12), &w, &h); s->st[0] = w; s->st[1] = h; if (f) s->st[4] = f; if (s->priv) { s->layer.drawableSize = CGSizeMake(w, h); sw12_count(s, n); swbufs(s); return 0; } c_release(s->back); s->layer.drawableSize = CGSizeMake(w, h); return mktex(2, w, h, 1, 1, 1, s->st[4], 1, 0, 0x28, 0, 0, 0, &s->back); }
 W64ADDR(IDXGISwapChain, ResizeTarget, c_zero) W64ADDR(IDXGISwapChain, SetFullscreenState, c_zero)
 M(IDXGISwapChain, GetFullscreenState, uint32_t, obj *s, int *f, obj **t) { if (f) *f = 0; if (t) *t = 0; return 0; }
+/* Present's sync interval. Frames reach the window as IOSurfaces (d9glue.m), which nothing holds back: without this a
+   program that asks for every refresh of its screen drew as fast as it could. The screen is the 60 Hz one its display
+   modes tell it of, so interval n is n / 60 s from one frame to the next. PE2_MAX_FPS sets another limit (30, 120...)
+   or, at 0, none, as for Direct3D 9; it holds for a program that asks for no sync too. */
+static void pace(obj *s, uint32_t sync) {
+    static double cap = -1; if (cap < 0) { const char *e = getenv("PE2_MAX_FPS"); cap = e ? atof(e) : -2; if (e) fprintf(stderr, "d3d: frame rate limit %g\n", cap); }
+    double fps = cap >= 0 ? cap : sync ? 60.0 / (sync > 4 ? 4 : sync) : 0; if (fps <= 0) { s->due = 0; return; }
+    uint64_t per = (uint64_t)(1e9 / fps), now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (!s->due || now > s->due + per) s->due = now;   /* late by more than a frame: start again from now, no catching up */
+    if (s->due > now) usleep((useconds_t)((s->due - now) / 1000));
+    s->due += per; }
 static id<MTLRenderPipelineState> g_blitp;
 /* the back buffer drawn over the whole drawable: converts the pixel format and scales to the window's size */
 int pe2_present_surface(CAMetalLayer *ly, id<MTLTexture> src, id<MTLCommandBuffer> cb, void (*draw)(id<MTLTexture>, id<MTLTexture>));
@@ -530,7 +541,7 @@ static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> r = [(g_pcb ? g_pcb : cb()) renderCommandEncoderWithDescriptor:rp]; if (pe2_present_fence) [r waitForFence:pe2_present_fence beforeStages:MTLRenderStageFragment]; [r setRenderPipelineState:g_blitp]; [r setFragmentTexture:src atIndex:0]; [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; [r endEncoding];
 }
-M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { if (s->priv) return present12(s, sync, fl); @autoreleasepool { end_enc(); if (fl & 1) return 0; s->layer.displaySyncEnabled = sync != 0; static uint64_t n, t0; id<CAMetalDrawable> dr = pe2_present_surface(s->layer, s->back->tex, cb(), present_draw) ? nil : [s->layer nextDrawable];   /* frames reach the window as IOSurfaces (d9glue.m) */ n++; if (n == 60) fprintf(stderr, "d3d11: 60 frames presented\n"); if (n % 600 == 1) { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (n > 1) fprintf(stderr, "d3d11: %.1f fps (600 frames)\n", 600e9 / (t - t0)); t0 = t; }
+M(IDXGISwapChain, Present, uint32_t, obj *s, uint32_t sync, uint32_t fl) { if (!(fl & 1)) pace(s, sync); if (s->priv) return present12(s, sync, fl); @autoreleasepool { end_enc(); if (fl & 1) return 0; s->layer.displaySyncEnabled = sync != 0; static uint64_t n, t0; id<CAMetalDrawable> dr = pe2_present_surface(s->layer, s->back->tex, cb(), present_draw) ? nil : [s->layer nextDrawable];   /* frames reach the window as IOSurfaces (d9glue.m) */ n++; if (n == 60) fprintf(stderr, "d3d11: 60 frames presented\n"); if (n % 600 == 1) { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (n > 1) fprintf(stderr, "d3d11: %.1f fps (600 frames)\n", 600e9 / (t - t0)); t0 = t; }
     if (dr) { MTLPixelFormat p = s->back->tex.pixelFormat; id<MTLTexture> src = s->back->tex;
         /* a window layer takes BGRA, not RGBA (Apple's drivers refuse RGBA8 and keep the old format) */
         MTLPixelFormat lf = p == MTLPixelFormatRGBA8Unorm ? MTLPixelFormatBGRA8Unorm : p == MTLPixelFormatRGBA8Unorm_sRGB ? MTLPixelFormatBGRA8Unorm_sRGB : p;
