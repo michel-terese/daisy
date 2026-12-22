@@ -143,11 +143,14 @@ void *a64_level_mark(void) { return t_lv; }
 /* xmm0 as the last call into the program left it: a callback that returns floating point (tools/cef_bridge.c) */
 uint64_t a64_last_x0(void) { return t_x0.q[0]; }
 void a64_level_restore(void *mark, const cpu_t *save) { t_lv = mark; if (t_cpu && save) *t_cpu = *save; }
-/* continue the program at the state in the register file, on whichever level holds that stack frame */
+/* continue the program at the state in the register file, on whichever level holds that stack frame. Levels entered
+   below the frame on its own stack are over. One entered on another stack is not, whatever its address: it is the one
+   that switched to this fiber and runs it, and a fiber's stack can lie on either side of the thread's */
 static __attribute__((noreturn)) void resume(cpu_t *c) {
-    level *l = t_lv;
-    while (l && c->r[4] >= l->entry_rsp) l = l->up;
-    if (!l) { fprintf(stderr, "w64: resume at %#llx: no call level holds stack %#llx\n", (unsigned long long)c->eip, (unsigned long long)c->r[4]); _exit(71); }
+    level *l = t_lv; const uint8_t *teb = w64_teb(); uint64_t sp = c->r[4], hi = *(const uint64_t *)(teb + 0x08), lo = *(const uint64_t *)(teb + 0x10);
+    int known = sp > lo && sp <= hi;             /* else a stack the program switched to by itself: only the addresses are left to go by */
+    while (l && sp >= l->entry_rsp && !(known && (l->entry_rsp <= lo || l->entry_rsp > hi))) l = l->up;
+    if (!l) { fprintf(stderr, "w64: resume at %#llx: no call level holds stack %#llx\n", (unsigned long long)c->eip, (unsigned long long)sp); _exit(71); }
     t_lv = l; _longjmp(l->jb, 1);
 }
 
