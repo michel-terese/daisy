@@ -16,7 +16,7 @@ int main(int c, char **v) {
     DIR *d = opendir(v[1]); struct dirent *e; int ok = 0, bad = 0, had = 0; if (!d) return 1; mkdir(v[2], 0755);
     while ((e = readdir(d))) {
         char *x = strrchr(e->d_name, '.'); if (!x || (strcmp(x, ".req") && strcmp(x, ".reqg"))) continue; int emu = !strcmp(x, ".reqg");
-        char nm[256], k[8], sh[32], rs[32], p[1200]; snprintf(nm, 256, "%.*s%s", (int)(x - e->d_name), e->d_name, emu ? "_g" : ""); if (sscanf(nm, "%2[a-z]_%16[0-9a-f]_%16[0-9a-f]", k, sh, rs) != 3) continue;
+        char nm[256], k[8], sh[32], rs[32], p[1200]; snprintf(nm, 256, "%.*s%s", (int)(x - e->d_name), e->d_name, emu ? "_g" : ""); if (sscanf(nm, "%4[a-z0-9]_%16[0-9a-f]_%16[0-9a-f]", k, sh, rs) != 3) continue;
         snprintf(p, 1200, "%s/%s.metallib", v[2], nm); struct stat st; if (!stat(p, &st)) { had++; continue; }
         size_t n, m; snprintf(p, 1200, "%s/%s.dxc", v[1], sh); uint8_t *b = rd(p, &n); snprintf(p, 1200, "%s/%s.rts", v[1], rs); uint8_t *r = rd(p, &m); if (!b || !r) { printf("%s: no input\n", nm); bad++; continue; }
         IRError *er = 0; IRVersionedRootSignatureDescriptor *rd_ = IRVersionedRootSignatureDescriptorCreateFromBlob(r, m, &er);
@@ -41,6 +41,7 @@ int main(int c, char **v) {
         IRRootSignature *root = IRRootSignatureCreateFromDescriptor(rd_, &er); if (!root) { printf("%s: root create %d\n", nm, er ? IRErrorGetCode(er) : -1); bad++; continue; }
         IRCompiler *co = IRCompilerCreate(); IRCompilerSetGlobalRootSignature(co, root); IRCompilerSetMinimumDeploymentTarget(co, IROperatingSystem_macOS, "14.0.0"); IRCompilerSetMinimumGPUFamily(co, IRGPUFamilyMetal3);
         IRCompilerSetValidationFlags(co, IRCompilerValidationFlagNone); IRCompilerIgnoreRootSignature(co, true); IRCompilerSetCompatibilityFlags(co, (getenv("DAISY_BOUNDS") ? IRCompatibilityFlagBoundsCheck : 0) | IRCompatibilityFlagSamplerLODBias | IRCompatibilityFlagTextureMinLODClamp | IRCompatibilityFlagPositionInvariance);
+        if (!strncmp(k, "ps", 2) && k[2]) IRCompilerSetIntRTMask(co, (uint8_t)strtoul(k + 2, 0, 16));   /* these color outputs return the bits of their floats */
         if (!strcmp(k, "pd")) IRCompilerSetDualSourceBlendingConfiguration(co, IRDualSourceBlendingConfigurationForceEnabled);
         if (emu) { IRCompilerEnableGeometryAndTessellationEmulation(co, true); IRCompilerSetStageInGenerationMode(co, IRStageInCodeGenerationModeUseSeparateStageInFunction); }
         IRObject *in = IRObjectCreateFromDXIL(b, n, IRBytecodeOwnershipNone), *out = in ? IRCompilerAllocCompileAndLink(co, 0, in, &er) : 0;

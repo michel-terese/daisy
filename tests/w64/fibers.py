@@ -8,7 +8,7 @@ HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 def program(code, data, imports):
     """the source of one section, its labels local to the assembler (L) so that nothing is left to relocate: the code at
     0, at 0x1000 the import table, a pointer Li<name> for each function, and the data; exe() cuts it in two there, and
-    takes the entries at 0x1f00, when there are any, for the function table"""
+    takes the entries at 0x1f00, when the data ends there and there are any, for the function table"""
     at = lambda l: f'{l} - LS + 0x1000'; t = tables = names = ''
     for k, (dll, fns) in enumerate(imports.items()):
         t += f'.long {at(f"La{k}")}, 0, 0, {at(f"Ld{k}")}, {at(f"Lt{k}")}\n'; names += f'Ld{k}: .asciz "{dll}"\n'
@@ -51,16 +51,16 @@ def section(o):
     while struct.unpack_from('<I', b, q)[0] != 0x19: q += struct.unpack_from('<I', b, q + 4)[0]
     size, off = struct.unpack_from('<QI', b, q + 72 + 40); return b[off:off + size]
 def exe(path, code):
-    text, data = code[:0x1000].ljust(0x1000, b'\0'), code[0x1000:].ljust(0x1000, b'\0'); base = 0x140000000
+    text, data = code[:0x1000].ljust(0x1000, b'\0'), code[0x1000:]; size = max(len(data) + 0xfff & ~0xfff, 0x1000); data = data.ljust(size, b'\0'); base = 0x140000000
     h = bytearray(0x400); h[:2] = b'MZ'; struct.pack_into('<I', h, 60, 64); h[64:68] = b'PE\0\0'
     struct.pack_into('<HHIIIHH', h, 68, 0x8664, 2, 0, 0, 0, 240, 0x22)
-    struct.pack_into('<HBBIIIIIQIIHHHHHHIIIIHHQQQQII', h, 88, 0x20b, 14, 0, 0x1000, 0x1000, 0, 0x1000, 0x1000, base, 0x1000, 0x200, 6, 0, 0, 0, 6, 0, 0, 0x3000, 0x400, 0, 3, 0x100, 0x100000, 0x1000, 0x100000, 0x1000, 0, 16)
+    struct.pack_into('<HBBIIIIIQIIHHHHHHIIIIHHQQQQII', h, 88, 0x20b, 14, 0, 0x1000, size, 0, 0x1000, 0x1000, base, 0x1000, 0x200, 6, 0, 0, 0, 6, 0, 0, 0x2000 + size, 0x400, 0, 3, 0x100, 0x100000, 0x1000, 0x100000, 0x1000, 0, 16)
     struct.pack_into('<II', h, 88 + 112 + 8, 0x2000, 40)
     n = 0
-    while n < 20 and any(data[0xf00 + 12 * n:0xf0c + 12 * n]): n += 1
+    while size == 0x1000 and n < 20 and any(data[0xf00 + 12 * n:0xf0c + 12 * n]): n += 1
     if n: struct.pack_into('<II', h, 88 + 112 + 24, 0x2f00, 12 * n)
-    for i, (n, va, ro, fl) in enumerate(((b'.text', 0x1000, 0x400, 0x60000020), (b'.data', 0x2000, 0x1400, 0xc0000040))):
-        struct.pack_into('<8sIIIIIIHHI', h, 88 + 240 + 40 * i, n, 0x1000, va, 0x1000, ro, 0, 0, 0, 0, fl)
+    for i, (n, va, sz, ro, fl) in enumerate(((b'.text', 0x1000, 0x1000, 0x400, 0x60000020), (b'.data', 0x2000, size, 0x1400, 0xc0000040))):
+        struct.pack_into('<8sIIIIIIHHI', h, 88 + 240 + 40 * i, n, sz, va, sz, ro, 0, 0, 0, 0, fl)
     open(path, 'wb').write(h + text + data)
 def run(w, name, asm, what):
     """assemble, convert and run a program, which ends with 42 when all is well"""

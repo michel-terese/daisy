@@ -31,6 +31,7 @@ IRCompiler *IRCompilerCreate(void); void IRCompilerDestroy(IRCompiler *);
 void IRCompilerSetGlobalRootSignature(IRCompiler *, const IRRootSignature *); void IRCompilerSetMinimumDeploymentTarget(IRCompiler *, int, const char *); void IRCompilerSetMinimumGPUFamily(IRCompiler *, int);
 void IRCompilerSetValidationFlags(IRCompiler *, int); void IRCompilerIgnoreRootSignature(IRCompiler *, bool); void IRCompilerSetCompatibilityFlags(IRCompiler *, int);
 void IRCompilerSetDualSourceBlendingConfiguration(IRCompiler *, int); void IRCompilerEnableGeometryAndTessellationEmulation(IRCompiler *, bool); void IRCompilerSetStageInGenerationMode(IRCompiler *, int);
+void IRCompilerSetIntRTMask(IRCompiler *, uint8_t);
 IRObject *IRObjectCreateFromDXIL(const uint8_t *, size_t, int); IRObject *IRCompilerAllocCompileAndLink(IRCompiler *, const char *, const IRObject *, IRError **); void IRObjectDestroy(IRObject *);
 IRShaderStage IRObjectGetMetalIRShaderStage(const IRObject *); bool IRObjectGetMetalLibBinary(const IRObject *, IRShaderStage, IRMetalLibBinary *); bool IRObjectGetReflection(const IRObject *, IRShaderStage, IRShaderReflection *);
 IRMetalLibBinary *IRMetalLibBinaryCreate(void); void IRMetalLibBinaryDestroy(IRMetalLibBinary *); size_t IRMetalLibGetBytecodeSize(const IRMetalLibBinary *); size_t IRMetalLibGetBytecode(const IRMetalLibBinary *, uint8_t *);

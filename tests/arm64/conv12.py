@@ -7,11 +7,13 @@ def rootsig():
     """a root signature that takes vertex buffers and has a constant buffer b0, which the pixel shader reads, in its container"""
     body = struct.pack('<6I', 1, 1, 24, 0, 44, 1) + struct.pack('<3I2I', 2, 0, 36, 0, 0)   # one parameter: a CBV, all stages, its register at 36
     return struct.pack('<4s16sIIII', b'DXBC', b'', 1, 44 + len(body), 1, 36) + struct.pack('<4sI', b'RTS0', len(body)) + body
+def build(w, lib):
+    subprocess.run(['clang', '-arch', platform.machine(), '-O2', '-w', '-o', w + '/conv12', HERE + '/tools/msc12/conv12.c', '-L' + lib, '-lmetalirconverter', '-Wl,-rpath,' + lib], check=True)
 if __name__ == '__main__':
     if len(sys.argv) != 3: sys.exit(__doc__)
     w, lib = map(os.path.abspath, sys.argv[1:]); i, o = w + '/in', w + '/out'
     for d in (i, o): shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
-    subprocess.run(['clang', '-arch', platform.machine(), '-O2', '-w', '-o', w + '/conv12', HERE + '/tools/msc12/conv12.c', '-L' + lib, '-lmetalirconverter', '-Wl,-rpath,' + lib], check=True)
+    build(w, lib)
     src = open(HERE + '/tests/d3d12/shaders.h').read(); open(i + f'/{9:016x}.rts', 'wb').write(rootsig()); bad = 0
     for n, (k, entry) in enumerate((('vs', 'VSMain'), ('ps', 'PSMain')), 1):
         open(i + f'/{n:016x}.dxc', 'wb').write(bytes(map(int, re.search(r'g_%s\[\] = \{([\d,\s]+)\}' % k, src).group(1).strip(', \n').split(',')))); open(i + f'/{k}_{n:016x}_{9:016x}.req', 'w').close()
