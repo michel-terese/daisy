@@ -170,6 +170,12 @@ C(_locking, int, int f, int m, int n) { return 0; }
 C(wcstoll, int64_t, const uint16_t *s, uint16_t **e, int b) { char t[128]; int i = 0; for (; s[i] && i < 127 && s[i] < 128; i++) t[i] = (char)s[i]; t[i] = 0; char *q; int64_t v = strtoll(t, &q, b); if (e) *e = (uint16_t *)s + (q - t); return v; }
 C(wcstoull, uint64_t, const uint16_t *s, uint16_t **e, int b) { char t[128]; int i = 0; for (; s[i] && i < 127 && s[i] < 128; i++) t[i] = (char)s[i]; t[i] = 0; char *q; uint64_t v = strtoull(t, &q, b); if (e) *e = (uint16_t *)s + (q - t); return v; }
 C(wcstok_s, uint16_t *, uint16_t *s, const uint16_t *d, uint16_t **c) { if (!s) s = *c; if (!s) return 0; for (; *s; s++) { const uint16_t *q = d; while (*q && *q != *s) q++; if (!*q) break; } if (!*s) { *c = s; return 0; } uint16_t *r = s; for (; *s; s++) { const uint16_t *q = d; while (*q && *q != *s) q++; if (*q) { *s++ = 0; break; } } *c = s; return r; }
+/* wcstok takes two arguments in msvcrt.dll and keeps its place itself; in the universal C runtime it takes a third, the
+   place, which may be 0 (loader.c gives that one to the api-ms-win-crt-* names) */
+static __thread uint16_t *g_tokw;
+C(wcstok, uint16_t *, uint16_t *s, const uint16_t *d) { return w_msvcrt_wcstok_s(s, d, &g_tokw); }
+C(wcstok_ucrt, uint16_t *, uint16_t *s, const uint16_t *d, uint16_t **c) { return w_msvcrt_wcstok_s(s, d, c ? c : &g_tokw); }
+C(_wcslwr, uint16_t *, uint16_t *s) { for (uint16_t *p = s; p && *p; p++) if (*p < 128) *p = (uint16_t)tolower(*p); return s; }
 K(GetSystemTimeAdjustment, int, uint32_t *a, uint32_t *i, int *d) { *a = *i = 156250; *d = 1; return 1; }
 K(PathCchSkipRoot, uint32_t, const uint16_t *p, const uint16_t **e) { if (p[0] && p[1] == ':') { *e = p + 2 + (p[2] == '\\'); return 0; } if (p[0] == '\\' && p[1] != '\\') { *e = p + 1; return 0; } return 0x80070057u; }
 K(PathCchCombineEx, uint32_t, uint16_t *o, uint64_t n, const uint16_t *a, const uint16_t *b, uint32_t f) { uint16_t t[2048]; int k = 0; uint32_t la = 0, lb = 0; while (a && a[la]) la++; while (b && b[lb]) lb++; if (la > 990 || lb > 1030) return 0x800700ceu; int abs = b && b[0] && (b[1] == ':' || b[0] == '\\'); if (a && !abs) for (; a[k] && k < 1000; k++) t[k] = a[k]; if (k && b && b[0] && t[k - 1] != '\\') t[k++] = '\\'; for (int i = 0; b && b[i] && k < 2040; i++) t[k++] = b[i]; t[k] = 0;
