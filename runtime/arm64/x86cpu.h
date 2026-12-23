@@ -17,11 +17,10 @@
 typedef union { uint8_t b[16]; uint16_t w[8]; uint32_t d[4]; uint64_t q[2]; float f[4]; double g[2];
                 int8_t sb[16]; int16_t sw[8]; int32_t sd[4]; int64_t sq[2]; } xmm_t;
 
-/* An xmm_t as a vector, for the packed integer instructions, one operation each: written lane by lane, inside a longer
-   piece of code, they went through general registers and every lane cost several instructions. Not members of the union:
-   packed doubles, which are computed one by one (sse_fix), would then be taken out of a vector each time. */
+/* An xmm_t as a vector, for the packed instructions, one operation each: written lane by lane, inside a longer piece of
+   code, the integers went through general registers and every lane, of floats too, cost several instructions. */
 #define XV(t, n) typedef t n __attribute__((vector_size(16), aligned(8), may_alias));
-XV(uint8_t, xv_b) XV(uint16_t, xv_w) XV(uint32_t, xv_d) XV(uint64_t, xv_q) XV(int8_t, xv_sb) XV(int16_t, xv_sw) XV(int32_t, xv_sd) XV(int64_t, xv_sq)
+XV(uint8_t, xv_b) XV(uint16_t, xv_w) XV(uint32_t, xv_d) XV(uint64_t, xv_q) XV(int8_t, xv_sb) XV(int16_t, xv_sw) XV(int32_t, xv_sd) XV(int64_t, xv_sq) XV(float, xv_f) XV(double, xv_g)
 #undef XV
 typedef int32_t xv_sd8 __attribute__((vector_size(32)));
 typedef uint32_t xv_d8 __attribute__((vector_size(32)));
@@ -363,6 +362,30 @@ static inline double sse_nan(double a, double b) {
     u |= 0x0008000000000000ull; double r; memcpy(&r, &u, 8); return r;
 }
 static inline float  sse_fixf(float r, float a, float b)    { return __builtin_expect(r != r, 0) ? sse_nanf(a, b) : r; }
+/* The same for packed floats (f) and doubles (g): one test for all the lanes, and the lanes that are NaN mended together */
+#define PICK(u, m, a, b) ((xv_##u)(((xv_##u)(m) & (xv_##u)(a)) | (~(xv_##u)(m) & (xv_##u)(b))))
+#define PACKED(f, u, bad, quiet) \
+    static inline xv_##f sse_fixv##f(xv_##f r, xv_##f a, xv_##f b) { \
+        if (__builtin_expect(__builtin_reduce_min((xv_##u)(r == r)) == 0, 0)) { \
+            xv_##u n = PICK(u, a != a, a, PICK(u, b != b, b, (xv_##u){0} + bad)) | quiet; r = (xv_##f)PICK(u, r == r, r, n); } \
+        return r; } \
+    static inline xv_##f sse_minv##f(xv_##f a, xv_##f b) { return (xv_##f)PICK(u, a < b, a, b); } \
+    static inline xv_##f sse_maxv##f(xv_##f a, xv_##f b) { return (xv_##f)PICK(u, a > b, a, b); } \
+    static inline xv_##u sse_cmpv##f(int pred, xv_##f a, xv_##f b) {   /* sse_cmp */ \
+        xv_##u un = (xv_##u)(a != a) | (xv_##u)(b != b), r; \
+        switch (pred & 7) { \
+        case 0: r = (xv_##u)(a == b); if (pred & 8) r |= un; break; \
+        case 1: r = (xv_##u)(a < b); if (pred & 8) r |= un; break; \
+        case 2: r = (xv_##u)(a <= b); if (pred & 8) r |= un; break; \
+        case 3: r = pred & 8 ? (xv_##u){0} : un; break; \
+        case 4: r = pred & 8 ? (xv_##u)(a < b) | (xv_##u)(a > b) : ~(xv_##u)(a == b); break; \
+        case 5: r = pred & 8 ? (xv_##u)(a >= b) : ~(xv_##u)(a < b); break; \
+        case 6: r = pred & 8 ? (xv_##u)(a > b) : ~(xv_##u)(a <= b); break; \
+        default: r = pred & 8 ? ~(xv_##u){0} : ~un; } \
+        return r; }
+PACKED(f, d, 0xff800000u, 0x00400000u)
+PACKED(g, q, 0xfff0000000000000ull, 0x0008000000000000ull)
+#undef PACKED
 /* FMA: a NaN result takes the first NaN operand in instruction order, else the negative default NaN */
 static inline float  fma_fixf(float r, float a, float b, float c) { return __builtin_expect(r != r, 0) ? (a != a ? sse_nanf(a, b) : sse_nanf(b, c)) : r; }
 static inline double fma_fixg(double r, double a, double b, double c) { return __builtin_expect(r != r, 0) ? (a != a ? sse_nan(a, b) : sse_nan(b, c)) : r; }

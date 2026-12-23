@@ -1246,9 +1246,8 @@ class Lifter:
             return [f'xmm_t s_; LDX(M, {a}, &s_);'], 's_'
         return [f'xmm_t s_ = {{0}}; memcpy(&s_, MEM({a}), {size});'], 's_'
 
-    # The packed integer instructions as one vector operation (x86cpu.h's VEC), from what they do to one lane. A
+    # The packed instructions as one vector operation (x86cpu.h's VEC), from what they do to one lane. A
     # class without this (vector = False) writes the lanes out: tests/w64/packed.py compares the two.
-    # The shuffles of floats and doubles stay lane by lane: their arithmetic is (sse_fix).
     vector = True
     VEC = {'{d} > {s} ? {d} : {s}': '__builtin_elementwise_max({d}, {s})', '{d} < {s} ? {d} : {s}': '__builtin_elementwise_min({d}, {s})',
            '{d} == {s} ? -1 : 0': '{d} == {s}', '{d} > {s} ? -1 : 0': '{d} > {s}', '{d} == {s} ? ~0ull : 0': '{d} == {s}', '{d} > {s} ? -1ll : 0': '{d} > {s}',
@@ -1258,6 +1257,10 @@ class Lifter:
     VEC.update((e, e) for e in ('{d} + {s}', '{d} - {s}', '{d} * {s}', '{d} & {s}', '{d} | {s}', '{d} ^ {s}', '~{d} & {s}'))
     VEC.update((f'sat_{t}({{d}} {op} {{s}})', f'__builtin_elementwise_{n}_sat({{d}}, {{s}})') for t in ('u8', 'u16', 's8', 's16') for op, n in (('+', 'add'), ('-', 'sub')))
     VEC.update((f'({t})(({{d}} + {{s}} + 1) >> 1)', '({d} | {s}) - (({d} ^ {s}) >> 1)') for t in ('uint8_t', 'uint16_t'))
+
+    VEC.update((f'sse_fix{t}({{d}} {op} {{s}}, {{d}}, {{s}})', f'sse_fixv{f}({{d}} {op} {{s}}, {{d}}, {{s}})') for t, f in (('f', 'f'), ('', 'g')) for op in '+-*/')
+    VEC.update((f'sse_{n}{t}({{d}}, {{s}})', f'sse_{n}v{f}({{d}}, {{s}})') for t, f in (('f', 'f'), ('', 'g')) for n in ('min', 'max'))
+    VEC.update((f'sse_sqrt{t}({{s}})', f'sse_fixv{f}(__builtin_elementwise_sqrt({{s}}), {{s}}, (xv_{f}){{{{0}}}})') for t, f in (('f', 'f'), ('', 'g')))
 
     @staticmethod
     def shuffle(fld, a, b, idx):
@@ -1269,7 +1272,7 @@ class Lifter:
         pre, s = self.xsrc(o[1], msize)
         d = self.xr(o[0])
         fld, n = lanes
-        if self.vector and fld not in 'fg' and expr in self.VEC:
+        if self.vector and expr in self.VEC:
             return ['{'] + pre + [f'VEC({fld}, {d}) = (xv_{fld})({self.VEC[expr].format(d=f"VEC({fld}, {d})", s=f"VEC({fld}, {s})")}); }}']
         body = expr.format(d=f'd_.{fld}[k]', s=f'{s}.{fld}[k]')
         return ['{'] + pre + [f'xmm_t d_ = {d}; for (int k = 0; k < {n}; k++) d_.{fld}[k] = {body}; {d} = d_; }}']
@@ -1388,6 +1391,7 @@ class Lifter:
         f, n, sz, w = {'ss': ('f', 1, 4, 'd'), 'sd': ('g', 1, 8, 'q'), 'ps': ('f', 4, 16, 'd'), 'pd': ('g', 2, 16, 'q')}[kind]
         pre, s = self.xsrc(o[1], sz)
         d = self.xr(o[0])
+        if self.vector and n > 1: return ['{'] + pre + [f'VEC({w}, {d}) = sse_cmpv{f}({pred}, VEC({f}, {d}), VEC({f}, {s})); }}']
         ones = '0xffffffffu' if w == 'd' else '~0ull'
         return ['{'] + pre + [f'xmm_t d_ = {d}; for (int k = 0; k < {n}; k++) d_.{w}[k] = sse_cmp({pred}, {d}.{f}[k], {s}.{f}[k]) ? {ones} : 0; {d} = d_; }}']
 
@@ -1411,6 +1415,7 @@ class Lifter:
     def xconv(self, o, df, n, sf, cast, ssize=16):
         pre, s = self.xsrc(o[1], ssize)
         d = self.xr(o[0])
+        if self.vector and n == 4: return ['{'] + pre + [f'VEC({df}, {d}) = __builtin_convertvector(VEC({sf}, {s}), xv_{df}); }}']
         return ['{'] + pre + [f'xmm_t d_ = {{0}}; for (int k = 0; k < {n}; k++) d_.{df}[k] = {cast}{s}.{sf}[k]; {d} = d_; }}']
     def i_cvtps2dq(self, i, o):
         pre, s = self.xsrc(o[1])
@@ -1431,9 +1436,11 @@ class Lifter:
     # shuffles
     def i_shufps(self, i, o):
         pre, s = self.xsrc(o[1]); d = self.xr(o[0]); k = o[2].imm
+        if self.vector: return ['{'] + pre + [f'VEC(d, {d}) = {self.shuffle("d", d, s, [k & 3, k >> 2 & 3, 4 + (k >> 4 & 3), 4 + (k >> 6 & 3)])}; }}']
         return ['{'] + pre + [f'xmm_t d_; d_.d[0] = {d}.d[{k & 3}]; d_.d[1] = {d}.d[{(k >> 2) & 3}]; d_.d[2] = {s}.d[{(k >> 4) & 3}]; d_.d[3] = {s}.d[{(k >> 6) & 3}]; {d} = d_; }}']
     def i_shufpd(self, i, o):
         pre, s = self.xsrc(o[1]); d = self.xr(o[0]); k = o[2].imm
+        if self.vector: return ['{'] + pre + [f'VEC(q, {d}) = {self.shuffle("q", d, s, [k & 1, 2 + (k >> 1 & 1)])}; }}']
         return ['{'] + pre + [f'xmm_t d_; d_.q[0] = {d}.q[{k & 1}]; d_.q[1] = {s}.q[{(k >> 1) & 1}]; {d} = d_; }}']
     def i_pshufd(self, i, o):
         pre, s = self.xsrc(o[1]); d = self.xr(o[0]); k = o[2].imm
@@ -1448,14 +1455,14 @@ class Lifter:
         if self.vector: return ['{'] + pre + [f'VEC(w, {d}) = {self.shuffle("w", s, s, [0, 1, 2, 3] + [4 + (k >> 2 * j & 3) for j in range(4)])}; }}']
         return ['{'] + pre + [f'xmm_t d_ = {s}; ' + ' '.join(f'd_.w[{4 + j}] = {s}.w[{4 + ((k >> (2 * j)) & 3)}];' for j in range(4)) + f' {d} = d_; }}']
 
-    def unpck(self, o, fld, n, hi, vector=True):
+    def unpck(self, o, fld, n, hi):
         pre, s = self.xsrc(o[1]); d = self.xr(o[0]); h = n if hi else 0
-        if self.vector and vector: return ['{'] + pre + [f'VEC({fld}, {d}) = {self.shuffle(fld, d, s, [h + k // 2 + k % 2 * 2 * n for k in range(2 * n)])}; }}']
+        if self.vector: return ['{'] + pre + [f'VEC({fld}, {d}) = {self.shuffle(fld, d, s, [h + k // 2 + k % 2 * 2 * n for k in range(2 * n)])}; }}']
         return ['{'] + pre + [f'xmm_t d_; for (int k = 0; k < {n}; k++) {{ d_.{fld}[2 * k] = {d}.{fld}[{h} + k]; d_.{fld}[2 * k + 1] = {s}.{fld}[{h} + k]; }} {d} = d_; }}']
-    def i_unpcklps(self, i, o): return self.unpck(o, 'd', 2, False, False)
-    def i_unpckhps(self, i, o): return self.unpck(o, 'd', 2, True, False)
-    def i_unpcklpd(self, i, o): return self.unpck(o, 'q', 1, False, False)
-    def i_unpckhpd(self, i, o): return self.unpck(o, 'q', 1, True, False)
+    def i_unpcklps(self, i, o): return self.unpck(o, 'd', 2, False)
+    def i_unpckhps(self, i, o): return self.unpck(o, 'd', 2, True)
+    def i_unpcklpd(self, i, o): return self.unpck(o, 'q', 1, False)
+    def i_unpckhpd(self, i, o): return self.unpck(o, 'q', 1, True)
     def i_punpcklbw(self, i, o): return self.unpck(o, 'b', 8, False)
     def i_punpckhbw(self, i, o): return self.unpck(o, 'b', 8, True)
     def i_punpcklwd(self, i, o): return self.unpck(o, 'w', 4, False)
@@ -1552,6 +1559,9 @@ class Lifter:
     def fx(f, a, op, b): return f"{'sse_fixf' if f == 'f' else 'sse_fix'}({a} {op} {b}, {a}, {b})"
     def horiz(self, o, f, op):
         n = 4 if f == 'f' else 2; h = n // 2
+        if self.vector:
+            pre, s = self.xsrc(o[1]); d = self.xr(o[0]); a, b = (self.shuffle(f, d, s, range(k, 2 * n, 2)) for k in (0, 1))
+            return ['{'] + pre + [f'xv_{f} a_ = {a}, b_ = {b}; VEC({f}, {d}) = sse_fixv{f}(a_ {op} b_, a_, b_); }}']
         return self.xop(o, 16, ' '.join(f'd_.{f}[{j}] = {self.fx(f, f"{{d}}.{f}[{2 * j}]", op, f"{{d}}.{f}[{2 * j + 1}]")};' for j in range(h)) + ' ' +
                         ' '.join(f'd_.{f}[{h + j}] = {self.fx(f, f"{{s}}.{f}[{2 * j}]", op, f"{{s}}.{f}[{2 * j + 1}]")};' for j in range(h)))
     def i_haddps(self, i, o): return self.horiz(o, 'f', '+')
@@ -1559,6 +1569,9 @@ class Lifter:
     def i_haddpd(self, i, o): return self.horiz(o, 'g', '+')
     def i_hsubpd(self, i, o): return self.horiz(o, 'g', '-')
     def addsub(self, o, f, n):
+        if self.vector:
+            pre, s = self.xsrc(o[1]); a, b = f'VEC({f}, {self.xr(o[0])})', f'VEC({f}, {s})'
+            return ['{'] + pre + [f'{a} = sse_fixv{f}(__builtin_shufflevector({a} - {b}, {a} + {b}, {", ".join(str(k + k % 2 * n) for k in range(n))}), {a}, {b}); }}']
         return self.xop(o, 16, ' '.join(f'd_.{f}[{j}] = {self.fx(f, f"{{d}}.{f}[{j}]", "-" if j % 2 == 0 else "+", f"{{s}}.{f}[{j}]")};' for j in range(n)))
     def i_addsubps(self, i, o): return self.addsub(o, 'f', 4)
     def i_addsubpd(self, i, o): return self.addsub(o, 'g', 2)
@@ -2041,7 +2054,7 @@ class Lifter:
     def vbcast(self, i, o, f):
         sz = {'b': 1, 'w': 2, 'd': 4, 'q': 8}[f]
         pre, s = self.xsrc(self.vpart(o[1], 0, False), sz)
-        return ['{'] + pre + [f'xmm_t v_; for (int k = 0; k < {16 // sz}; k++) v_.{f}[k] = {s}.{f}[0];'] + \
+        return ['{'] + pre + [f'xmm_t v_; VEC({f}, v_) = (xv_{f}){{0}} + {s}.{f}[0];' if self.vector else f'xmm_t v_; for (int k = 0; k < {16 // sz}; k++) v_.{f}[k] = {s}.{f}[0];'] + \
             self.vset(o[0], 'v_', 'v_' if self.isymm(o[0]) else '(xmm_t){0}') + ['}']
     def i_vbroadcastf128(self, i, o):
         pre, s = self.xsrc(o[1], 16)
