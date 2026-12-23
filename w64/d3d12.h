@@ -8,19 +8,20 @@ enum { T_DEV = 100, T_QUEUE, T_ALLOC, T_LIST, T_FENCE, T_RES, T_HEAP, T_DHEAP, T
 /* one descriptor: its handle (CPU and GPU alike) is the address of this record */
 typedef struct slot { uint64_t e[3]; uint64_t *gpu; uint64_t gva; id<MTLTexture> tex; struct t12 *res; uint32_t level, slice, count, fmt, kind, near; } slot;
 _Static_assert(sizeof(slot) == 80, "slot");
-typedef struct { uint8_t type; uint32_t off, n; } rparam;
+typedef struct { uint8_t type; uint32_t off, n, srv; } rparam;   /* srv: a table's descriptors up to the last shader resource view, ~0 for no end */
+typedef struct { const slot *s; uint32_t n; } tab12;
 typedef struct t12 { void **vt; int ref, kind; const char *iface, *also; pthread_mutex_t mu;
     /* resource */ id<MTLBuffer> buf; id<MTLTexture> tex; uint8_t desc[56]; uint32_t heap; uint64_t va; NSMutableDictionary *views; struct t12 *pheap, *twin, *hold; uint64_t poff;
     /* heaps */ slot *slots; uint32_t nslots, hflags, htype;
     /* queue, list */ uint32_t ltype; id<MTLCommandBuffer> cb; id<MTLRenderCommandEncoder> re; id<MTLComputeCommandEncoder> ce; id<MTLBlitCommandEncoder> be; struct lst *L;
     /* fence */ id<MTLSharedEvent> ev; uint64_t val, top; uint32_t sent, seen; struct { uint64_t v; void *h; } wait[64]; int nwait; pthread_cond_t cv;
-    /* root signature */ rparam rp[64]; int nrp; uint32_t rsize, sampoff; id<MTLBuffer> samp; uint64_t hash; void *blob; uint64_t blobn; const uint8_t *rts; uint32_t rtsn;
+    /* root signature */ rparam rp[64]; int nrp; uint32_t rsize, sampoff; int anyslot; id<MTLBuffer> samp; uint64_t hash; void *blob; uint64_t blobn; const uint8_t *rts; uint32_t rtsn;
     /* pipeline */ struct pso12 *P; /* bundle */ NSMutableData *blog;
     /* signature */ uint32_t stride, nargs, argt[16][4]; } t12;
 typedef struct pso12 { int compute; uint32_t tg[3]; id<MTLComputePipelineState> cps; id<MTLRenderPipelineState> rps; MTLRenderPipelineDescriptor *rd; NSMutableDictionary *var; id<MTLDepthStencilState> dss;
     struct { int slot; uint32_t off, fmt, cls, step, attr; } el[32]; int nel; uint32_t slots, rast[11], topo; uint32_t stride0[32]; t12 *rs; id<MTLFunction> vs, ps; int ok; int vx, np, nv, vpp, vout, voff; uint8_t vsl[16]; char nm[160]; void *src; struct t12 *pull[4]; int mesh; uint32_t otg[3]; } pso12;
 typedef struct lst { t12 *pso, *rs[2], *hp[2]; uint8_t root[2][768]; int rdirty[2], pdirty, sdirty; slot rt[8], ds; int nrt, hasds; uint32_t topo; struct { uint64_t va; uint32_t size, stride; } vb[32]; struct { uint64_t va; uint32_t size, fmt; } ib;
-    float vp[16][6]; int32_t sc[16][4]; int nvp, nsc; float bf[4]; uint32_t sref; struct { slot s; float c[4]; float d; uint32_t st, fl; } clr[16]; int nclr; int closed, vbdirty; t12 *qh; uint32_t vismode, visoff; id<MTLBuffer> vis; uint64_t lastkey; t12 *arm[8]; int narm, armleft, armuse; uint32_t ndraw, ndisp; char lab[64]; struct { uint64_t a, b; } wr[32]; int nwr; } lst;
+    float vp[16][6]; int32_t sc[16][4]; int nvp, nsc; float bf[4]; uint32_t sref; struct { slot s; float c[4]; float d; uint32_t st, fl; } clr[16]; int nclr; int closed, vbdirty; t12 *qh; uint32_t vismode, visoff; id<MTLBuffer> vis; uint64_t lastkey; t12 *arm[8]; int narm, armleft, armuse; uint32_t ndraw, ndisp; char lab[64]; struct { uint64_t a, b; } wr[32]; int nwr; tab12 seen[256]; int anyslot; uint32_t ntab, ctab; tab12 *tab; /* lreset leaves the last two */ } lst;
 static t12 *g12; static id<MTLCommandQueue> g12q[3]; static id<MTLFence> g12f[3]; static id g12set; static int g12setdirty; static pthread_mutex_t g12mu = PTHREAD_MUTEX_INITIALIZER;
 /* W64_GPUTIME=<frame>: how long the GPU spent on each command list of that frame, named by its first pipeline */
 static long g12frame, g12watch, g12gpt;
@@ -40,12 +41,15 @@ static pthread_mutex_t g12dmu = PTHREAD_MUTEX_INITIALIZER; static NSMutableSet *
 static void bury(id x, int res) { if (!x) return; pthread_mutex_lock(&g12dmu); NSMutableArray **a = &g12dead[g12age]; if (!*a) *a = [NSMutableArray new]; [*a addObject:x]; if (res) { if (!g12deadres) g12deadres = [NSMutableSet new]; [g12deadres addObject:x]; } pthread_mutex_unlock(&g12dmu); [x release]; }
 /* Metal takes a texture buffer only from a multiple of 16 bytes, and the converter's shaders do not add the remainder that is
    passed to them: a typed view that starts elsewhere would read the elements before it. Such a view reads a copy. This is the
-   one of memory the processor writes (an upload heap): it is made again before each execution, when the program has to be done
-   writing, and lives as long as a descriptor names it (slot.near), then four presented frames. Copies share larger blocks.
+   one of memory the processor writes (an upload heap): it is made again before each execution that reads it, when the program
+   has to be done writing, and lives as long as a descriptor names it (slot.near), then four presented frames. Copies share
+   larger blocks.
    A view of three 32-bit components (wideview below) over such memory is one of these too, with the fourth component added: a
-   program that places its data elsewhere for each picture makes a new view each time, and only those still named are copied. */
+   program that places its data elsewhere for each picture makes a new view each time. Many descriptors are never written
+   again, so that the views of old pictures stay named by thousands: an execution copies those in the descriptor tables of its
+   lists (tab12), or all of them when a list may read any descriptor. */
 typedef struct nblk { struct nblk *next; id<MTLBuffer> b; uint32_t at, live; } nblk;
-typedef struct near12 { uint32_t next, prev, refs; t12 *r; const uint8_t *src; uint8_t *dst; uint32_t len, one; nblk *blk; id<MTLTexture> tex; } near12;
+typedef struct near12 { uint32_t next, prev, refs; t12 *r; const uint8_t *src; uint8_t *dst; uint32_t len, one, run; nblk *blk; id<MTLTexture> tex; } near12;
 enum { NNEAR = 65536 }; static near12 g12n[NNEAR];   /* 0 heads the list of the living */
 static uint32_t g12nfree, g12ntop, g12ndead[5]; static nblk *g12nblk, *g12ncur;
 static void near_ref(uint32_t i, int d) { pthread_mutex_lock(&g12dmu); near12 *n = &g12n[i]; if (!(n->refs += d)) { g12n[n->prev].next = n->next; g12n[n->next].prev = n->prev; n->src = 0; n->next = g12ndead[g12age]; g12ndead[g12age] = i; } pthread_mutex_unlock(&g12dmu); }
@@ -53,9 +57,8 @@ static uint32_t near12_make(t12 *r, uint64_t off, uint32_t len, uint32_t el, MTL
     uint32_t z = one ? len / 12 * 16 : (len + 15) & ~15u; nblk *b = g12ncur; if (!b || b->at + (uint64_t)z > b->b.length) { for (b = g12nblk; b; b = b->next) if (!b->live && b->b.length >= z) break; if (b) b->at = 0; else { b = calloc(1, sizeof *b); b->b = [g_dev newBufferWithLength:z > 1 << 18 ? z : 1 << 18 options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked]; resident(b->b, 1); b->next = g12nblk; g12nblk = b; } g12ncur = b; }
     MTLTextureDescriptor *d = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:pf width:len / el resourceOptions:b->b.resourceOptions usage:MTLTextureUsageShaderRead]; id<MTLTexture> t = [b->b newTextureWithDescriptor:d offset:b->at bytesPerRow:z];
     if (!t) { g12n[i].next = g12nfree; g12nfree = i; pthread_mutex_unlock(&g12dmu); return 0; }
-    g12n[i] = (near12){g12n[0].next, 0, 0, r, (const uint8_t *)r->buf.contents + off, (uint8_t *)b->b.contents + b->at, len, one, b, t}; g12n[g12n[0].next].prev = i; g12n[0].next = i; b->at += z; b->live++; pthread_mutex_unlock(&g12dmu); return i; }
+    g12n[i] = (near12){g12n[0].next, 0, 0, r, (const uint8_t *)r->buf.contents + off, (uint8_t *)b->b.contents + b->at, len, one, 0, b, t}; g12n[g12n[0].next].prev = i; g12n[0].next = i; b->at += z; b->live++; pthread_mutex_unlock(&g12dmu); return i; }
 static void near_fill(const near12 *n) { if (!n->one) { memcpy(n->dst, n->src, n->len); return; } uint8_t *d = n->dst; for (const uint8_t *s = n->src, *e = s + n->len; s < e; s += 12, d += 16) { memcpy(d, s, 12); memcpy(d + 12, &n->one, 4); } }
-static void near_copy(void) { if (!g12n[0].next) return; pthread_mutex_lock(&g12dmu); for (uint32_t i = g12n[0].next; i; i = g12n[i].next) if (g12n[i].src) near_fill(&g12n[i]); pthread_mutex_unlock(&g12dmu); }
 static void near_gone(t12 *r) { if (!g12n[0].next) return; pthread_mutex_lock(&g12dmu); for (uint32_t i = g12n[0].next; i; i = g12n[i].next) if (g12n[i].r == r) g12n[i].src = 0; pthread_mutex_unlock(&g12dmu); }
 static void exhume(void) { pthread_mutex_lock(&g12dmu); g12age = (g12age + 1) % 5; for (uint32_t i = g12ndead[g12age], x; i; i = x) { x = g12n[i].next; g12n[i].blk->live--; [g12n[i].tex release]; g12n[i].next = g12nfree; g12nfree = i; } g12ndead[g12age] = 0; NSMutableArray *a = g12dead[g12age]; g12dead[g12age] = nil; NSMutableArray *r = [NSMutableArray array]; for (id x in a) if ([g12deadres containsObject:x]) { [r addObject:x]; [g12deadres removeObject:x]; } pthread_mutex_unlock(&g12dmu); for (id x in r) resident(x, 0); [a release]; }
 static pthread_mutex_t g12pmu = PTHREAD_MUTEX_INITIALIZER; static t12 **g12pl; static int g12npl, g12cpl; /* textures placed in heaps, to find a compressed texture and the plain one that writes its blocks */
@@ -66,7 +69,7 @@ static void shell12(t12 *o) { static t12 *ring[4096]; static uint32_t at; void *
 static void unwide(t12 *r);
 static WINAPI64 uint32_t t_release(t12 *o) { int r = __sync_sub_and_fetch(&o->ref, 1); if (r < 0) return 0; if (r || o->kind == T_DEV) return r;
     @autoreleasepool { if (o->kind == T_RES) { if (o->buf) { unwide(o); near_gone(o); } if (o->buf && !o->hold) vadel(o->va); if (o->pheap) unplace(o); }
-    if (o->kind == T_LIST) { endl(o); [o->cb release]; free(o->L); }
+    if (o->kind == T_LIST) { endl(o); [o->cb release]; if (o->L) free(o->L->tab); free(o->L); }
     if (o->P) { [o->P->cps release]; [o->P->rps release]; [o->P->rd release]; [o->P->var release]; [o->P->dss release]; [o->P->vs release]; [o->P->ps release]; if (o->P->rs) t_release(o->P->rs); free(o->P); }
     if (o->slots) for (uint32_t i = 0; i < o->nslots; i++) if (o->slots[i].near) near_ref(o->slots[i].near, -1);
     bury(o->buf, (o->kind == T_RES && !o->hold) || o->kind == T_DHEAP); if (o->hold) t_release(o->hold); bury(o->tex, o->kind == T_RES); bury(o->views, 0); [o->ev release]; [o->samp release]; free(o->blob); free(o->slots); shell12(o); } return 0; }
@@ -118,8 +121,10 @@ static id<MTLSamplerState> samp12(uint32_t filt, uint32_t u, uint32_t v, uint32_
 M(ID3D12Device, CreateRootSignature, uint32_t, t12 *t, uint32_t node, const uint8_t *p, uint64_t n, const void *iid, t12 **out) { @autoreleasepool {
     const uint8_t *r = 0; if (n > 36 && !memcmp(p, "DXBC", 4)) { uint32_t c = *(uint32_t *)(p + 28); for (uint32_t i = 0; i < c && 36 + 4 * i <= n; i++) { uint32_t o = *(uint32_t *)(p + 32 + 4 * i); if (o + 8 <= n && !memcmp(p + o, "RTS0", 4)) r = p + o + 8; } } if (!r) return E_INVALIDARG;
     t12 *o = mk12(T_RS, "ID3D12RootSignature", "ID3D12Object ID3D12DeviceChild"); const uint32_t *h = (uint32_t *)r; uint32_t np = h[1], ns = h[3]; if (np > 64) return E_INVALIDARG; uint32_t off = 0; const uint32_t *q = (uint32_t *)(r + h[2]);
-    for (uint32_t i = 0; i < np; i++, q += 3) { rparam *x = &o->rp[i]; x->type = q[0]; if (q[0] == 1) { x->n = ((uint32_t *)(r + q[2]))[2]; off = (off + 3) & ~3u; x->off = off; off += 4 * x->n; } else { off = (off + 7) & ~7u; x->off = off; off += 8; } }
-    o->nrp = np; o->sampoff = ~0u; const uint32_t *s = (uint32_t *)(r + h[4]);
+    for (uint32_t i = 0; i < np; i++, q += 3) { rparam *x = &o->rp[i]; x->type = q[0]; if (q[0] == 1) { x->n = ((uint32_t *)(r + q[2]))[2]; off = (off + 3) & ~3u; x->off = off; off += 4 * x->n; }
+        else { if (!q[0]) { const uint32_t *t = (uint32_t *)(r + q[2]), nr = t[0], w = h[0] == 1 ? 5 : 6; t = (uint32_t *)(r + t[1]); uint64_t at = 0; for (uint32_t k = 0; k < nr; k++, t += w) { if (t[w - 1] != ~0u) at = t[w - 1]; at += t[1]; if (t[1] == ~0u) at = ~0u; if (!t[0] && at > x->srv) x->srv = at > ~0u ? ~0u : (uint32_t)at; } }
+             off = (off + 7) & ~7u; x->off = off; off += 8; } }
+    o->nrp = np; o->anyslot = h[5] >> 10 & 1; o->sampoff = ~0u; const uint32_t *s = (uint32_t *)(r + h[4]);
     if (ns) { off = (off + 7) & ~7u; o->sampoff = off; off += 8; o->samp = [g_dev newBufferWithLength:24 * ns options:MTLResourceStorageModeShared]; uint64_t *e = o->samp.contents; resident(o->samp, 1);
         for (uint32_t i = 0; i < ns; i++, s += 13) { uint32_t bc = s[7]; float lo, hi; memcpy(&lo, s + 8, 4); memcpy(&hi, s + 9, 4); id<MTLSamplerState> ss = samp12(s[0], s[1], s[2], s[3], s[5], s[6], bc == 2, bc >= 1, lo, hi); MTLResourceID id_ = ss.gpuResourceID; memcpy(e + 3 * i, &id_, 8); e[3 * i + 1] = 0; e[3 * i + 2] = s[4]; } }
     o->rsize = off; if (off > 768) once12("root signature too large"); o->hash = fnv(p, n); o->blob = malloc(n); memcpy(o->blob, p, n); o->blobn = n; o->rts = (uint8_t *)o->blob + (r - p); o->rtsn = *(const uint32_t *)(r - 4); if (o->rtsn > n - (r - p)) o->rtsn = 0; *out = o; return 0; } }
@@ -333,7 +338,12 @@ static void widepend(t12 *q) { if ((!g12wpend && !g12whost) || q->ltype == 3) re
     if (last) g12wpend = 0; pthread_mutex_unlock(&g12wmu); if (e) { [e updateFence:g12f[qi]]; [e endEncoding]; commit12(q, cb); } }
 static void wrote12(lst *L) { if (L->nwr) { pthread_mutex_lock(&g12wmu); for (tri12 *w = g12w; w; w = w->next) for (int i = 0; i < L->nwr; i++) if (w->a < L->wr[i].b && w->b > L->wr[i].a) w->pend = g12wpend = 1; pthread_mutex_unlock(&g12wmu); L->nwr = 0; } }
 static void setcommit(void) { if (!g12set) return; pthread_mutex_lock(&g12mu); if (g12setdirty) { if (@available(macOS 15, *)) [g12set commit]; g12setdirty = 0; } pthread_mutex_unlock(&g12mu); }
-M(ID3D12CommandQueue, ExecuteCommandLists, void, t12 *q, uint32_t n, t12 **l) { @autoreleasepool { setcommit(); near_copy(); for (uint32_t i = 0; i < n; i++) { if (!l[i]->cb) { once12("a command list was run twice"); continue; } widepend(q); endl(l[i]); if (g12gpt && g12frame == g12gpt) { lst *L = l[i]->L; char *nm = strdup(L->lab); uint32_t nd = L->ndraw, nc = L->ndisp; long fr = g12frame; [l[i]->cb addCompletedHandler:^(id<MTLCommandBuffer> b) { fprintf(stderr, "gputime %ld %.3f ms %u draws %u dispatches %s\n", fr, (b.GPUEndTime - b.GPUStartTime) * 1e3, nd, nc, nm); free(nm); }]; } if (q->ltype && l[i]->L->nwr) { g12side++; [l[i]->cb addCompletedHandler:^(id<MTLCommandBuffer> b) { g12side--; }]; } commit12(q, l[i]->cb); [l[i]->cb release]; l[i]->cb = nil; wrote12(l[i]->L); } } }
+static void near_run(uint32_t i, uint32_t run) { near12 *n = &g12n[i]; if (n->src && n->run != run) { n->run = run; near_fill(n); } }
+static void near_copy(uint32_t n, t12 **l) { static uint32_t run; if (!g12n[0].next) return; pthread_mutex_lock(&g12dmu); run++; int any = 0; for (uint32_t i = 0; i < n; i++) any |= l[i]->L->anyslot;
+    if (any) for (uint32_t i = g12n[0].next; i; i = g12n[i].next) near_run(i, run);
+    else for (uint32_t i = 0; i < n; i++) for (uint32_t k = 0; k < l[i]->L->ntab; k++) { tab12 t = l[i]->L->tab[k]; for (const slot *e = t.s + t.n; t.s < e; t.s++) if (t.s->near) near_run(t.s->near, run); }
+    pthread_mutex_unlock(&g12dmu); }
+M(ID3D12CommandQueue, ExecuteCommandLists, void, t12 *q, uint32_t n, t12 **l) { @autoreleasepool { setcommit(); near_copy(n, l); for (uint32_t i = 0; i < n; i++) { if (!l[i]->cb) { once12("a command list was run twice"); continue; } widepend(q); endl(l[i]); if (g12gpt && g12frame == g12gpt) { lst *L = l[i]->L; char *nm = strdup(L->lab); uint32_t nd = L->ndraw, nc = L->ndisp; long fr = g12frame; [l[i]->cb addCompletedHandler:^(id<MTLCommandBuffer> b) { fprintf(stderr, "gputime %ld %.3f ms %u draws %u dispatches %s\n", fr, (b.GPUEndTime - b.GPUStartTime) * 1e3, nd, nc, nm); free(nm); }]; } if (q->ltype && l[i]->L->nwr) { g12side++; [l[i]->cb addCompletedHandler:^(id<MTLCommandBuffer> b) { g12side--; }]; } commit12(q, l[i]->cb); [l[i]->cb release]; l[i]->cb = nil; wrote12(l[i]->L); } } }
 M(ID3D12CommandQueue, Signal, uint32_t, t12 *q, t12 *f, uint64_t v) { @autoreleasepool { id<MTLCommandBuffer> cb = [g12q[qidx(q->ltype)] commandBuffer]; id<MTLSharedEvent> e; uint32_t at = fence_ask(f, v, &e); [cb encodeSignalEvent:e value:v]; t_addref(f); [cb addCompletedHandler:^(id<MTLCommandBuffer> b) { fence_done(f, v, at); t_release(f); }]; [cb commit]; return 0; } }
 M(ID3D12CommandQueue, Wait, uint32_t, t12 *q, t12 *f, uint64_t v) { @autoreleasepool { id<MTLCommandBuffer> cb = [g12q[qidx(q->ltype)] commandBuffer]; pthread_mutex_lock(&f->mu); id<MTLSharedEvent> e = [[f->ev retain] autorelease]; pthread_mutex_unlock(&f->mu); [cb encodeWaitForEvent:e value:v]; [cb commit]; return 0; } }
 /* ---- pipelines */
@@ -465,7 +475,7 @@ M(ID3D12PipelineState, GetCachedBlob, uint32_t, t12 *t, t12 **o) { *o = mkblob("
 /* ---- command lists */
 M(ID3D12Device, CreateCommandAllocator, uint32_t, t12 *t, uint32_t ty, const void *iid, t12 **o) { t12 *a = mk12(T_ALLOC, "ID3D12CommandAllocator", "ID3D12Object ID3D12DeviceChild ID3D12Pageable"); a->ltype = ty; *o = a; return 0; }
 M(ID3D12CommandAllocator, Reset, uint32_t, t12 *a) { return 0; }
-static void lreset(t12 *l, t12 *ps) { endl(l); [l->cb release]; l->cb = nil; if (l->ltype != 1) { MTLCommandBufferDescriptor *d = [[MTLCommandBufferDescriptor new] autorelease]; d.retainedReferences = NO; l->cb = [[g12q[qidx(l->ltype)] commandBuffer] retain]; } memset(l->L, 0, sizeof *l->L); l->L->pso = ps; l->L->pdirty = l->L->sdirty = l->L->vbdirty = 1; for (int i = 0; i < 4; i++) l->L->bf[i] = 1; }
+static void lreset(t12 *l, t12 *ps) { endl(l); [l->cb release]; l->cb = nil; if (l->ltype != 1) { MTLCommandBufferDescriptor *d = [[MTLCommandBufferDescriptor new] autorelease]; d.retainedReferences = NO; l->cb = [[g12q[qidx(l->ltype)] commandBuffer] retain]; } memset(l->L, 0, offsetof(lst, ctab)); l->L->pso = ps; l->L->pdirty = l->L->sdirty = l->L->vbdirty = 1; for (int i = 0; i < 4; i++) l->L->bf[i] = 1; }
 static void **bvt12(void);
 M(ID3D12Device4, CreateCommandList1, uint32_t, t12 *t, uint32_t node, uint32_t ty, uint32_t fl, const void *iid, t12 **o) { t12 *l = mk12(T_LIST, "ID3D12GraphicsCommandList6", "ID3D12Object ID3D12DeviceChild ID3D12CommandList ID3D12GraphicsCommandList ID3D12GraphicsCommandList1 ID3D12GraphicsCommandList2 ID3D12GraphicsCommandList3 ID3D12GraphicsCommandList4 ID3D12GraphicsCommandList5"); l->ltype = ty; l->L = calloc(1, sizeof(lst)); if (ty == 1) { l->vt = bvt12(); l->blog = [NSMutableData new]; } *o = l; return 0; }
 M(ID3D12Device, CreateCommandList, uint32_t, t12 *t, uint32_t node, uint32_t ty, t12 *a, t12 *ps, const void *iid, t12 **o) { @autoreleasepool { w_ID3D12Device4_CreateCommandList1(t, node, ty, 0, iid, o); lreset(*o, ps); return 0; } }
@@ -578,10 +588,16 @@ M(ID3D12GraphicsCommandList4, DispatchRays, void, t12 *l, void *d) { once12("ray
 M(ID3D12GraphicsCommandList4, BuildRaytracingAccelerationStructure, void, t12 *l, void *d, uint32_t n, void *p) { once12("ray tracing build ignored"); }
 /* Setting another root signature takes all root arguments away, but Direct3D gives one object for all that say the same, even
    when each comes out of a shader of its own: between those the arguments stay, and programs count on it. */
-static void setrs(t12 *l, int k, t12 *r) { lst *L = l->L; t12 *o = L->rs[k]; if (o == r) return; L->rs[k] = r; L->rdirty[k] = 1; if (!o || !r || !r->rtsn || o->rtsn != r->rtsn || memcmp(o->rts, r->rts, r->rtsn)) memset(L->root[k], 0, sizeof L->root[k]); if (r && r->samp) { uint64_t a = r->samp.gpuAddress; memcpy(L->root[k] + r->sampoff, &a, 8); } }
+static void setrs(t12 *l, int k, t12 *r) { lst *L = l->L; t12 *o = L->rs[k]; if (o == r) return; L->rs[k] = r; L->rdirty[k] = 1; if (r && r->anyslot) L->anyslot = 1; if (!o || !r || !r->rtsn || o->rtsn != r->rtsn || memcmp(o->rts, r->rts, r->rtsn)) memset(L->root[k], 0, sizeof L->root[k]); if (r && r->samp) { uint64_t a = r->samp.gpuAddress; memcpy(L->root[k] + r->sampoff, &a, 8); } }
 G(SetGraphicsRootSignature, void, t12 *r) { setrs(l, 0, r); } G(SetComputeRootSignature, void, t12 *r) { setrs(l, 1, r); }
 static void put(t12 *l, int k, uint32_t i, uint32_t off, const void *p, uint32_t n) { lst *L = l->L; if (!L->rs[k] || i >= (uint32_t)L->rs[k]->nrp) return; uint32_t o = L->rs[k]->rp[i].off + off; if (o + n <= 768) { memcpy(L->root[k] + o, p, n); L->rdirty[k] = 1; } }
-static void ptab(t12 *l, int k, uint32_t i, const slot *s) { uint64_t a = s ? s->gva : 0; put(l, k, i, 0, &a, 8); }
+/* the shader resource views a list may read (near_copy); a table too long to be looked through at each execution stands for all */
+static void tabseen(t12 *l, int k, uint32_t i, const slot *s) { lst *L = l->L; t12 *H = L->hp[0]; if (!s || L->anyslot || !L->rs[k] || i >= (uint32_t)L->rs[k]->nrp) return; uint32_t n = L->rs[k]->rp[i].srv; if (!n) return;
+    if (!H || s < H->slots || s >= H->slots + H->nslots) { L->anyslot = 1; return; } if (n > H->slots + H->nslots - s) n = (uint32_t)(H->slots + H->nslots - s); if (n > 4096) { L->anyslot = 1; return; }
+    tab12 *h = &L->seen[(((uintptr_t)s / sizeof *s) ^ n) & 255]; if (h->s == s && h->n >= n) return;
+    if (L->ntab == L->ctab) { uint32_t c = L->ctab ? 2 * L->ctab : 256; tab12 *t = realloc(L->tab, c * sizeof *t); if (!t) { L->anyslot = 1; return; } L->tab = t; L->ctab = c; }
+    *h = L->tab[L->ntab++] = (tab12){s, n}; }
+static void ptab(t12 *l, int k, uint32_t i, const slot *s) { uint64_t a = s ? s->gva : 0; put(l, k, i, 0, &a, 8); tabseen(l, k, i, s); }
 G(SetGraphicsRootDescriptorTable, void, uint32_t i, const slot *s) { ptab(l, 0, i, s); } G(SetComputeRootDescriptorTable, void, uint32_t i, const slot *s) { ptab(l, 1, i, s); }
 G(SetGraphicsRoot32BitConstant, void, uint32_t i, uint32_t v, uint32_t o) { put(l, 0, i, 4 * o, &v, 4); } G(SetComputeRoot32BitConstant, void, uint32_t i, uint32_t v, uint32_t o) { put(l, 1, i, 4 * o, &v, 4); }
 G(SetGraphicsRoot32BitConstants, void, uint32_t i, uint32_t n, const void *p, uint32_t o) { put(l, 0, i, 4 * o, p, 4 * n); } G(SetComputeRoot32BitConstants, void, uint32_t i, uint32_t n, const void *p, uint32_t o) { put(l, 1, i, 4 * o, p, 4 * n); }
