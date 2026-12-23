@@ -362,7 +362,7 @@ static int conv12_now(const char *dir, const char *k, uint64_t h0, uint64_t rh, 
     snprintf(q, sizeof q, "%s/%s_%016llx_%016llx.%s", t, k, h0, rh, emu ? "reqg" : "req"); int fd = ok ? open(q, O_CREAT | O_WRONLY, 0644) : -1; ok = fd >= 0; if (fd >= 0) close(fd);
     pid_t pid; char *argv[] = {tool, t, out, 0};
     if (ok && !posix_spawn(&pid, tool, 0, 0, argv, environ)) {   /* bounded: 30 s, then the shader stays missing (and recorded) */
-        int st = 0, done = 0; for (int i = 0; i < 600 && !done; i++) { if (waitpid(pid, &st, WNOHANG) == pid) done = 1; else usleep(50000); }
+        int st = 0, done = 0; for (uint64_t t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); !done;) { if (waitpid(pid, &st, WNOHANG) == pid) done = 1; else if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - t0 > 30000000000ull) break; else usleep(500); }   /* it takes a few ms, and a program asks for thousands in a row */
         if (!done) { kill(pid, SIGKILL); waitpid(pid, &st, 0); fprintf(stderr, "d3d12: the shader converter took over 30 s on %s\n", q); }
         ok = done && WIFEXITED(st) && !WEXITSTATUS(st);
     } else ok = 0;
