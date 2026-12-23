@@ -66,7 +66,8 @@ K(WakeAllConditionVariable, void, void **v) { cvobj *c = (cvobj *)cvp(v); pthrea
 K(SleepConditionVariableCS, int, void **v, pthread_mutex_t **cs, uint32_t ms) {
     if (ms == 0xffffffff) return !pthread_cond_wait(cvp(v), *cs);
     struct timespec ts = {ms / 1000, ms % 1000 * 1000000}; if (pthread_cond_timedwait_relative_np(cvp(v), *cs, &ts)) { err(1460); return 0; } return 1; }
-K(InitializeCriticalSectionAndSpinCount, int, pthread_mutex_t **c, uint32_t n) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); *c = malloc(sizeof **c); pthread_mutex_init(*c, &a); return 1; }
+void w64_cs_init(void *c, uint32_t spin);        /* natives.c */
+K(InitializeCriticalSectionAndSpinCount, int, void *c, uint32_t n) { w64_cs_init(c, n); return 1; }
 static uint8_t g_tlsu[1088];   /* 64 slots in the thread block, the rest behind its expansion pointer */
 static uint64_t *tlsp(uint32_t i, int make) { uint8_t *t = w64_teb(); if (i < 64) return (uint64_t *)(t + 0x1480) + i; uint64_t **x = (uint64_t **)(t + 0x1780); if (!*x && make) *x = calloc(1024, 8); return *x ? *x + (i - 64) : 0; }
 /* A new slot reads 0 on EVERY thread, as on Windows, not just on the one that allocated it: each slot has a generation,
@@ -523,7 +524,7 @@ static void mutex_abandon(void) { pthread_t me = pthread_self(); int any = 0; pt
 K(CreateMutexA, uint64_t, void *s, int own, const void *n) { return named(3, n, 0, ^{ return mkmtx(own); }); }
 K(CreateMutexW, uint64_t, void *s, int own, const void *n) { return named(3, n, 1, ^{ return mkmtx(own); }); }
 K(ReleaseMutex, int, sobj *o) { pthread_mutex_lock(&g_sm); int ok = o->depth && pthread_equal(o->owner, pthread_self()); if (ok && !--o->depth) pthread_cond_broadcast(&g_sc); pthread_mutex_unlock(&g_sm); if (!ok) err(288); return ok; }
-K(InitializeCriticalSectionEx, int, pthread_mutex_t **c, uint32_t n, uint32_t f) { return w_KERNEL32_InitializeCriticalSectionAndSpinCount(c, n); }
+K(InitializeCriticalSectionEx, int, void *c, uint32_t n, uint32_t f) { return w_KERNEL32_InitializeCriticalSectionAndSpinCount(c, n); }
 K(TryEnterCriticalSection, int, pthread_mutex_t **c) { return !pthread_mutex_trylock(*c); }
 /* slim locks: the program's 8 bytes hold a pointer, made on first use */
 static pthread_rwlock_t *srw(void **v) { static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; if (!__atomic_load_n(v, __ATOMIC_ACQUIRE)) { pthread_mutex_lock(&m); if (!*v) { pthread_rwlock_t *r = malloc(sizeof *r); pthread_rwlock_init(r, 0); __atomic_store_n(v, r, __ATOMIC_RELEASE); } pthread_mutex_unlock(&m); } return *v; }

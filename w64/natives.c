@@ -7,10 +7,34 @@
 #include <unistd.h>
 #include <time.h>
 #include <errno.h>
-typedef struct { pthread_mutex_t *m; } cs64;
-W64(KERNEL32, InitializeCriticalSection, void, cs64 *c) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); c->m = malloc(sizeof *c->m); pthread_mutex_init(c->m, &a); }
+/* A critical section is 40 bytes of the program's: a pointer to its lock first, and the spin count last, where Windows has it.
+   A thread that finds it taken turns for that long before it sleeps. Sections are mostly held for less than the time it takes
+   to put a thread to sleep and wake it, and engines that share small jobs between a dozen threads take one tens of thousands
+   of times a second. Windows gives 2000 turns to a program that asks for none; a program that asks for fewer gets that too. */
+typedef struct { pthread_mutex_t *m; uint64_t in[3]; uint64_t spin; } cs64;
+_Static_assert(sizeof(cs64) == 40, "CRITICAL_SECTION");
+static uint32_t cs_spin(uint32_t n) { n &= 0xffffff; return n < 2000 ? 2000 : n; }
+void w64_cs_init(cs64 *c, uint32_t spin) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); c->m = malloc(sizeof *c->m); pthread_mutex_init(c->m, &a); pthread_mutexattr_destroy(&a); c->spin = cs_spin(spin); }
+uint32_t w64_cs_spin(cs64 *c, uint32_t spin) { uint32_t was = (uint32_t)c->spin; c->spin = cs_spin(spin); return was; }
+W64(KERNEL32, InitializeCriticalSection, void, cs64 *c) { w64_cs_init(c, 0); }
 W64(KERNEL32, DeleteCriticalSection, void, cs64 *c) { if (c->m) { pthread_mutex_destroy(c->m); free(c->m); c->m = 0; } }
-W64(KERNEL32, EnterCriticalSection, void, cs64 *c) { pthread_mutex_lock(c->m); }
+W64(KERNEL32, EnterCriticalSection, void, cs64 *c) {
+    if (!pthread_mutex_trylock(c->m)) return;
+    /* fewer looks at the lock as the wait goes on: each one takes its cache line from the thread that holds it */
+    for (uint32_t left = (uint32_t)c->spin, k = 4; left; ) {
+        if (k > left) k = left;
+        left -= k;
+        for (uint32_t i = 0; i < k; i++)
+#ifdef __aarch64__
+            __asm__ volatile("isb");             /* a few nanoseconds; yield does nothing on Apple's processors */
+#else
+            __builtin_ia32_pause();
+#endif
+        if (!pthread_mutex_trylock(c->m)) return;
+        if (k < 64) k *= 2;
+    }
+    pthread_mutex_lock(c->m);
+}
 W64(KERNEL32, LeaveCriticalSection, void, cs64 *c) { pthread_mutex_unlock(c->m); }
 W64(KERNEL32, GetLastError, uint32_t, void) { return *(uint32_t *)(w64_teb() + 0x68); }
 /* 64-bit microseconds: ms * 1000 in 32 bits wrapped above 71 minutes, and INFINITE sleeps for good */

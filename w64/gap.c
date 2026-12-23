@@ -87,7 +87,8 @@ K(GetProcessHandleCount, int, void *p, uint32_t *n) { *n = 64; return 1; }
 K(GetProcessWorkingSetSize, int, void *p, uint64_t *a, uint64_t *b) { *a = 204800; *b = 1413120; return 1; }
 K(SetProcessWorkingSetSize, int, void *p, uint64_t a, uint64_t b) { return 1; }
 K(GetSystemTimes, int, uint64_t *idle, uint64_t *kern, uint64_t *user) { host_cpu_load_info_data_t c; mach_msg_type_number_t n = HOST_CPU_LOAD_INFO_COUNT; if (host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&c, &n)) return 0; if (idle) *idle = c.cpu_ticks[2] * 100000ull; if (kern) *kern = (c.cpu_ticks[1] + (uint64_t)c.cpu_ticks[2]) * 100000; if (user) *user = (c.cpu_ticks[0] + (uint64_t)c.cpu_ticks[3]) * 100000; return 1; }
-K(SetCriticalSectionSpinCount, uint32_t, void *c, uint32_t n) { return 0; }
+uint32_t w64_cs_spin(void *c, uint32_t n);       /* natives.c */
+K(SetCriticalSectionSpinCount, uint32_t, void *c, uint32_t n) { return w64_cs_spin(c, n); }
 K(CreateMemoryResourceNotification, void *, int t) { H void *(*f)(void *, int, int, void *) = w64_native_fn("KERNEL32.dll", "CreateEventW"); return f(0, 1, 0, 0); }
 K(QueryMemoryResourceNotification, int, void *h, int *o) { *o = 0; return 1; }
 K(QueryDepthSList, uint16_t, const uint16_t *h) { return h[0]; }
