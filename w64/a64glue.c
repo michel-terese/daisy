@@ -47,8 +47,20 @@ extern const a64_reg app_a64[] __attribute__((weak));   /* tools/daisy64.py writ
 __thread char *a64_va;
 
 /* ---------------------------------------------------------------- images */
+/* For each module, where the entries of each 64 bytes of it start in the sorted map of its blocks: a large program has more
+   than a million, and a search over all of them reads a dozen cache lines from memory. */
+static uint32_t **g_ix;
+static void index_blocks(void) {
+    unsigned n = 0; while (app_a64[n].m) n++;
+    if (!(g_ix = calloc(n + 1, sizeof *g_ix))) abort();
+    for (unsigned k = 0; k < n; k++) {
+        const a64_reg *r = &app_a64[k]; if (!r->code) continue;
+        uint64_t z = (r->m->size >> 6) + 2; if (!(g_ix[k] = malloc(z * 4))) abort();
+        uint32_t i = 0, c = r->code->count;
+        for (uint64_t j = 0; j < z; j++) { while (i < c && r->code->map[i].orig < r->m->base + (j << 6)) i++; g_ix[k][j] = i; } } }
 __attribute__((constructor(101))) static void map_images(void) {
     if (!app_a64) return;
+    index_blocks();
     for (const a64_reg *r = app_a64; r->m; r++) {
         /* a hint, never MAP_FIXED: a fixed mapping would silently replace whatever is there already */
         uint64_t n = (r->m->size + 0x3fff) & ~0x3fffull;
@@ -68,20 +80,22 @@ typedef void (*blk_t)(cpu_t *);
 #define A64_CBN 4096                             /* native entry slots (w64/a64entry.h) */
 __attribute__((visibility("hidden"))) uint64_t a64_cbtgt[A64_CBN];
 void a64_cbslots(void);
-static blk_t block_at(uint64_t a) {
+/* What a thread looked up last, in front of the searches: blocks by address, and our own functions. It lies right
+   behind the thread's register file, so that the dispatcher reaches it without a thread-local variable (a call on macOS):
+   every return and every indirect call of the program goes through here. */
+enum { NBC = 16384, NTC = 1024 };
+typedef struct { uint64_t a; blk_t f; } bc_t; typedef struct { uint64_t a; const a64_thunk *t; } tc_t;
+typedef struct { cpu_t c; bc_t b[NBC]; tc_t t[NTC]; } hcpu;
+static inline bc_t *bc_at(cpu_t *c, uint64_t a) { return &((hcpu *)c)->b[((a >> 1) ^ (a >> 15)) & (NBC - 1)]; }
+static blk_t block_at(cpu_t *c, uint64_t a) {
     /* one of the callback entry points below, handed back to the program (the previous filter or handler a Set...
        function returns): it stands for the program's own function */
     if (a - (uint64_t)(uintptr_t)a64_cbslots < 8 * A64_CBN) a = a64_cbtgt[(a - (uint64_t)(uintptr_t)a64_cbslots) / 8];
-    /* a small per-thread cache in front of the binary search: most transfers are returns to a few call sites */
-    static __thread struct { uint64_t a; blk_t f; } cache[4096];
-    unsigned h = (unsigned)((a >> 1) ^ (a >> 13)) & 4095;
-    if (cache[h].a == a && cache[h].f) return cache[h].f;
-    const a64_reg *r = reg_at(a); if (!r) return 0;
-    const a64_entry64 *m = r->code->map; uint32_t lo = 0, hi = r->code->count;
-    while (lo < hi) { uint32_t mid = (lo + hi) / 2; if (m[mid].orig < a) lo = mid + 1; else hi = mid; }
-    if (lo == r->code->count || m[lo].orig != a) return 0;
-    cache[h].a = a; cache[h].f = m[lo].fn;
-    return m[lo].fn;
+    bc_t *h = bc_at(c, a); if (h->a == a && h->f) return h->f;
+    const a64_reg *r = reg_at(a); if (!r || !r->code) return 0;
+    const a64_entry64 *m = r->code->map; const uint32_t *x = g_ix[r - app_a64] + ((a - r->m->base) >> 6);
+    for (uint32_t i = x[0]; i < x[1]; i++) if (m[i].orig == a) { h->a = a; h->f = m[i].fn; return h->f; }
+    return 0;
 }
 static const a64_thunk *g_thk; static unsigned long g_nthk;
 static int thk_cmp(const void *a, const void *b) { uintptr_t x = (uintptr_t)((const a64_thunk *)a)->fn, y = (uintptr_t)((const a64_thunk *)b)->fn; return x < y ? -1 : x > y; }
@@ -90,11 +104,15 @@ static void thk_init(void) {
     a64_thunk *s = malloc(n ? n : 1); if (n) memcpy(s, t, n); g_nthk = n / sizeof *t;
     qsort(s, g_nthk, sizeof *s, thk_cmp); g_thk = s;
 }
-static const a64_thunk *thunk_at(uint64_t a) {
+static inline tc_t *tc_at(cpu_t *c, uint64_t a) { return &((hcpu *)c)->t[((a >> 2) ^ (a >> 12)) & (NTC - 1)]; }
+static const a64_thunk *thunk_at(cpu_t *c, uint64_t a) {
+    tc_t *h = tc_at(c, a); if (h->a == a && h->t) return h->t;
     static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, thk_init);
     unsigned long lo = 0, hi = g_nthk;
     while (lo < hi) { unsigned long mid = (lo + hi) / 2; if ((uint64_t)(uintptr_t)g_thk[mid].fn < a) lo = mid + 1; else hi = mid; }
-    return lo < g_nthk && (uint64_t)(uintptr_t)g_thk[lo].fn == a ? &g_thk[lo] : 0;
+    if (lo == g_nthk || (uint64_t)(uintptr_t)g_thk[lo].fn != a) return 0;
+    h->a = a; h->t = &g_thk[lo];
+    return h->t;
 }
 
 uint8_t w64_missing_tab[16 * 4096];              /* missing imports: addresses only, never run */
@@ -110,7 +128,8 @@ static __thread cpu_t *t_cpu; static __thread level *t_lv; static __thread xmm_t
 cpu_t *a64_cpu(void) {
     if (t_cpu) return t_cpu;
     w64_thread_attach();
-    cpu_t *c; if (posix_memalign((void **)&c, 64, sizeof *c)) abort(); memset(c, 0, sizeof *c);
+    cpu_t *c = mmap(0, sizeof(hcpu), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);   /* zero, and made on first use */
+    if ((void *)c == MAP_FAILED) { fprintf(stderr, "w64: no memory for a thread\n"); _exit(1); }
     /* the program's own stack: Windows' default reserve is 1 MB; 64 MB is reserved (pages are made on first use) */
     uint64_t n = 64ull << 20; uint8_t *s = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (s == MAP_FAILED) { fprintf(stderr, "w64: no memory for a thread stack\n"); _exit(1); }
@@ -159,13 +178,16 @@ static __attribute__((noreturn)) void no_code(cpu_t *c, uint64_t a) {
     fprintf(stderr, "w64: no code at %#llx (rsp %#llx, return address %#llx)\n", (unsigned long long)a, (unsigned long long)c->r[4], (unsigned long long)LD64(0, c->r[4]));
     fflush(0); _exit(73);
 }
-void a64_go(cpu_t *c) {
+static __attribute__((noinline)) void go_far(cpu_t *c) {
     for (;;) {
         uint64_t a = c->eip;
-        blk_t f = block_at(a);
-        if (f) MUSTTAIL return f(c);
-        if (a == (uintptr_t)a64_end || a == (uintptr_t)w64_tramp_ret) return;
-        const a64_thunk *t = thunk_at(a);
+        const tc_t *k = tc_at(c, a); const a64_thunk *t = k->a == a ? k->t : 0;   /* ours, called before: not the program's */
+        if (!t) {
+            blk_t f = block_at(c, a);
+            if (f) MUSTTAIL return f(c);
+            if (a == (uintptr_t)a64_end || a == (uintptr_t)w64_tramp_ret) return;
+            t = thunk_at(c, a);
+        }
         if (t) {
             static int tr = -1; if (tr < 0) tr = getenv("W64_ITRACE") != 0;   /* debugging aid: every Windows call, its first arguments and result */
             if (tr) { uint64_t a1 = c->r[1], a2 = c->r[2]; t->thunk(c); fprintf(stderr, "w64: call %s(%#llx, %#llx) = %#llx from %#llx\n", t->name ? t->name : "?",
@@ -179,6 +201,12 @@ void a64_go(cpu_t *c) {
         if (a == (uintptr_t)a64_fiber_end) { w64_tend(0); pthread_exit(0); }
         no_code(c, a);
     }
+}
+/* c is the register file of the thread it runs on (a64_cpu) */
+void a64_go(cpu_t *c) {
+    uint64_t a = c->eip; const bc_t *h = bc_at(c, a);
+    if (h->a == a && h->f) MUSTTAIL return h->f(c);
+    MUSTTAIL return go_far(c);
 }
 
 /* ---------------------------------------------------------------- the Windows CONTEXT */
