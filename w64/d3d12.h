@@ -14,7 +14,7 @@ typedef struct t12 { void **vt; int ref, kind; const char *iface, *also; pthread
     /* heaps */ slot *slots; uint32_t nslots, hflags, htype;
     /* queue, list */ uint32_t ltype; id<MTLCommandBuffer> cb; id<MTLRenderCommandEncoder> re; id<MTLComputeCommandEncoder> ce; id<MTLBlitCommandEncoder> be; struct lst *L;
     /* fence */ id<MTLSharedEvent> ev; uint64_t val, top; uint32_t sent, seen; struct { uint64_t v; void *h; } wait[64]; int nwait; pthread_cond_t cv;
-    /* root signature */ rparam rp[64]; int nrp; uint32_t rsize, sampoff; id<MTLBuffer> samp; uint64_t hash; void *blob; uint64_t blobn;
+    /* root signature */ rparam rp[64]; int nrp; uint32_t rsize, sampoff; id<MTLBuffer> samp; uint64_t hash; void *blob; uint64_t blobn; const uint8_t *rts; uint32_t rtsn;
     /* pipeline */ struct pso12 *P; /* bundle */ NSMutableData *blog;
     /* signature */ uint32_t stride, nargs, argt[16][4]; } t12;
 typedef struct pso12 { int compute; uint32_t tg[3]; id<MTLComputePipelineState> cps; id<MTLRenderPipelineState> rps; MTLRenderPipelineDescriptor *rd; NSMutableDictionary *var; id<MTLDepthStencilState> dss;
@@ -119,7 +119,7 @@ M(ID3D12Device, CreateRootSignature, uint32_t, t12 *t, uint32_t node, const uint
     o->nrp = np; o->sampoff = ~0u; const uint32_t *s = (uint32_t *)(r + h[4]);
     if (ns) { off = (off + 7) & ~7u; o->sampoff = off; off += 8; o->samp = [g_dev newBufferWithLength:24 * ns options:MTLResourceStorageModeShared]; uint64_t *e = o->samp.contents; resident(o->samp, 1);
         for (uint32_t i = 0; i < ns; i++, s += 13) { uint32_t bc = s[7]; float lo, hi; memcpy(&lo, s + 8, 4); memcpy(&hi, s + 9, 4); id<MTLSamplerState> ss = samp12(s[0], s[1], s[2], s[3], s[5], s[6], bc == 2, bc >= 1, lo, hi); MTLResourceID id_ = ss.gpuResourceID; memcpy(e + 3 * i, &id_, 8); e[3 * i + 1] = 0; e[3 * i + 2] = s[4]; } }
-    o->rsize = off; if (off > 768) once12("root signature too large"); o->hash = fnv(p, n); o->blob = malloc(n); memcpy(o->blob, p, n); o->blobn = n; *out = o; return 0; } }
+    o->rsize = off; if (off > 768) once12("root signature too large"); o->hash = fnv(p, n); o->blob = malloc(n); memcpy(o->blob, p, n); o->blobn = n; o->rts = (uint8_t *)o->blob + (r - p); o->rtsn = *(const uint32_t *)(r - 4); if (o->rtsn > n - (r - p)) o->rtsn = 0; *out = o; return 0; } }
 /* ---- device */
 static void init12(void) {
     if (g12) return; init(); g12 = mk12(T_DEV, "ID3D12Device9", "ID3D12Object ID3D12Device ID3D12Device1 ID3D12Device2 ID3D12Device3 ID3D12Device4 ID3D12Device5 ID3D12Device6 ID3D12Device7 ID3D12Device8"); g12trace = getenv("W64_D3D12") != 0;
@@ -572,7 +572,9 @@ M(ID3D12GraphicsCommandList4, CopyRaytracingAccelerationStructure, void, t12 *l,
 M(ID3D12GraphicsCommandList4, SetPipelineState1, void, t12 *l, t12 *p) { once12("ray tracing state ignored"); }
 M(ID3D12GraphicsCommandList4, DispatchRays, void, t12 *l, void *d) { once12("ray dispatch ignored"); }
 M(ID3D12GraphicsCommandList4, BuildRaytracingAccelerationStructure, void, t12 *l, void *d, uint32_t n, void *p) { once12("ray tracing build ignored"); }
-static void setrs(t12 *l, int k, t12 *r) { lst *L = l->L; if (L->rs[k] == r) return; L->rs[k] = r; L->rdirty[k] = 1; memset(L->root[k], 0, sizeof L->root[k]); if (r && r->samp) { uint64_t a = r->samp.gpuAddress; memcpy(L->root[k] + r->sampoff, &a, 8); } }
+/* Setting another root signature takes all root arguments away, but Direct3D gives one object for all that say the same, even
+   when each comes out of a shader of its own: between those the arguments stay, and programs count on it. */
+static void setrs(t12 *l, int k, t12 *r) { lst *L = l->L; t12 *o = L->rs[k]; if (o == r) return; L->rs[k] = r; L->rdirty[k] = 1; if (!o || !r || !r->rtsn || o->rtsn != r->rtsn || memcmp(o->rts, r->rts, r->rtsn)) memset(L->root[k], 0, sizeof L->root[k]); if (r && r->samp) { uint64_t a = r->samp.gpuAddress; memcpy(L->root[k] + r->sampoff, &a, 8); } }
 G(SetGraphicsRootSignature, void, t12 *r) { setrs(l, 0, r); } G(SetComputeRootSignature, void, t12 *r) { setrs(l, 1, r); }
 static void put(t12 *l, int k, uint32_t i, uint32_t off, const void *p, uint32_t n) { lst *L = l->L; if (!L->rs[k] || i >= (uint32_t)L->rs[k]->nrp) return; uint32_t o = L->rs[k]->rp[i].off + off; if (o + n <= 768) { memcpy(L->root[k] + o, p, n); L->rdirty[k] = 1; } }
 static void ptab(t12 *l, int k, uint32_t i, const slot *s) { uint64_t a = s ? s->gva : 0; put(l, k, i, 0, &a, 8); }
