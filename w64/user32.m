@@ -163,12 +163,28 @@ static NSCursor *g_d3dcur; static int g_d3dcur_on;
 static w64win *g_fs; static int g_fswin; static double g_fsk = 1, g_fsx, g_fsy;
 static void scr_in(double *x, double *y) { if (g_fs) { *x = (*x - g_fsx) / g_fsk + g_fs->rx; *y = (*y - g_fsy) / g_fsk + g_fs->ry; } }
 static void scr_out(double *x, double *y) { if (g_fs) { *x = (*x - g_fs->rx) * g_fsk + g_fsx; *y = (*y - g_fs->ry) * g_fsk + g_fsy; } }
+/* While the game holds the Mac's pointer still (ClipCursor, below) the pointer Windows would show goes on here: the mouse's
+   motion moves it inside the rectangle, SetCursorPos places it, GetCursorPos and the mouse messages tell where it is.
+   UNCHARTED turns its camera by how far the pointer went from the middle of the window, where it puts it back each frame:
+   read from the pointer held still, that was always nothing. */
+static int g_held; static int32_t g_heldpt[2]; static pthread_mutex_t g_heldm = PTHREAD_MUTEX_INITIALIZER;
+static int held_at(int32_t *p) { pthread_mutex_lock(&g_heldm); int h = g_held; if (h) memcpy(p, g_heldpt, 8); pthread_mutex_unlock(&g_heldm); return h; }
+static int held_put(int x, int y, int rel) { pthread_mutex_lock(&g_heldm); int h = g_held;
+    if (h) for (int i = 0; i < 2; i++) { int64_t v = (int64_t)(i ? y : x) + (rel ? g_heldpt[i] : 0), a = g_cliprc[i], z = g_cliprc[i + 2] - 1; g_heldpt[i] = (int32_t)(v > z && z >= a ? z : v < a ? a : v); }
+    pthread_mutex_unlock(&g_heldm); return h; }
+W64_LINK WINAPI64 int w_user32_ScreenToClient(void *h, int32_t *p);
+static void held_set(int on) {   /* main thread */
+    int32_t p[2]; if (!on) { if (!held_at(p)) return; pthread_mutex_lock(&g_heldm); g_held = 0; pthread_mutex_unlock(&g_heldm); if (!g_owned) return; }   /* taken from the game: the Mac's pointer is where it was */
+    else { NSPoint m = [NSEvent mouseLocation]; double x = m.x, y = w64_screen().height - m.y; scr_in(&x, &y); int had = held_at(p); pthread_mutex_lock(&g_heldm); g_held = 1; pthread_mutex_unlock(&g_heldm);
+        held_put((int)x, (int)y, 0); int32_t q[2]; held_at(q); if (had) held_put(p[0], p[1], 0); if (q[0] == (int)x && q[1] == (int)y) return; memcpy(p, q, 8); }   /* outside the rectangle: a click there would be another program's */
+    double x = p[0], y = p[1]; scr_out(&x, &y); CGWarpMouseCursorPosition(CGPointMake(x, y));
+}
 static int d3dcur_shown(void) { return g_d3dcur && g_d3dcur_on && g_owned; }
 static void mouse_apply(void) {   /* main thread */
     int own = NSApp.isActive && !g_letgo; if (own != g_owned && getenv("W64_TRACE")) fprintf(stderr, "w64: mouse %s\n", own ? "taken by the game" : "given back"); g_owned = own;
     NSWindow *kw = NSApp.keyWindow; if (kw) [kw invalidateCursorRectsForView:kw.contentView];
     static int was; int cur = d3dcur_shown(); if (cur) { if (g_fs && !g_fswin) [g_d3dcur set]; } else if (was) [[NSCursor arrowCursor] set]; was = cur;
-    CGAssociateMouseAndMouseCursorPosition(!(own && g_clip && !g_d3dcur));
+    int held = own && g_clip && !g_d3dcur; held_set(held); CGAssociateMouseAndMouseCursorPosition(!held);
     int hide = own && g_hide && !cur; if (hide != g_cursor_hidden) { if (hide) [NSCursor hide]; else [NSCursor unhide]; g_cursor_hidden = hide; }
 }
 static void d3dcur_rects(NSView *v) { if (d3dcur_shown()) [v addCursorRect:v.bounds cursor:g_d3dcur]; }   /* AppKit shows it over the game's picture and its own arrows over the window's edges; a cursor only set was lost at the first edge */
@@ -320,6 +336,8 @@ static void events_until(double secs) {   /* Cocoa's events until one comes or s
         int bar = w && w->fs && g_fswin && (NSEventMaskFromType(e.type) & (NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown | NSEventMaskMouseMoved)) && !NSPointInRect([NSEvent mouseLocation], fs_content(w));
         if (bar) ; else if (w) { NSPoint p = e.window == w->win ? e.locationInWindow : [w->win convertPointFromScreen:[NSEvent mouseLocation]]; double H = w->win.contentView.bounds.size.height;
             if (w->fs) { NSRect c = fs_content(w); double x = (p.x + c.origin.x - g_fsx) / g_fsk, y = (H - p.y + w64_screen().height - NSMaxY(c) - g_fsy) / g_fsk; p.x = fmax(0, fmin(x, w->mw - 1)); p.y = H - fmax(0, fmin(y, w->mh - 1)); }
+            int ix = 0, iy = 0; if (NSEventMaskFromType(e.type) & (NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged)) { static double fx, fy; fx += e.deltaX; fy += e.deltaY; ix = (int)fx; iy = (int)fy; fx -= ix; fy -= iy; held_put(ix, iy, 1); }
+            { int32_t q[2]; if (held_at(q)) { w_user32_ScreenToClient(w, q); p = NSMakePoint(q[0], H - q[1]); } }
             switch (e.type) {
             case NSEventTypeKeyDown: if (e.keyCode == 3 && (e.modifierFlags & NSEventModifierFlagCommand) && (e.modifierFlags & NSEventModifierFlagControl)) { if (w->fs) { if (!e.isARepeat) fs_toggle(w); fwd = 0; break; } if (BIG_KEY(w, e.isARepeat)) { fwd = 0; break; } }
                 { int cmd = (e.modifierFlags & NSEventModifierFlagCommand) != 0, desk = w->kid || w->menu || w->owner; if (cmd && desk && e.keyCode != 12 && e.keyCode != 4) { g_key[0x11] = 0x80; keyev(w, e.keyCode, 1, e.isARepeat); keyev(w, e.keyCode, 0, 0); fwd = 0; } else if (!cmd) { keyev(w, e.keyCode, 1, e.isARepeat); g_chars = e.characters.length ? [e.characters characterAtIndex:0] : 0; if (desk && g_chars >= 32 && g_chars < 0xf700 && g_chars != 127 && !(e.modifierFlags & NSEventModifierFlagControl)) g_typed[e.keyCode & 127] = (uint16_t)g_chars; else g_typed[e.keyCode & 127] = 0; fwd = 0; } break; }
@@ -329,7 +347,7 @@ static void events_until(double secs) {   /* Cocoa's events until one comes or s
             case NSEventTypeMouseMoved: if (w->fs) for (int i = 0; i < g_nw; i++) { w64win *v = g_w[i]; int x = (int)p.x + w->rx, y = (int)(H - p.y) + w->ry;   /* a window the game covers is still the topmost one under the pointer (fs_veil) */
                     if (v && v->veiled && v->shown && x >= v->rx && y >= v->ry && x < v->rx + v->rw && y < v->ry + v->rh) post(v, 0x200, 0, (int64_t)((uint32_t)(uint16_t)(y - v->ry) << 16 | (uint16_t)(x - v->rx))); }
                 /* fall through */
-            case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: g_mx = p.x; g_my = H - p.y; { static double fx, fy; fx += e.deltaX; fy += e.deltaY; int ix = (int)fx, iy = (int)fy; fx -= ix; fy -= iy; if (ix || iy) { rawpush(0, ix, iy, 0, 0, 0, 0, 0); if (w64_input_tap) w64_input_tap(2, ix, iy); } } mouse(w, 0x200, 0, 0, 0, 0); break;
+            case NSEventTypeLeftMouseDragged: case NSEventTypeRightMouseDragged: case NSEventTypeOtherMouseDragged: g_mx = p.x; g_my = H - p.y; if (ix || iy) { rawpush(0, ix, iy, 0, 0, 0, 0, 0); if (w64_input_tap) w64_input_tap(2, ix, iy); } mouse(w, 0x200, 0, 0, 0, 0); break;
             case NSEventTypeLeftMouseDown: if (g_letgo) { g_letgo = 0; mouse_apply(); }   /* a click in the game takes it again */
                 if (getenv("PE2_INPUTLOG")) fprintf(stderr, "w64: left down in window %p (ours %d) at %.0f,%.0f\n", (void *)e.window, of(e.window) != 0, p.x, H - p.y);
                 g_mx = p.x; g_my = H - p.y; mouse(w, e.clickCount == 2 ? 0x203 : 0x201, 1, 1, 1, 0); break; case NSEventTypeLeftMouseUp: g_mx = p.x; g_my = H - p.y; mouse(w, 0x202, 1, 0, 2, 0); break;
@@ -404,10 +422,10 @@ U(GetAsyncKeyState, int16_t, int k) { pump(0); return g_key[k & 255] ? (int16_t)
 static uint8_t keyst(int k) { k &= 255; uint8_t v = g_key[k] & 0x80; if (k == 0x14) v |= ([NSEvent modifierFlags] & NSEventModifierFlagCapsLock) ? 1 : 0; else if (k == 0x90) v |= 1; else v |= g_tog[k] & 1; return v; }
 U(GetKeyState, int16_t, int k) { uint8_t v = keyst(k); return (int16_t)((v & 0x80 ? 0x8000 : 0) | (v & 1)); }
 U(GetKeyboardState, int, uint8_t *o) { for (int i = 0; i < 256; i++) o[i] = keyst(i); return 1; }
-U(GetCursorPos, int, int32_t *p) { if (g_tcur_on) { p[0] = g_tcur[0]; p[1] = g_tcur[1]; return 1; } NSPoint m = [NSEvent mouseLocation]; double x = m.x, y = w64_screen().height - m.y; scr_in(&x, &y); p[0] = x; p[1] = y; return 1; }
-U(SetCursorPos, int, int x, int y) { if (g_tcur_on) { g_tcur[0] = x; g_tcur[1] = y; return 1; } { static int n; if (getenv("W64_TRACE") && n++ < 3) fprintf(stderr, "w64: SetCursorPos %d,%d owned %d\n", x, y, g_owned); } if (!g_owned) return 1; { double mx = x, my = y; scr_out(&mx, &my); CGWarpMouseCursorPosition(CGPointMake(mx, my)); } if (g_d3dcur) CGAssociateMouseAndMouseCursorPosition(true); return 1; }
+U(GetCursorPos, int, int32_t *p) { if (g_tcur_on) { p[0] = g_tcur[0]; p[1] = g_tcur[1]; return 1; } if (held_at(p)) return 1; NSPoint m = [NSEvent mouseLocation]; double x = m.x, y = w64_screen().height - m.y; scr_in(&x, &y); p[0] = x; p[1] = y; return 1; }
+U(SetCursorPos, int, int x, int y) { if (g_tcur_on) { g_tcur[0] = x; g_tcur[1] = y; return 1; } if (held_put(x, y, 0)) return 1; { static int n; if (getenv("W64_TRACE") && n++ < 3) fprintf(stderr, "w64: SetCursorPos %d,%d owned %d\n", x, y, g_owned); } if (!g_owned) return 1; { double mx = x, my = y; scr_out(&mx, &my); CGWarpMouseCursorPosition(CGPointMake(mx, my)); } if (g_d3dcur) CGAssociateMouseAndMouseCursorPosition(true); return 1; }
 U(ShowCursor, int, int s) { static int c; c += s ? 1 : -1; int h = c < 0; if (h != g_hide) { g_hide = h; on_main(^{ mouse_apply(); }); } return c; }
-U(ClipCursor, int, const int32_t *r) { int k = r != 0; if (r) memcpy(g_cliprc, r, 16); if (k != g_clip) { g_clip = k; on_main(^{ mouse_apply(); }); } return 1; }
+U(ClipCursor, int, const int32_t *r) { int k = r != 0, moved = r && memcmp(g_cliprc, r, 16); if (moved) memcpy(g_cliprc, r, 16); if (k != g_clip || moved) { g_clip = k; on_main(^{ mouse_apply(); }); } return 1; }
 U(GetDesktopWindow, void *, void) { return &g_desk; }
 /* Windows' 96-dpi defaults. Frame, border, caption and edge sizes stay 0: a DAISY window has no Windows frame
    (AdjustWindowRect adds nothing), so a program sizing its window from them gets the client size it asked for. Every
