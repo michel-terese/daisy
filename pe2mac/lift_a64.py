@@ -1913,6 +1913,7 @@ class Lifter:
     def sync_dirty(self, dirty, addr):
         st = [f'c->eip = {hx64(addr)};'] + [f'c->r[{self.reg_index[r]}] = {r};' for r in self.gpr if r in dirty]
         st += [f'c->x[{x[3:]}] = a64x{x[3:]};' for x in sorted(dirty) if x in self.xloc]
+        st += [f'A64Y({x[3:]});' for x in sorted(dirty) if x[:3] == 'xmm']   # its upper half (upper_halves)
         if 'flags' in dirty:
             st.append('c->fop = fop; c->fres = fres; c->fa = fa; c->fb = fb; c->fcf = fcf;')
         # the barrier keeps these stores: without it they are dead to the compiler (the block's exit stores the same
@@ -1994,7 +1995,8 @@ class Lifter:
                 break
             rva = nxt
         out.append('}\n')
-        out[2:] = [self.changed_only('\n'.join(out[2:]), wrote, before)]
+        load, body, store = self.upper_halves('\n'.join(out[2:]), wrote)
+        out[1] += load; out[2:] = [self.changed_only(body, wrote, before, store)]
         self.flive = 3
         self.SYNC, self.RELOAD, self.xloc, self.top = self.SYNC0, self.RELOAD0, (), None
         return '\n'.join(out) + '\n'
@@ -2067,7 +2069,18 @@ class Lifter:
             out[r] = live; rd, st = self.flag_use(i); live = live & ~st | rd
         return out, live
 
-    def changed_only(self, body, wrote, flags):
+    def upper_halves(self, body, wrote):
+        """the block's C with the upper halves of its ymm registers in locals (a64y0...), as the lower ones are in a64x0...:
+        (their loads, the C, their stores). A64Y(n) marks where cpu_t has to have one up to date."""
+        used = sorted({int(n) for n in re.findall(r'c->yh\[(\d+)\]', body)})
+        if not used or re.search(r'c->yh\[\D', body): return '', re.sub(r' ?A64Y\(\d+\);', '', body), []
+        body = re.sub(r'c->yh\[(\d+)\]', r'a64y\1', body)
+        body = body.replace('memset(c->yh, 0, sizeof c->yh);', 'memset(c->yh, 0, sizeof c->yh); ' + ' '.join(f'a64y{n} = (xmm_t){{0}};' for n in used))
+        out = [n for n in used if f'xmm{n}' in wrote or re.search(rf'&a64y{n}\b|\ba64y{n}\)?(?:\.\w+\[[^\]]*\])?\s*[-+*/&|^]?=(?!=)', body)]
+        body = re.sub(r' ?A64Y\((\d+)\);', lambda m: f' c->yh[{m[1]}] = a64y{m[1]};' if int(m[1]) in used else '', body)
+        return ''.join(f' xmm_t a64y{n} = c->yh[{n}];' for n in used), body, [f'c->yh[{n}] = a64y{n};' for n in out]
+
+    def changed_only(self, body, wrote, flags, more=()):
         """the block's C with its stores of the register file (SYNC) reduced to what the block changes: the rest is in
         cpu_t since the block's entry. The compiler cannot leave those stores out by itself: past an acquire load or the
         barrier of sync_dirty, cpu_t could have changed for all it knows, so a block copied all sixteen registers and the
@@ -2077,7 +2090,7 @@ class Lifter:
         wrote = wrote | {a or b for a, b in self.assigns.findall(text)}
         if not flags and self.RELOAD not in body: wrote &= set(self.gpr)
         kept = [st for st, v in self.sync_parts if v in wrote]
-        return body.replace(self.SYNC0, ' '.join(kept))
+        return body.replace(self.SYNC0, ' '.join(kept + list(more)))
 
     # ---------- AVX, AVX2, FMA ----------
     # A VEX instruction is its SSE twin given a separate first source (vaddps d, a, b is d = a; addps d, b) and, at 256
@@ -2104,7 +2117,7 @@ class Lifter:
         """a whole ymm register from two xmm_t values (cpu_t too when the block keeps it in a local: capstone does
         not list every register these write)"""
         n = self.vreg(op); t = self.xn(n)
-        return [f'{t} = {lo};' + (f' c->x[{n}] = {t};' if t != f'c->x[{n}]' else '') + f' c->yh[{n}] = {hi};']
+        return [f'{t} = {lo};' + (f' c->x[{n}] = {t};' if t != f'c->x[{n}]' else '') + f' c->yh[{n}] = {hi}; A64Y({n});']
     def v256(self, op, tag):
         """(prelude, [lo, hi]) copies of a 256-bit operand"""
         if op.type == X.X86_OP_MEM:

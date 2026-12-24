@@ -93,6 +93,8 @@ def small(w):
     if st & set(REGS) != set(range(8)): bad.append(f'a block that changes rax stores {len(st & set(REGS)) // 8} registers')
     st, _ = touched(w, 'add rax, rcx\njmp 1f\nnop\n1: mov rdx, rax\ncmp rax, rcx\nje 2f\nnop\n2: nop\n', 0)
     if st & set(range(136, 168)): bad.append('a block stores flags that the next one sets again')
+    _, ld = touched(w, 'vmulps ymm0, ymm4, [r8]\nvaddps ymm0, ymm0, [r9]\nvmovups [r9], ymm0\ncmp rdx, rax\njne 1f\nnop\n1: nop\n', 0)
+    if len(ld & set(range(608, 864))) != 16: bad.append(f'a block that needs one upper half loads {len(ld & set(range(608, 864))) // 16}')
     return bad
 def main():
     if len(sys.argv) != 2: sys.exit(__doc__)
