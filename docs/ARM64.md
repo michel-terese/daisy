@@ -38,6 +38,8 @@ is closer to Windows than the x86-64 path, where those are new code addresses.
 `setcc`, `cmovcc`, `adc`, `pushfd`) asks for one condition through `f_cond`. `op` is a compile-time constant at nearly
 every reader, so clang folds `cmp eax, ebx; jl` into one signed compare. `inc`/`dec` keep CF by saving the previous
 carry; shifts by zero leave the flags alone; `popfd`, `sahf`, `bt`, rotates and float compares write a raw flag word.
+In a 64-bit program, flags that nothing reads again are not stored (`Lifter.flags_after`); in the context of an exception
+such flags are out of date.
 The rules come from the arm2x86 work in the other direction: the carry of `adc`/`sbb` is derived with the carry-in
 (`res < a` is only valid for a two-input add), and every flag is computed at the operation's width.
 

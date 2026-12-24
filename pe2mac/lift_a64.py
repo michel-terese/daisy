@@ -633,7 +633,7 @@ class Lifter:
     def incdec(self, i, o, kind, d):
         s, T = o[0].size, self.T
         pre, a, w = self.rmw(o[0])
-        out = ['{'] + pre + [f'fcf = {CF};']
+        out = ['{'] + pre + ([f'fcf = {CF};'] if self.flive & self.LC else [])
         if self.locked(i) and o[0].type == X.X86_OP_MEM:
             out.append(f'{T} r = ({T})__atomic_{"add" if d > 0 else "sub"}_fetch(({CT[s]} *)MEM(ea), 1, __ATOMIC_SEQ_CST);')
         else:
@@ -804,16 +804,17 @@ class Lifter:
         else:
             pre = [f'uint32_t k = (uint32_t){self.rd(o[1])} & {8 * s - 1}u;']
             a, w = self.rd(o[0]), (lambda v: self.wr(o[0], v))
+        fl = f'({EFL} & ~FL_CF) | bit' if self.flive & self.LO else 'bit'
         if how and self.locked(i) and o[0].type == X.X86_OP_MEM:
             ct, fn = CT[s], {'s': 'or', 'r': 'and', 'c': 'xor'}[how]
             v = f'~({ct})({one} << k)' if how == 'r' else f'({ct})({one} << k)'
             return ['{'] + pre + [f'{T} a = __atomic_fetch_{fn}(({ct} *)MEM(ea), {v}, __ATOMIC_SEQ_CST); uint32_t bit = (uint32_t)(a >> k) & 1u;',
-                                  f'uint32_t fl = ({EFL} & ~FL_CF) | bit;', self.raw('fl'), '}']
+                                  self.raw(fl), '}']
         out = ['{'] + pre + [f'{T} a = {a}; uint32_t bit = (uint32_t)(a >> k) & 1u;']
         if how == 's': out.append(w(f'a | ({one} << k)'))
         if how == 'r': out.append(w(f'a & ~({one} << k)'))
         if how == 'c': out.append(w(f'a ^ ({one} << k)'))
-        return out + [f'uint32_t fl = ({EFL} & ~FL_CF) | bit;', self.raw('fl'), '}']
+        return out + [self.raw(fl), '}']
 
     def i_bt(self, i, o): return self.bitop(i, o, '')
     def i_bts(self, i, o): return self.bitop(i, o, 's')
@@ -1722,7 +1723,7 @@ class Lifter:
 
     # ---------- output ----------
     def emit(self, prefix, outdir, shard_blocks=4000):
-        self.prefix = prefix
+        self.prefix, self.fmemo = prefix, {}
         pe, ins = self.pe, self.rw.insns
         self.blocks = self.leaders()
         order = sorted(self.blocks)
@@ -1948,6 +1949,7 @@ class Lifter:
         out = [f'void {self.B(start)}(cpu_t *restrict c) {{', '    ' + self.LOAD + (' ' + xload if xload else '')]
         rva = start
         dirty, wrote = set(), set()
+        after, before = self.flags_after(start) if self.bits == 64 else ({}, 3)
         self.top = start if self.loops_to(start) else None
         self.bstart = start
         if self.top is not None:
@@ -1965,9 +1967,10 @@ class Lifter:
             out.append(f'    /* {i.address:08x} {i.mnemonic} {i.op_str} */')
             if self.precise:
                 if self.faults(i):
-                    out.append('    ' + self.sync_dirty(dirty, i.address)); dirty = set()
+                    out.append('    ' + self.sync_dirty(dirty if before else dirty - {'flags'}, i.address)); dirty = set()
                 dirty |= self.written(i)
             wrote |= self.written(i)
+            before = self.flive = after.get(rva, 3)
             stop = [self.SYNC, f'a64_unimpl(c, {hx64(i.address)}, "{i.mnemonic} {i.op_str}");']
             try:
                 lines, ends = self.insn(rva, i)
@@ -1991,17 +1994,88 @@ class Lifter:
                 break
             rva = nxt
         out.append('}\n')
-        out[2:] = [self.changed_only('\n'.join(out[2:]), wrote)]
+        out[2:] = [self.changed_only('\n'.join(out[2:]), wrote, before)]
+        self.flive = 3
         self.SYNC, self.RELOAD, self.xloc, self.top = self.SYNC0, self.RELOAD0, (), None
         return '\n'.join(out) + '\n'
 
-    def changed_only(self, body, wrote):
+    # ---------- which flags are read again ----------
+    # Nearly every x86 instruction sets the flags and nearly nothing reads them, but at the end of a block and before an
+    # access that may fault they had to be stored, five fields of cpu_t, in case. Two bits say what may still be read:
+    # LC the carry, LO the others (adc, jb read the carry alone; inc keeps it). A 64-bit program only: its calling
+    # conventions leave the flags undefined across a call and a return, where 32-bit runtimes (Delphi's) return some.
+    # What nothing reads is stale in the context of an exception.
+    LC, LO = 1, 2
+    flive = 3                            # what is live after the instruction being written (insn's handlers read it)
+
+    def flag_use(self, i):
+        """(the flags i reads, the flags it always sets whatever they were); in doubt it reads them all"""
+        m = flow_mn(i.mnemonic).split()[-1]
+        if m in FLAG_SETS: return FLAG_READS.get(m, 0), 3
+        if m in ('bt', 'bts', 'btr', 'btc', 'clc', 'stc'): return 0, self.LC
+        if m in ('inc', 'dec'): return 0, self.LO
+        for pre in ('j', 'set', 'cmov'):
+            if m.startswith(pre) and m[len(pre):] in CC:
+                cc = CC[m[len(pre):]]; return (self.LC if cc in (2, 3) else 3 if cc in (6, 7) else self.LO), 0
+        if m in FLAG_READS: return FLAG_READS[m], 0
+        if m in FLAG_SHIFTS:   # by a number that is not 0: all set
+            o = i.operands; return 0, 3 if len(o) == 1 or o[1].type == X.X86_OP_IMM and o[1].imm & 31 else 0
+        if m in ('jmp', 'call', 'ret', 'loop', 'jrcxz', 'jecxz') or m.startswith(('mov', 'lea', 'push', 'pop')) and m not in ('popf', 'popfq', 'pushf', 'pushfq'): return 0, 0
+        try: rd, _ = i.regs_access()
+        except Exception: return 3, 0
+        return (3 if any(self.reg(r) in ('rflags', 'eflags', 'flags') for r in rd) else 0), 0
+
+    def flags_out(self, i, rva, depth):
+        """what is live after the block's last instruction i, at rva"""
+        m, nxt = flow_mn(i.mnemonic), rva + i.size
+        if m in JCC or m in LOOPS or m in ('jecxz', 'jrcxz'):
+            return self.flags_in(i.operands[0].imm - self.pe.base, depth) | self.flags_in(nxt, depth)
+        if m == 'jmp':
+            o = i.operands[0]
+            if o.type == X.X86_OP_MEM and self.reg(o.mem.base) == 'rip' and not o.mem.index: return 0   # an import's stub: a call
+            return self.flags_in(o.imm - self.pe.base, depth) if o.type == X.X86_OP_IMM else 3
+        if m == 'call': return self.flags_in(i.operands[0].imm - self.pe.base, depth) if i.operands[0].type == X.X86_OP_IMM else 0
+        if m == 'ret': return 0
+        return 0 if m in UNSUPPORTED or m in ('int3', 'hlt', 'ud2') else self.flags_in(nxt, depth)
+
+    def flags_in(self, rva, depth=0):
+        """what is live where the block at rva starts; everything, when that is not found out in a few blocks"""
+        if rva in self.fmemo: return self.fmemo[rva]
+        ins = self.rw.insns
+        if rva not in ins or depth > 6: return 3
+        self.fmemo[rva] = 3              # a loop back here before the answer is known
+        start, live, open_ = rva, 0, 3   # open_: not set yet since the start
+        while True:
+            i = ins[rva]; rd, st = self.flag_use(i)
+            live |= rd & open_; open_ &= ~st
+            if not open_: break
+            if self.flow(i) or rva + i.size in self.blocks or rva + i.size not in ins or flow_mn(i.mnemonic) in ('int3', 'hlt', 'ud2'):
+                live |= self.flags_out(i, rva, depth + 1) & open_; break
+            rva += i.size
+        self.fmemo[start] = live
+        return live
+
+    def flags_after(self, start):
+        """{address of each instruction of the block: what is live after it}"""
+        ins, L, r = self.rw.insns, [], start
+        while True:
+            i = ins[r]; L.append((r, i)); nxt = r + i.size
+            if self.flow(i) or flow_mn(i.mnemonic) in ('int3', 'hlt', 'ud2') or nxt in self.blocks or nxt not in ins: break
+            r = nxt
+        out, live = {}, self.flags_out(L[-1][1], L[-1][0], 0)
+        for r, i in reversed(L):
+            out[r] = live; rd, st = self.flag_use(i); live = live & ~st | rd
+        return out, live
+
+    def changed_only(self, body, wrote, flags):
         """the block's C with its stores of the register file (SYNC) reduced to what the block changes: the rest is in
         cpu_t since the block's entry. The compiler cannot leave those stores out by itself: past an acquire load or the
         barrier of sync_dirty, cpu_t could have changed for all it knows, so a block copied all sixteen registers and the
-        flags there and back whatever it did. Changed is what the instructions say (written) or the C assigns."""
+        flags there and back whatever it did. Changed is what the instructions say (written) or the C assigns; flags
+        that nothing reads any more (flags) stay as they were in cpu_t."""
         text = body.replace(self.SYNC, '').replace(self.RELOAD, '')
         wrote = wrote | {a or b for a, b in self.assigns.findall(text)}
+        if not flags and self.RELOAD not in body: wrote &= set(self.gpr)
         kept = [st for st, v in self.sync_parts if v in wrote]
         return body.replace(self.SYNC0, ' '.join(kept))
 
@@ -2882,6 +2956,11 @@ ATOMIC_RMW = {'add', 'sub', 'and', 'or', 'xor', 'adc', 'sbb', 'inc', 'dec', 'neg
               'xchg', 'cmpxchg', 'cmpxchg8b'}
 # memory order (Lifter.ordered): the policies, the guest access helpers that have an ordered form (name + "o"), and
 # instructions that touch memory capstone may not list as an operand
+# what Lifter.flag_use knows by name: instructions that set all the flags, those that read some, shifts
+FLAG_SETS = set('add sub cmp test and or xor neg adc sbb imul mul bsf bsr popcnt tzcnt lzcnt ptest vptest comiss ucomiss comisd ucomisd '
+                'vcomiss vucomiss vcomisd vucomisd andn blsi blsr blsmsk bextr bzhi'.split())
+FLAG_READS = {'adc': 1, 'sbb': 1, 'rcl': 1, 'rcr': 1, 'cmc': 1, 'loope': 2, 'loopne': 2, 'lahf': 3, 'pushf': 3, 'pushfd': 3, 'pushfq': 3}
+FLAG_SHIFTS = {'shl', 'sal', 'shr', 'sar'}
 ORDER_POLICIES = ('tso', 'nostack', 'none')
 # precise mode (Lifter.kept): the guest load helpers, and their kept forms ("k", "ok" for the ordered ones). The empty
 # asm takes the loaded value as an input, so the load must happen even when nothing else reads the value; unlike a
