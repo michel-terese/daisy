@@ -22,7 +22,7 @@ void *w64_module(const char *), *w64_proc(void *, const char *);
 #define K(nm, ret, ...) W64(KERNEL32, nm, ret, __VA_ARGS__)
 static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
 /* handles: 0x100+fd = file; pointers below are objects */
-typedef struct { int kind; pthread_t t; int done; uint32_t code; int susp, nsusp; uint32_t tid; pthread_mutex_t m; pthread_cond_t c; void *f, *arg; int fd; uint64_t size; } obj;
+typedef struct { int kind; pthread_t t; int done; uint32_t code; int susp, nsusp; uint32_t tid; pthread_mutex_t m; pthread_cond_t c; void *f, *arg; int fd; uint64_t size; int prio; } obj;
 void w64_wake(void);
 static __thread obj *g_self; static void apc_drop(obj *o); static int apc_run(void);
 void w64_tend(uint32_t r) { obj *o = g_self; if (!o) return; pthread_mutex_lock(&o->m); o->done = 1; o->code = r; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); apc_drop(o); w64_wake(); }
@@ -557,7 +557,6 @@ K(ReleaseSRWLockExclusive, void, void **v) { pthread_rwlock_unlock(srw(v)); }
 K(AcquireSRWLockShared, void, void **v) { pthread_rwlock_rdlock(srw(v)); }
 K(ReleaseSRWLockShared, void, void **v) { pthread_rwlock_unlock(srw(v)); }
 K(SwitchToThread, int, void) { sched_yield(); return 1; }
-K(SetThreadPriority, int, void *t, int p) { return 1; }
 K(GetCurrentThread, void *, void) { return (void *)-2; }
 K(GetModuleHandleExW, int, uint32_t f, const void *n, void **o) { const w64_mod *w64_mod_at(uint64_t); if (!(f & 4) && n) { char b[1024]; nar(n, b, 1024); *o = w64_module(b); if (!*o) err(126); return *o != 0; } const w64_mod *m = f & 4 ? w64_mod_at((uint64_t)n) : w64_main; *o = m ? (void *)m->base : 0; return m != 0; }
 
@@ -824,10 +823,17 @@ K(GetProcessTimes, int, void *p, uint64_t *c, uint64_t *e, uint64_t *k, uint64_t
 K(GetProcessAffinityMask, int, void *p, uint64_t *a, uint64_t *b) { int n = 1; size_t z = 4; sysctlbyname("hw.logicalcpu", &n, &z, 0, 0); *a = *b = n >= 64 ? ~0ull : (1ull << n) - 1; return 1; }
 K(SetProcessAffinityMask, int, void *p, uint64_t m) { return 1; }
 K(SetThreadAffinityMask, uint64_t, void *t, uint64_t m) { return 1; }
-K(GetThreadPriority, int, void *t) { return 0; }
 #include <mach/mach.h>
 static obj *cur(void) { if (!g_self) { obj *o = calloc(1, sizeof *o); o->kind = 1; o->t = pthread_self(); pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0); g_self = o; reg(o); } return g_self; }
 static obj *tobj(obj *o) { return (uint64_t)o == (uint64_t)-2 ? cur() : (uint64_t)o > 0x10000 && (int64_t)o > 0 && o->kind == 1 ? o : 0; }
+/* Windows' seven levels (-15, -2 to 2, 15) become distances from what the Mac gives the program's threads, which it changes
+   itself when the program comes to the front: 31 then, and 47 with the highest level, as its own user interfaces. All of
+   them stay on the fast cores; only a quality-of-service class moves a thread to the slow ones. */
+K(SetThreadPriority, int, void *t, int p) { obj *o = tobj(t); if (!o) { err(6); return 0; } if (p == 0x10000 || p == 0x20000) return 1;   /* background mode: for the disk */
+    if (p != 15 && p != -15 && (p < -2 || p > 2)) { err(87); return 0; } pthread_mutex_lock(&o->m);
+    if (!o->done && p != o->prio) { struct thread_precedence_policy d = {p == 15 ? 16 : p == -15 ? -16 : 4 * p}; thread_policy_set(pthread_mach_thread_np(o->t), THREAD_PRECEDENCE_POLICY, (thread_policy_t)&d, THREAD_PRECEDENCE_POLICY_COUNT); }
+    o->prio = p; pthread_mutex_unlock(&o->m); return 1; }
+K(GetThreadPriority, int, void *t) { obj *o = tobj(t); if (!o) { err(6); return 0x7fffffff; } return o->prio; }
 K(ResumeThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o) { if (getenv("W64_NTRACE")) fprintf(stderr, "w64: ResumeThread(%p): not a thread handle\n", (void *)h); err(6); return ~0u; } pthread_mutex_lock(&o->m); int s = o->susp; if (s) { o->susp = 0; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); return 1; } pthread_mutex_unlock(&o->m); if (o->done) return ~0u; int p = o->nsusp; if (p) { o->nsusp--; thread_resume(pthread_mach_thread_np(o->t)); } return p; }
 K(SuspendThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o || o->done) { err(6); return ~0u; } int p = o->nsusp; if (thread_suspend(pthread_mach_thread_np(o->t))) { err(5); return ~0u; } o->nsusp++; return p; }
 #ifdef __aarch64__
