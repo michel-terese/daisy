@@ -83,7 +83,8 @@ static void d3dcur_rects(NSView *v), fs_map(w64win *w), fs_toggle(w64win *w);
 static void big_bars(void); static w64win *g_big; static int g_bigmin;
 #define BIG_MOVED(w) if (g_big == w) big_bars();
 #else
-#define BIG_MOVED(w)
+static void cover(void);
+#define BIG_MOVED(w) cover();
 #endif
 @interface W64View : NSView @end
 @implementation W64View
@@ -101,7 +102,7 @@ static w64win *of(NSWindow *n);
 @interface W64Del : NSObject <NSWindowDelegate> { @public w64win *w; } @end
 @implementation W64Del
 - (BOOL)windowShouldClose:(id)s { post(w, 0x10, 0, 0); return NO; }
-- (void)windowDidBecomeKey:(id)n { void w64_bar(w64win *); w64_bar(w); post(w, 0x7fe0, 0, 0); }
+- (void)windowDidBecomeKey:(id)n { void w64_bar(w64win *); w64_bar(w); BIG_MOVED(w) post(w, 0x7fe0, 0, 0); }
 - (void)quitw:(id)s { post(w, 0x10, 0, 0); }
 - (void)windowDidResignKey:(id)n { memset(g_key, 0, 256);
 #ifdef DAISY_W32
@@ -307,13 +308,25 @@ static void big_gone(w64win *w) { if (g_big == w) { g_big = 0; on_main(^{ big_ba
 #define BIG_BARS() big_bars();
 #define BIG_MIN(w) big_min(w);
 #else
+/* A window without a title bar that covers a whole screen is full screen on Windows: the taskbar goes behind it while the
+   program is in front. UNCHARTED plays in such a window, and the Mac's menu bar stayed over its picture. The menu bar and
+   the Dock go away while one is shown; the Mac brings them back by itself when another application comes to the front.
+   A layered window (WS_EX_LAYERED, an overlay over the desktop) is not full screen. */
+static int g_covered;
+static void cover_set(int on) { if (on != g_covered) [NSApp setPresentationOptions:on ? NSApplicationPresentationHideDock | NSApplicationPresentationHideMenuBar : NSApplicationPresentationDefault]; g_covered = on; }
+static void cover_now(void) {   /* main thread */
+    int on = 0; if (g_fs) { g_covered = 0; return; }   /* a display mode has its own (fs_place) */
+    for (int i = 0; i < g_nw && !on; i++) { w64win *v = g_w[i]; if (!v || v->parent || !v->win.visible || v->win.miniaturized || v->win.styleMask & NSWindowStyleMaskTitled || v->ex & 0x80000) continue;
+        for (NSScreen *s in [NSScreen screens]) if (NSContainsRect(v->win.frame, s.frame)) on = 1; }
+    cover_set(on); }
+static void cover(void) { dispatch_async(dispatch_get_main_queue(), ^{ cover_now(); }); }   /* once the window is where it goes */
 #define ISBIG(w) 0
 #define BIG_KEY(w, rep) 0
 #define BIG_MAX(w, on) 0
-#define BIG_PLACED(w)
-#define BIG_GONE(w)
-#define BIG_BARS()
-#define BIG_MIN(w)
+#define BIG_PLACED(w) cover();
+#define BIG_GONE(w) cover();
+#define BIG_BARS() cover();
+#define BIG_MIN(w) if (g_covered) cover_set(0);   /* the Mac minimizes nothing while the Dock is hidden */
 #endif
 void pe2_d3d_cursor_show(int on) { on_main(^{ g_d3dcur_on = on; mouse_apply(); }); }
 static void mouse_watch(void) {   /* main thread, once */
