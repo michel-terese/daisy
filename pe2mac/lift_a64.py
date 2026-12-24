@@ -157,6 +157,11 @@ class Lifter:
                      'uint8_t *const M = ' + ('pe2_mem' if bits == 32 else '0') + '; (void)M;')
         self.SYNC = self.SYNC0 = (' '.join(f'c->r[{k}] = {r};' for k, r in enumerate(self.gpr)) +
                      ' c->fop = fop; c->fres = fres; c->fa = fa; c->fb = fb; c->fcf = fcf;')
+        # the statements of SYNC with the local each one stores, and how C text assigns to that local (changed_only)
+        self.sync_parts = [(f'c->r[{k}] = {r};', r) for k, r in enumerate(self.gpr)] + [(f'c->{v} = {v};', v) for v in ('fop', 'fres', 'fa', 'fb', 'fcf')]
+        assert ' '.join(st for st, _ in self.sync_parts) == self.SYNC
+        v = '|'.join(v for _, v in self.sync_parts)
+        self.assigns = re.compile(rf'(?:\+\+|--|[(,]\s*&)\s*({v})\b|(?<![\w>.])({v})\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))')
         self.RELOAD = self.RELOAD0 = (' '.join(f'{r} = c->r[{k}];' for k, r in enumerate(self.gpr)) +
                        ' fop = c->fop; fres = c->fres; fa = c->fa; fb = c->fb; fcf = c->fcf;')
         assert n in (8, 16)
@@ -1882,6 +1887,7 @@ class Lifter:
                 out.add(self.names[n][0])
             elif n[:3] in ('xmm', 'ymm'):
                 out.add('xmm' + n[3:])
+        if 'cmpxchg' in i.mnemonic: out |= {self.AX, self.DX} if i.mnemonic.endswith('b') else {self.AX}   # not said for every size
         if i.mnemonic in PCMPSTR:
             out |= {'flags', self.CX} if 'stri' in i.mnemonic else {'flags', 'xmm0'}
         return out
@@ -1941,7 +1947,7 @@ class Lifter:
         self.SYNC, self.RELOAD = self.SYNC0 + (' ' + xsync if xsync else ''), self.RELOAD0 + (' ' + ' '.join(f'a64x{x[3:]} = c->x[{x[3:]}];' for x in sorted(self.xloc)) if self.xloc else '')
         out = [f'void {self.B(start)}(cpu_t *restrict c) {{', '    ' + self.LOAD + (' ' + xload if xload else '')]
         rva = start
-        dirty = set()
+        dirty, wrote = set(), set()
         self.top = start if self.loops_to(start) else None
         self.bstart = start
         if self.top is not None:
@@ -1961,6 +1967,7 @@ class Lifter:
                 if self.faults(i):
                     out.append('    ' + self.sync_dirty(dirty, i.address)); dirty = set()
                 dirty |= self.written(i)
+            wrote |= self.written(i)
             stop = [self.SYNC, f'a64_unimpl(c, {hx64(i.address)}, "{i.mnemonic} {i.op_str}");']
             try:
                 lines, ends = self.insn(rva, i)
@@ -1984,8 +1991,19 @@ class Lifter:
                 break
             rva = nxt
         out.append('}\n')
+        out[2:] = [self.changed_only('\n'.join(out[2:]), wrote)]
         self.SYNC, self.RELOAD, self.xloc, self.top = self.SYNC0, self.RELOAD0, (), None
         return '\n'.join(out) + '\n'
+
+    def changed_only(self, body, wrote):
+        """the block's C with its stores of the register file (SYNC) reduced to what the block changes: the rest is in
+        cpu_t since the block's entry. The compiler cannot leave those stores out by itself: past an acquire load or the
+        barrier of sync_dirty, cpu_t could have changed for all it knows, so a block copied all sixteen registers and the
+        flags there and back whatever it did. Changed is what the instructions say (written) or the C assigns."""
+        text = body.replace(self.SYNC, '').replace(self.RELOAD, '')
+        wrote = wrote | {a or b for a, b in self.assigns.findall(text)}
+        kept = [st for st, v in self.sync_parts if v in wrote]
+        return body.replace(self.SYNC0, ' '.join(kept))
 
     # ---------- AVX, AVX2, FMA ----------
     # A VEX instruction is its SSE twin given a separate first source (vaddps d, a, b is d = a; addps d, b) and, at 256

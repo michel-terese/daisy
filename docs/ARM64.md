@@ -22,7 +22,7 @@ recursive descent, relocation candidates, Delphi tables, prologue scan. Both pat
 to discovery helps both, and the two outputs can be compared instruction for instruction.
 
 **One C function per basic block.** A block is `void B_<addr>(cpu_t *c)`. It loads the eight guest registers into C
-locals, runs its instructions, stores them back and ends in a guaranteed tail call (`__attribute__((musttail))`):
+locals, runs its instructions, stores back those it changed and ends in a guaranteed tail call (`__attribute__((musttail))`):
 to the next block for a direct branch, or to the dispatcher `a64_go` for a return or an indirect branch. A guest call is
 a push of the return address and a jump, and a guest return is a pop and a dispatch, so the host stack never grows with
 guest calls, recursion included. Inside a block the registers stay in arm64 registers; across blocks they go through
@@ -203,6 +203,11 @@ and every single precision value in the four rounding modes through `f16_to_f32`
 and in the C version an x86_64 build uses, against hashes an x86 processor's own instructions gave; then each form
 (xmm, ymm, memory, the immediate's rounding and MXCSR's) as lifted code. The AVX-512 encodings of the same names must be
 refused.
+
+`tests/arm64/blocks.py <work>` checks what goes on between instructions, without Rosetta: random programs of the
+certifier's instructions, with branches, against the same ones lifted with a block for each instruction and everything
+stored after it. Registers, flags, vectors and memory have to be the same at the end, and the registers and the address
+where a program faults. It also counts what small blocks store.
 
 MMX is offered to 64-bit programs too, being part of x86-64 itself: SDL2 picks its MMX blitters by it, and some programs
 refuse a processor without it. The mm registers are `c->mm[]`, apart from x87, so `emms` does nothing; 3DNow! stops by
