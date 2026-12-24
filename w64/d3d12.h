@@ -30,7 +30,8 @@ static NSMutableArray *g12old; static NSString *g12sc; static id<MTLTexture> g12
 static pthread_rwlock_t g12vl = PTHREAD_RWLOCK_INITIALIZER; static struct { uint64_t a, b; id<MTLBuffer> buf; } *g12va; static int g12nva, g12cva;
 static int qidx(uint32_t t) { return t == 2 ? 1 : t == 3 ? 2 : 0; }
 static void **vtfor(const char *iface);
-static t12 *mk12(int kind, const char *iface, const char *also) { t12 *o = calloc(1, sizeof *o); o->ref = 1; o->kind = kind; o->iface = iface; o->also = also; o->vt = vtfor(iface); pthread_mutex_init(&o->mu, 0); return o; }
+static size_t size12(int kind) { return kind == T_RES ? offsetof(t12, slots) : sizeof(t12); }   /* a resource ends where the fields of the other kinds begin: programs have thousands */
+static t12 *mk12(int kind, const char *iface, const char *also) { t12 *o = calloc(1, size12(kind)); o->ref = 1; o->kind = kind; o->iface = iface; o->also = also; o->vt = vtfor(iface); pthread_mutex_init(&o->mu, 0); return o; }
 static void once12(const char *what) { static const char *seen[128]; static int n; for (int i = 0; i < n; i++) if (seen[i] == what) return; if (n < 128) seen[n++] = what; fprintf(stderr, "d3d12: %s\n", what); }
 static WINAPI64 uint32_t t_addref(t12 *o) { return __sync_add_and_fetch(&o->ref, 1); }
 static void resident(id a, int on) { if (!g12set || !a) return; pthread_mutex_lock(&g12mu); if (@available(macOS 15, *)) { if (on) [g12set addAllocation:a]; else [g12set removeAllocation:a]; g12setdirty = 1; } pthread_mutex_unlock(&g12mu); }
@@ -77,15 +78,17 @@ static void exhume(void) { pthread_mutex_lock(&g12dmu); g12age = (g12age + 1) % 
 static pthread_mutex_t g12pmu = PTHREAD_MUTEX_INITIALIZER; static t12 **g12pl; static int g12npl, g12cpl; /* textures placed in heaps, to find a compressed texture and the plain one that writes its blocks */
 static void unplace(t12 *o) { pthread_mutex_lock(&g12pmu); for (int i = 0; i < g12npl; i++) if (g12pl[i] == o) { g12pl[i] = g12pl[--g12npl]; break; } if (o->twin) { if (o->twin->twin == o) o->twin->twin = 0; o->twin = 0; } pthread_mutex_unlock(&g12pmu); }
 /* A program may release an object once too often: on Windows the memory it left mostly still answers. So the last objects gone keep
-   their empty shell, with a count below one, and nothing new comes at their address meanwhile. */
-static void shell12(t12 *o) { static t12 *ring[4096]; static uint32_t at; void **vt = o->vt; int kind = o->kind; const char *iface = o->iface, *also = o->also; memset(o, 0, sizeof *o); o->vt = vt; o->kind = kind; o->iface = iface; o->also = also; pthread_mutex_init(&o->mu, 0); free(__atomic_exchange_n(&ring[__sync_fetch_and_add(&at, 1) % 4096], o, __ATOMIC_ACQ_REL)); }
+   their empty shell, with a count below one, and nothing new comes at their address meanwhile. Resources have a longer row of their
+   own: a program that ends releases all its textures, many thousands, between one release and the one too many. */
+static void shell12(t12 *o) { static t12 *ring[4096], *res[65536]; static uint32_t at, rat; void **vt = o->vt; int kind = o->kind; const char *iface = o->iface, *also = o->also; memset(o, 0, size12(kind)); o->vt = vt; o->kind = kind; o->iface = iface; o->also = also; pthread_mutex_init(&o->mu, 0);
+    free(__atomic_exchange_n(kind == T_RES ? &res[__sync_fetch_and_add(&rat, 1) % 65536] : &ring[__sync_fetch_and_add(&at, 1) % 4096], o, __ATOMIC_ACQ_REL)); }
 static void unwide(t12 *r);
 static WINAPI64 uint32_t t_release(t12 *o) { int r = __sync_sub_and_fetch(&o->ref, 1); if (r < 0) return 0; if (r || o->kind == T_DEV) return r;
     @autoreleasepool { if (o->kind == T_RES) { if (o->buf) { unwide(o); near_gone(o); } if (o->buf && !o->hold) vadel(o->va); if (o->pheap) unplace(o); }
     if (o->kind == T_LIST) { endl(o); [o->cb release]; if (o->L) free(o->L->tab); free(o->L); }
-    if (o->P) { [o->P->cps release]; [o->P->rps release]; [o->P->rd release]; [o->P->var release]; [o->P->dss release]; [o->P->vs release]; [o->P->ps release]; if (o->P->rs) t_release(o->P->rs); free(o->P); }
-    if (o->slots) for (uint32_t i = 0; i < o->nslots; i++) if (o->slots[i].near) near_ref(o->slots[i].near, -1);
-    bury(o->buf, (o->kind == T_RES && !o->hold) || o->kind == T_DHEAP); if (o->hold) t_release(o->hold); bury(o->tex, o->kind == T_RES); for (uint32_t i = 0; i < o->cviews; i++) if (o->views[i].v && !(o->buf && o->views[i].k[2] >> 40 & 1)) bury(o->views[i].v, 0); free(o->views); [o->ev release]; [o->samp release]; free(o->blob); free(o->slots); shell12(o); } return 0; }
+    if (o->kind != T_RES && o->P) { [o->P->cps release]; [o->P->rps release]; [o->P->rd release]; [o->P->var release]; [o->P->dss release]; [o->P->vs release]; [o->P->ps release]; if (o->P->rs) t_release(o->P->rs); free(o->P); }
+    if (o->kind != T_RES && o->slots) for (uint32_t i = 0; i < o->nslots; i++) if (o->slots[i].near) near_ref(o->slots[i].near, -1);
+    bury(o->buf, (o->kind == T_RES && !o->hold) || o->kind == T_DHEAP); if (o->hold) t_release(o->hold); bury(o->tex, o->kind == T_RES); for (uint32_t i = 0; i < o->cviews; i++) if (o->views[i].v && !(o->buf && o->views[i].k[2] >> 40 & 1)) bury(o->views[i].v, 0); free(o->views); if (o->kind != T_RES) { [o->ev release]; [o->samp release]; free(o->blob); free(o->slots); } shell12(o); } return 0; }
 static WINAPI64 uint32_t t_qi(t12 *o, const uint8_t *iid, void **out) {
     for (size_t i = 0; i < sizeof iids / sizeof *iids; i++) if (!memcmp(iids[i].g, iid, 16)) { char pad[512]; snprintf(pad, 512, " IUnknown %s %s ", o->iface, o->also ? o->also : ""); char w[80]; snprintf(w, 80, " %s ", iids[i].name);
         if (strstr(pad, w)) { t_addref(o); if (out) *out = o; return 0; } }
