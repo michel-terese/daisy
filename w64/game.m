@@ -5,6 +5,8 @@
 #import <AppKit/AppKit.h>   /* the Dock tile (taskbar progress) */
 #include <AudioToolbox/AudioToolbox.h>
 #include <pthread.h>
+#include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,11 +54,30 @@ static H uint32_t c_rel(com *c) { int r = __sync_sub_and_fetch(&c->ref, 1); retu
 static H uint32_t c_qi(com *c, const uint32_t *i, void **o) { if (!o) return 0x80004003u; *o = c; c_add(c); return 0; }
 static com *mk(void **vt, size_t n) { com *c = calloc(1, n); c->vt = vt; c->ref = 1; return c; }
 #define UNK F(c_qi), F(c_add), F(c_rel)
-typedef struct { com c; com ren, clk, vol, svol; AudioQueueRef q; uint32_t al, rate, ch, frames, per; uint8_t *ring; uint32_t rd, fill; uint64_t played; void *ev; int run, shared_ev; pthread_mutex_t m; float v; int32_t mute; int held; uint8_t *tmp; int bits, silence; int cap; com capc; } acl;
+typedef struct { com c; com ren, clk, vol, svol, ses; AudioQueueRef q; uint32_t al, rate, ch, frames, per; uint8_t *ring; uint32_t rd, fill; uint64_t played; void *ev; int run, shared_ev; pthread_mutex_t m; float v; int32_t mute; int held; uint8_t *tmp; int bits, silence; int cap; com capc; } acl;
 #define OF(p, f) ((acl *)((char *)(p) - __builtin_offsetof(acl, f)))
+/* Windows wakes every stream at once, each 10 ms, and a program may wait for the events of all its streams together, then
+   have just the time to mix the next period (UNCHARTED). The Mac's speakers take 512 frames at a time and a period is 480:
+   now and then a stream loses two periods at once, each stream at another moment. So a thread gives the beat for all, evenly
+   (a beat 1 ms early finds a period half mixed); it follows what one playing stream uses (g_lead), a little faster or
+   slower, and waits when the speakers take nothing. Another stream leads when that one stops, or uses nothing for 0.1 s. */
+enum { AC_MAX = 64 }; static acl *g_live[AC_MAX], *g_lead; static uint64_t g_used; static int g_owed;   /* periods used, not yet announced */
+static pthread_mutex_t g_livem = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_livec = PTHREAD_COND_INITIALIZER;
+static void *ac_beat(void *u) { pthread_setname_np("sound beat"); w64_thread_attach(); mach_timebase_info_data_t b; mach_timebase_info(&b); uint64_t next = 0;
+    uint32_t ms = (uint32_t)(1000000ull * b.denom / b.numer); struct thread_time_constraint_policy rt = {10 * ms, ms / 2, ms, 1}; thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&rt, THREAD_TIME_CONSTRAINT_POLICY_COUNT); pthread_mutex_lock(&g_livem);
+    for (;;) { while (!g_lead) pthread_cond_wait(&g_livec, &g_livem); uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (next + 20000000 < t) next = t;
+        if (next > t) { pthread_mutex_unlock(&g_livem); mach_wait_until(next * b.denom / b.numer); pthread_mutex_lock(&g_livem); if (!g_lead) continue; }
+        if (g_owed <= -3) { next += 1000000; continue; }
+        next += g_owed > 3 ? 5000000 : g_owed > 1 ? 9900000 : g_owed < -1 ? 10100000 : 10000000; g_owed--;
+        for (int i = 0; i < AC_MAX; i++) if (g_live[i] && g_live[i]->run) sig(g_live[i]->ev); } }
+static void ac_live(acl *a, int on) { static int up; pthread_mutex_lock(&g_livem); int i = 0; while (i < AC_MAX && g_live[i] != a) i++; if (!on && i < AC_MAX) g_live[i] = 0; if (!on && g_lead == a) g_lead = 0;
+    if (on && i == AC_MAX) for (i = 0; i < AC_MAX; i++) if (!g_live[i]) { g_live[i] = a; break; }
+    if (on && !up) { pthread_t t; up = !pthread_create(&t, 0, ac_beat, 0); if (up) pthread_detach(t); } pthread_mutex_unlock(&g_livem); }
+static void ac_used(acl *a) { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); pthread_mutex_lock(&g_livem); if (!g_lead || t - g_used > 100000000) { g_lead = a; g_owed = 0; pthread_cond_signal(&g_livec); }
+    if (g_lead == a) { g_used = t; g_owed++; } pthread_mutex_unlock(&g_livem); }
 static void wcb(void *u, AudioQueueRef q, AudioQueueBufferRef b) { acl *a = u; w64_thread_attach(); pthread_mutex_lock(&a->m); uint32_t want = a->per, got = a->run ? (a->fill < want ? a->fill : want) : 0; uint8_t *d = b->mAudioData;
     for (uint32_t k = 0; k < got;) { uint32_t n = got - k, e = a->frames - a->rd; if (n > e) n = e; memcpy(d + k * a->al, a->ring + a->rd * a->al, n * a->al); a->rd = (a->rd + n) % a->frames; k += n; }
-    memset(d + got * a->al, a->bits == 8 ? 0x80 : 0, (want - got) * a->al); a->fill -= got; a->played += got; pthread_mutex_unlock(&a->m); b->mAudioDataByteSize = want * a->al; AudioQueueEnqueueBuffer(q, b, 0, NULL); if (a->run) sig(a->ev); }
+    memset(d + got * a->al, a->bits == 8 ? 0x80 : 0, (want - got) * a->al); a->fill -= got; a->played += got; pthread_mutex_unlock(&a->m); b->mAudioDataByteSize = want * a->al; AudioQueueEnqueueBuffer(q, b, 0, NULL); if (a->run) ac_used(a); }
 /* a filled capture buffer: its frames are appended to the ring; when the program has not read for a while the oldest
    frames give way (Windows marks that as a glitch, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, on the next packet) */
 static void icb(void *u, AudioQueueRef q, AudioQueueBufferRef b, const AudioTimeStamp *t, UInt32 np, const AudioStreamPacketDescription *pd) {
@@ -88,11 +109,17 @@ static uint8_t *mixfmt(void) { uint8_t *w = cotask(40); memset(w, 0, 40); uint16
 static H uint32_t ac_supp(acl *a, uint32_t m, const uint8_t *w, void **o) { SND("ac_supp"); if (o) *o = 0; uint16_t tag; memcpy(&tag, w, 2); if (tag == 0xfffe) memcpy(&tag, w + 24, 2); return tag == 1 || tag == 3 ? 0 : 0x88890008u; }
 static H uint32_t ac_mix(acl *a, void **o) { SND("ac_mix"); *o = mixfmt(); return 0; }
 static H uint32_t ac_per(acl *a, int64_t *d, int64_t *m) { SND("ac_per"); if (d) *d = 100000; if (m) *m = 100000; return 0; }
-static H uint32_t ac_start(acl *a) { SND("ac_start"); if (!a->q) return 0x88890001u; if (a->run) return 0x88890005u; a->run = 1; AudioQueueStart(a->q, NULL); sig(a->ev); return 0; }
-static H uint32_t ac_stop(acl *a) { SND("ac_stop"); if (a->q && a->run) AudioQueuePause(a->q); a->run = 0; return 0; }
+static H uint32_t ac_start(acl *a) { SND("ac_start"); if (!a->q) return 0x88890001u; if (a->run) return 0x88890005u; a->run = 1; if (!a->cap) ac_live(a, 1); AudioQueueStart(a->q, NULL); sig(a->ev); return 0; }
+static H uint32_t ac_stop(acl *a) { SND("ac_stop"); ac_live(a, 0); if (a->q && a->run) AudioQueuePause(a->q); a->run = 0; return 0; }
 static H uint32_t ac_reset(acl *a) { SND("ac_reset"); pthread_mutex_lock(&a->m); a->fill = a->rd = 0; a->played = 0; pthread_mutex_unlock(&a->m); return 0; }
 static H uint32_t ac_ev(acl *a, void *e) { SND("ac_ev"); a->ev = e; return 0; }
-static H uint32_t ac_svc(acl *a, const uint32_t *i, void **o) { SND("ac_svc"); switch (i[0]) { case 0xf294acfc: if (a->cap) break; *o = &a->ren; return 0; case 0xc8adbd64: if (!a->cap) break; *o = &a->capc; return 0; case 0xcd63314f: *o = &a->clk; return 0; case 0x87ce5498: *o = &a->svol; return 0; case 0x93014887: *o = &a->vol; return 0; } *o = 0; return 0x80004002u; }
+/* IAudioSessionControl of a stream: active while it plays, unnamed, in no group, and nothing ever to notify */
+static H uint32_t se_qi(com *c, const uint32_t *i, void **o) { if (i[0] != 0 && i[0] != 0xf4b1a599) { *o = 0; return 0x80004002u; } *o = c; c_add(c); return 0; }
+static H uint32_t se_state(com *c, uint32_t *s) { SND("se_state"); *s = OF(c, ses)->run != 0; return 0; }
+static H uint32_t se_name(com *c, void **o) { SND("se_name"); uint16_t *t = cotask(2); *t = 0; *o = t; return 0; }
+static H uint32_t se_group(com *c, void *g) { SND("se_group"); memset(g, 0, 16); return 0; }
+static void *se_vt[] = {F(se_qi), F(c_add), F(c_rel), F(se_state), F(se_name), F(s_ok), F(se_name), F(s_ok), F(se_group), F(s_ok), F(s_ok), F(s_ok)};
+static H uint32_t ac_svc(acl *a, const uint32_t *i, void **o) { SND("ac_svc"); switch (i[0]) { case 0xf4b1a599: *o = &a->ses; return 0; case 0xf294acfc: if (a->cap) break; *o = &a->ren; return 0; case 0xc8adbd64: if (!a->cap) break; *o = &a->capc; return 0; case 0xcd63314f: *o = &a->clk; return 0; case 0x87ce5498: *o = &a->svol; return 0; case 0x93014887: *o = &a->vol; return 0; } *o = 0; return 0x80004002u; }
 static H uint32_t ac_offl(acl *a, uint32_t c, int *o) { SND("ac_offl"); *o = 0; return 0; }
 static H uint32_t ac_lim(acl *a, void *f, int e, int64_t *mn, int64_t *mx) { SND("ac_lim"); *mn = 100000; *mx = 20000000; return 0; }
 static H uint32_t ac_eng(acl *a, void *f, uint32_t *d, uint32_t *fu, uint32_t *mn, uint32_t *mx) { SND("ac_eng"); *d = *mn = *mx = 480; *fu = 1; return 0; }
@@ -123,14 +150,71 @@ static H uint32_t cc_get(com *c, uint8_t **d, uint32_t *n, uint32_t *fl, uint64_
 static H uint32_t cc_rel(com *c, uint32_t n) { SND("cc_rel"); acl *a = OF(c, capc); pthread_mutex_lock(&a->m); if (n > a->fill) n = a->fill; a->rd = (a->rd + n) % a->frames; a->fill -= n; a->played += n; a->held = 0; pthread_mutex_unlock(&a->m); return 0; }
 static H uint32_t cc_next(com *c, uint32_t *n) { SND("cc_next"); acl *a = OF(c, capc); pthread_mutex_lock(&a->m); *n = a->fill < a->per ? a->fill : a->per; pthread_mutex_unlock(&a->m); return 0; }
 static void *cc_vt[] = {UNK, F(cc_get), F(cc_rel), F(cc_next)};
-static H uint32_t ac_rel(acl *a) { SND("ac_rel"); int r = __sync_sub_and_fetch(&a->c.ref, 1); if (!r) { a->run = 0; a->ev = 0; if (a->q) AudioQueueDispose(a->q, true); } return r; }
+static H uint32_t ac_rel(acl *a) { SND("ac_rel"); int r = __sync_sub_and_fetch(&a->c.ref, 1); if (!r) { ac_live(a, 0); a->run = 0; a->ev = 0; if (a->q) AudioQueueDispose(a->q, true); } return r; }
 static H uint32_t ac_qi(acl *a, const uint32_t *i, void **o) { SND("ac_qi"); if (i[0] != 0 && i[0] != 0x1cb9ad4c && i[0] != 0x726778cd && i[0] != 0x7ed4ee07) { *o = 0; return 0x80004002u; } *o = a; a->c.ref++; return 0; }
 static void *ac_vt[] = {F(ac_qi), F(c_add), F(ac_rel), F(ac_init), F(ac_size), F(ac_lat), F(ac_pad), F(ac_supp), F(ac_mix), F(ac_per), F(ac_start), F(ac_stop), F(ac_reset), F(ac_ev), F(ac_svc), F(ac_offl), F(s_ok), F(ac_lim), F(ac_eng), F(ac_cur), F(ac_ishared)},
     *ar_vt[] = {UNK, F(ar_get), F(ar_rel)}, *ck_vt[] = {UNK, F(ck_freq), F(ck_pos), F(ck_ch)}, *sv_vt[] = {UNK, F(sv_set), F(sv_get), F(sv_mute), F(sv_gmute)}, *vs_vt[] = {UNK, F(vs_n), F(vs_set), F(vs_get), F(vs_all), F(vs_gall)};
+static acl *ac_new(int cap) { acl *a = (acl *)mk(ac_vt, sizeof *a); a->v = 1; pthread_mutex_init(&a->m, 0); a->ren = (com){ar_vt, 1}; a->clk = (com){ck_vt, 1}; a->svol = (com){sv_vt, 1}; a->vol = (com){vs_vt, 1}; a->ses = (com){se_vt, 1}; a->capc = (com){cc_vt, 1}; a->cap = cap; return a; }
+/* ---------------------------------------------------------------- spatial sound
+   ISpatialAudioClient as Windows has it on two speakers with no headphone sound processing on: static objects only (the
+   sound of one speaker of a bed, mono floats), no dynamic one (a sound with a place of its own). A program asks which
+   speakers there are, left and right, and mixes for them; the sound of any other speaker of a bed it writes all the same
+   goes to its side, or to both, 3 dB lower. A stream is an IAudioClient of two channels. */
+enum { SP_AHEAD = 3, SP_FRONT = 0x6, SP_LEFT = 0xaaa2, SP_RIGHT = 0x15544, SP_ALL = 0x3fffe, SP_MAX = 17 };
+typedef struct sps sps;
+typedef struct { com c; sps *s; uint32_t type; float v, *b; int on; } spo;
+struct sps { com c; acl *a; uint32_t mask, now; int open; spo *o[SP_MAX]; int n; pthread_mutex_t m; };
+static uint32_t qi2(com *c, const uint32_t *i, void **o, uint32_t a, uint32_t b) { if (!o) return 0x80004003u; if (i[0] != 0 && i[0] != a && i[0] != b) { *o = 0; return 0x80004002u; } *o = c; c_add(c); return 0; }
+static H uint32_t so_qi(com *c, const uint32_t *i, void **o) { return qi2(c, i, o, 0xcce0b8f2, 0xdde28967); }
+static H uint32_t so_rel(spo *o) { int r = __sync_sub_and_fetch(&o->c.ref, 1); if (!r) { sps *s = o->s; pthread_mutex_lock(&s->m); for (int i = 0; i < s->n; i++) if (s->o[i] == o) s->o[i] = s->o[--s->n]; pthread_mutex_unlock(&s->m); free(o->b); free(o); } return r; }
+static H uint32_t so_buf(spo *o, void **p, uint32_t *n) { *p = 0; *n = 0; if (!o->s->open) return 0x88890101u; *p = o->b; *n = o->s->now * 4; return 0; }
+static H uint32_t so_end(spo *o, uint32_t n) { if (!o->s->open) return 0x88890101u; if (n < o->s->now) memset(o->b + n, 0, (o->s->now - n) * 4); o->on = 0; return 0; }
+static H uint32_t so_act(spo *o, int *v) { *v = o->on; return 0; }
+static H uint32_t so_type(spo *o, uint32_t *t) { *t = o->type; return 0; }
+static H uint32_t so_pos(spo *o, float x, float y, float z) { return 0x88890104u; }   /* a speaker stays where it is */
+static H uint32_t so_vol(spo *o, float v) { if (!o->s->open) return 0x88890101u; o->v = v; return 0; }
+static void *so_vt[] = {F(so_qi), F(c_add), F(so_rel), F(so_buf), F(so_end), F(so_act), F(so_type), F(so_pos), F(so_vol)};
+static H uint32_t ss_qi(com *c, const uint32_t *i, void **o) { return qi2(c, i, o, 0xfeaaf403, 0xbab5f473); }
+static H uint32_t ss_rel(sps *s) { SND("ss_rel"); int r = __sync_sub_and_fetch(&s->c.ref, 1); if (!r) ac_rel(s->a); return r; }
+static H uint32_t ss_dyn(sps *s, uint32_t *n) { *n = 0; return 0; }
+static H uint32_t ss_svc(sps *s, const uint32_t *i, void **o) { SND("ss_svc"); return ac_svc(s->a, i, o); }
+static H uint32_t ss_start(sps *s) { SND("ss_start"); acl *a = s->a; void *p; uint32_t n = (SP_AHEAD - 1) * a->per; if (!a->run && !a->fill && !ar_get(&a->ren, n, &p)) ar_rel(&a->ren, n, 2); return ac_start(a); }
+static H uint32_t ss_stop(sps *s) { SND("ss_stop"); return ac_stop(s->a); }
+static H uint32_t ss_reset(sps *s) { SND("ss_reset"); return s->a->run ? 0x8889010au : ac_reset(s->a); }
+/* SP_AHEAD periods wait to be played at most; asked before one of them went, the stream takes none (no frames), as a program
+   with several streams feeds them all each time one of them asks (UNCHARTED): what it wrote too early would be lost.
+   It starts with all but one of them silent: a program that feeds it once a period, when another stream asks, never gets
+   further ahead by itself, and two periods may go at once. */
+static H uint32_t ss_begin(sps *s, uint32_t *d, uint32_t *n) { *d = 0; *n = 0; if (s->open) return 0x88890101u; acl *a = s->a; pthread_mutex_lock(&a->m); s->now = a->fill < SP_AHEAD * a->per ? a->per : 0; pthread_mutex_unlock(&a->m); *n = s->now;
+    pthread_mutex_lock(&s->m); for (int i = 0; i < s->n; i++) if (s->now) memset(s->o[i]->b, 0, s->now * 4); s->open = 1; pthread_mutex_unlock(&s->m); return 0; }
+static H uint32_t ss_done(sps *s) { if (!s->open) return 0x88890101u; acl *a = s->a; uint32_t n = s->now; void *p; s->open = 0; if (!n) return 0; if (ar_get(&a->ren, n, &p)) return 0; float *d = p; memset(d, 0, n * 8);
+    pthread_mutex_lock(&s->m); for (int i = 0; i < s->n; i++) { spo *o = s->o[i]; float v = o->type & SP_FRONT ? o->v : o->v * .70710678f, l = o->type & SP_RIGHT ? 0 : v, r = o->type & SP_LEFT ? 0 : v; for (uint32_t k = 0; k < n; k++) { d[2 * k] += o->b[k] * l; d[2 * k + 1] += o->b[k] * r; } }
+    pthread_mutex_unlock(&s->m); return ar_rel(&a->ren, n, 0); }
+static H uint32_t ss_obj(sps *s, uint32_t t, void **o) { SND("ss_obj"); *o = 0; if (t == 1) return 0x88890103u; if (!(t & s->mask) || (t & (t - 1))) return 0x8889010bu; uint32_t e = 0; spo *x = (spo *)mk(so_vt, sizeof *x); x->s = s; x->type = t; x->v = 1; x->on = 1; x->b = calloc(s->a->per, 4);
+    pthread_mutex_lock(&s->m); for (int i = 0; i < s->n; i++) if (s->o[i]->type == t) e = 0x8889010cu; if (!e) s->o[s->n++] = x; pthread_mutex_unlock(&s->m); if (e) { free(x->b); free(x); return e; } *o = x; return 0; }
+static void *ss_vt[] = {F(ss_qi), F(c_add), F(ss_rel), F(ss_dyn), F(ss_svc), F(ss_start), F(ss_stop), F(ss_reset), F(ss_begin), F(ss_done), F(ss_obj)};
+static int spfmt(const uint8_t *w) { uint16_t f[8]; memcpy(f, w, 16); if (f[0] == 0xfffe) memcpy(f, w + 24, 2); return f[0] == 3 && f[1] == 1 && f[7] == 32; }   /* mono floats */
+static H uint32_t sf_n(com *c, uint32_t *n) { *n = 1; return 0; }
+static H uint32_t sf_get(com *c, uint32_t i, void **o) { static const uint32_t w[5] = {1 << 16 | 3, 48000, 192000, 32 << 16 | 4, 0}; *o = 0; if (i) return 0x80070057u; *o = (void *)w; return 0; }
+static void *sf_vt[] = {UNK, F(sf_n), F(sf_get)}; static com g_sf = {sf_vt, 1};
+static H uint32_t sp_qi(com *c, const uint32_t *i, void **o) { return qi2(c, i, o, 0xbbf8e066, 0); }
+static H uint32_t sp_pos(com *c, uint32_t t, float *x, float *y, float *z) { *x = t & SP_LEFT ? -1 : t & SP_RIGHT ? 1 : 0; *y = 0; *z = -1; return 0; }
+static H uint32_t sp_mask(com *c, uint32_t *m) { SND("sp_mask"); *m = SP_FRONT; return 0; }
+static H uint32_t sp_dyn(com *c, uint32_t *n) { SND("sp_dyn"); *n = 0; return 0; }
+static H uint32_t sp_fmts(com *c, void **o) { SND("sp_fmts"); *o = &g_sf; return 0; }
+static H uint32_t sp_max(com *c, const uint8_t *w, uint32_t *n) { SND("sp_max"); uint32_t r; memcpy(&r, w + 4, 4); *n = r / 100; return 0; }
+static H uint32_t sp_supp(com *c, const uint8_t *w) { SND("sp_supp"); return spfmt(w) ? 0 : 0x88890008u; }
+static H uint32_t sp_avail(com *c, const uint32_t *i, const void *x) { SND("sp_avail"); return i[0] == 0xbab5f473 ? 0 : 0x88890107u; }   /* not the stream for headphones (HRTF) */
+/* p: a blob, SpatialAudioObjectRenderStreamActivationParams: format, speakers used, dynamic objects at least and at most, category, event, object to notify */
+static H uint32_t sp_new(com *c, const uint8_t *p, const uint32_t *i, void **o) { SND("sp_new"); *o = 0; if (sp_avail(c, i, 0)) return 0x88890107u; struct { const uint8_t *w; uint32_t mask, dmin, dmax, cat; void *ev, *note; } q; const void *b; memcpy(&b, p + 16, 8); if (*(const uint16_t *)p != 65 || !b) return 0x80070057u; memcpy(&q, b, sizeof q);
+    if (!spfmt(q.w)) return 0x88890008u; if (q.dmin) return 0x88890103u; if (q.mask & ~SP_ALL) return 0x8889010bu;
+    uint32_t rate; memcpy(&rate, q.w + 4, 4); uint32_t bs = rate * 8; uint16_t t[2] = {8, 32}; uint8_t f[18] = {3, 0, 2}; memcpy(f + 4, &rate, 4); memcpy(f + 8, &bs, 4); memcpy(f + 12, t, 4);
+    acl *a = ac_new(0); uint32_t e = ac_init(a, 0, 0, (SP_AHEAD + 1) * 100000, 0, f, 0); if (e) return e; a->ev = q.ev; sps *s = (sps *)mk(ss_vt, sizeof *s); s->a = a; s->mask = q.mask; pthread_mutex_init(&s->m, 0); *o = s; return 0; }
+static void *sp_vt[] = {F(sp_qi), F(c_add), F(c_rel), F(sp_pos), F(sp_mask), F(sp_dyn), F(sp_fmts), F(sp_max), F(sp_supp), F(sp_avail), F(sp_new)}; static com g_sp = {sp_vt, 1};
 static H uint32_t ps_n(com *c, uint32_t *n) { SND("ps_n"); *n = 1; return 0; }
 static H uint32_t ps_val(com *c, const uint32_t *k, uint8_t *v) { SND("ps_val"); if (getenv("W64_SND")) fprintf(stderr, "snd key %08x %u\n", k[0], k[4]); memset(v, 0, 24); if (k[0] == 0xa45c254e || k[0] == 0x026e516e) {   /* device names, incl. PKEY_DeviceInterface_FriendlyName (FFXIV reads it) */ const char *s = c->a ? "Mac microphone" : "Mac speakers"; uint16_t *t = cotask(64); int i = 0; do t[i] = s[i]; while (s[i++]); *(uint16_t *)v = 31; memcpy(v + 8, &t, 8); } else if (k[0] == 0x1da5d803) { static const char s[] = "{6d616373-706b-7200-8000-00aa00389b71}"; uint16_t *t = cotask(96); int i = 0; do t[i] = s[i]; while (s[i++]); *(uint16_t *)v = 31; memcpy(v + 8, &t, 8); } else if (k[0] == 0xf19f064d) { *(uint16_t *)v = 65; uint32_t n = 40; memcpy(v + 8, &n, 4); void *m = mixfmt(); memcpy(v + 16, &m, 8); } return 0; }
 static void *ps_vt[] = {UNK, F(ps_n), F(s_notimpl), F(ps_val), F(s_ok), F(s_ok)};
-static H uint32_t dv_act(com *c, const uint32_t *i, uint32_t x, void *p, void **o) { SND("dv_act"); if (i[0] != 0x1cb9ad4c && i[0] != 0x726778cd && i[0] != 0x7ed4ee07) { *o = 0; return 0x80004002u; } acl *a = (acl *)mk(ac_vt, sizeof *a); a->v = 1; pthread_mutex_init(&a->m, 0); a->ren = (com){ar_vt, 1}; a->clk = (com){ck_vt, 1}; a->svol = (com){sv_vt, 1}; a->vol = (com){vs_vt, 1}; a->capc = (com){cc_vt, 1}; a->cap = c->a != 0; *o = a; return 0; }
+static H uint32_t dv_act(com *c, const uint32_t *i, uint32_t x, void *p, void **o) { SND("dv_act"); if (i[0] == 0xbbf8e066 && !c->a) { *o = &g_sp; return 0; } if (i[0] != 0x1cb9ad4c && i[0] != 0x726778cd && i[0] != 0x7ed4ee07) { *o = 0; return 0x80004002u; } *o = ac_new(c->a != 0); return 0; }
 static H uint32_t dv_props(com *c, uint32_t m, void **o) { SND("dv_props"); com *p = mk(ps_vt, sizeof(com)); p->a = c->a; *o = p; return 0; }
 static H uint32_t dv_id(com *c, void **o) { SND("dv_id"); const char *s = c->a ? "{0.0.1.00000000}.{mac-in}" : "{0.0.0.00000000}.{mac}"; uint16_t *t = cotask(64); int i = 0; do t[i] = s[i]; while (s[i++]); *o = t; return 0; }
 static H uint32_t dv_state(com *c, uint32_t *s) { SND("dv_state"); *s = 1; return 0; }
