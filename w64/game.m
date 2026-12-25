@@ -150,7 +150,12 @@ static H uint32_t cc_get(com *c, uint8_t **d, uint32_t *n, uint32_t *fl, uint64_
 static H uint32_t cc_rel(com *c, uint32_t n) { SND("cc_rel"); acl *a = OF(c, capc); pthread_mutex_lock(&a->m); if (n > a->fill) n = a->fill; a->rd = (a->rd + n) % a->frames; a->fill -= n; a->played += n; a->held = 0; pthread_mutex_unlock(&a->m); return 0; }
 static H uint32_t cc_next(com *c, uint32_t *n) { SND("cc_next"); acl *a = OF(c, capc); pthread_mutex_lock(&a->m); *n = a->fill < a->per ? a->fill : a->per; pthread_mutex_unlock(&a->m); return 0; }
 static void *cc_vt[] = {UNK, F(cc_get), F(cc_rel), F(cc_next)};
-static H uint32_t ac_rel(acl *a) { SND("ac_rel"); int r = __sync_sub_and_fetch(&a->c.ref, 1); if (!r) { ac_live(a, 0); a->run = 0; a->ev = 0; if (a->q) AudioQueueDispose(a->q, true); } return r; }
+/* To end a queue at once, the Mac waits for the calls it still owes it, and now and then misses the last one: it then waits
+   for seconds. Windows ends a stream at once, and a program that mixes its sound on the thread that closes a stream counts
+   on it (UNCHARTED gives its sound engine 5 s to answer, then goes on without what it asked for, and stops). So another
+   thread ends the queue; what wcb and icb use of the stream stays until exit. */
+static void ac_end(void *q) { AudioQueueDispose(q, true); }
+static H uint32_t ac_rel(acl *a) { SND("ac_rel"); int r = __sync_sub_and_fetch(&a->c.ref, 1); if (!r) { ac_live(a, 0); a->run = 0; a->ev = 0; if (a->q) dispatch_async_f(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), a->q, ac_end); } return r; }
 static H uint32_t ac_qi(acl *a, const uint32_t *i, void **o) { SND("ac_qi"); if (i[0] != 0 && i[0] != 0x1cb9ad4c && i[0] != 0x726778cd && i[0] != 0x7ed4ee07) { *o = 0; return 0x80004002u; } *o = a; a->c.ref++; return 0; }
 static void *ac_vt[] = {F(ac_qi), F(c_add), F(ac_rel), F(ac_init), F(ac_size), F(ac_lat), F(ac_pad), F(ac_supp), F(ac_mix), F(ac_per), F(ac_start), F(ac_stop), F(ac_reset), F(ac_ev), F(ac_svc), F(ac_offl), F(s_ok), F(ac_lim), F(ac_eng), F(ac_cur), F(ac_ishared)},
     *ar_vt[] = {UNK, F(ar_get), F(ar_rel)}, *ck_vt[] = {UNK, F(ck_freq), F(ck_pos), F(ck_ch)}, *sv_vt[] = {UNK, F(sv_set), F(sv_get), F(sv_mute), F(sv_gmute)}, *vs_vt[] = {UNK, F(vs_n), F(vs_set), F(vs_get), F(vs_all), F(vs_gall)};
