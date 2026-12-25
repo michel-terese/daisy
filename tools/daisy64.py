@@ -149,7 +149,7 @@ def a64_module(path, pfx, b):
     """lift one module to C for arm64, and write its relocated image and its w64_mod (the runtime maps the image at
     its base at start-up; the x86-64 build links it there instead)"""
     sys.path.insert(0, H); from pe2mac import lift_a64
-    pe, rw, lf, _ = lift_a64.lift(path, pfx + 'a', f'{B}/src/{pfx}_a64', b)
+    pe, rw, lf, _ = lift_a64.lift(path, pfx + 'a', f'{B}/src/{pfx}_a64', b, inregs=True)
     bad = sum(len(v) for v in lf.unimpl.values())
     print(f'{os.path.basename(path)}: base {pe.base:#x}, lifted {lf.stats["instructions"]} instructions in {lf.stats["blocks"]} blocks' + (f', {bad} not lifted: ' + ', '.join(f'{k} x{len(v)}' for k, v in sorted(lf.unimpl.items(), key=lambda kv: -len(kv[1]))[:8]) if bad else ''))
     open(f'{B}/src/{pfx}.img', 'wb').write(bytes(pe.img[:pe.size]))

@@ -12,6 +12,7 @@
      the program's pages, which are not executable: the fault handler turns the jump into the same level.
    - Exceptions: seh.c's dispatcher and unwinder (plain C over the Windows CONTEXT) are used as they are; the parts
      seh.s does in x86 assembly are done here on the register file. */
+#define A64_INREGS 1
 #include "w64.h"
 #include <pthread.h>
 #include <setjmp.h>
@@ -76,7 +77,8 @@ static const a64_reg *reg_at(uint64_t a) {
 }
 
 /* ---------------------------------------------------------------- the dispatcher's tables */
-typedef void (*blk_t)(cpu_t *);
+typedef A64_BLK void (*blk_t)(A64_P);
+#define A64_LOAD(c) c, c->r[0], c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7], c->r[8], c->r[9], c->r[10], c->r[11], c->r[12], c->r[13], c->r[14], c->r[15], c->eip
 #define A64_CBN 4096                             /* native entry slots (w64/a64entry.h) */
 __attribute__((visibility("hidden"))) uint64_t a64_cbtgt[A64_CBN];
 void a64_cbslots(void);
@@ -86,7 +88,7 @@ void a64_cbslots(void);
 enum { NBC = 16384, NTC = 1024 };
 typedef struct { uint64_t a; blk_t f; } bc_t; typedef struct { uint64_t a; const a64_thunk *t; } tc_t;
 typedef struct { cpu_t c; bc_t b[NBC]; tc_t t[NTC]; } hcpu;
-static void call_native(cpu_t *c);
+static A64_BLK void call_native(A64_P);
 static inline bc_t *bc_at(cpu_t *c, uint64_t a) { return &((hcpu *)c)->b[((a >> 1) ^ (a >> 15)) & (NBC - 1)]; }
 static blk_t block_at(cpu_t *c, uint64_t a) {
     /* one of the callback entry points below, handed back to the program (the previous filter or handler a Set...
@@ -143,14 +145,14 @@ cpu_t *a64_cpu(void) {
     return c;
 }
 
-void a64_go(cpu_t *c);
+static void enter(cpu_t *c) { a64_go(A64_LOAD(c)); }   /* the registers are in cpu_t again when it returns (go_far) */
 /* one level: a call from here into the program (or to a function of ours by its address) */
 static uint64_t run(uint64_t fn, int n, const uint64_t *args, const uint8_t *marker) {
     cpu_t *c = a64_cpu(); cpu_t save = *c;
     uint64_t sp = a64_frame(c, fn, n, args, (uint64_t)(uintptr_t)marker); c->depth++;
     level lv; lv.up = t_lv; lv.entry_rsp = sp; t_lv = &lv;
     _setjmp(lv.jb);                              /* (no signal mask: a system call per callback) a resume (exception, longjmp) into this level comes back here */
-    a64_go(t_cpu);
+    enter(t_cpu);
     t_lv = lv.up;
     uint64_t rax = t_cpu->r[0]; t_x0 = t_cpu->x[0];
     *t_cpu = save;
@@ -181,19 +183,21 @@ static __attribute__((noreturn)) void no_code(cpu_t *c, uint64_t a) {
 }
 /* A function of ours that was called before is among the blocks as this one, so that a64_go comes straight here: a program
    calls Windows as often as a million times a second, and go_far has a lot to put aside first. */
-static void call_native(cpu_t *c) {
-    uint64_t a = c->eip; const tc_t *k = tc_at(c, a); const a64_thunk *t = k->a == a ? k->t : thunk_at(c, a);
+static A64_BLK void call_native(A64_P) {
+    A64_KEEP c->eip = a64to;
+    uint64_t a = a64to; const tc_t *k = tc_at(c, a); const a64_thunk *t = k->a == a ? k->t : thunk_at(c, a);
     t->thunk(c);
-    c->eip = LD64(0, c->r[4]); c->r[4] += 8;
-    MUSTTAIL return a64_go(c);
+    A64_BACK a64to = LD64(0, rsp); rsp += 8;
+    MUSTTAIL return a64_go(A64_PASS(a64to));
 }
-static __attribute__((noinline)) void go_far(cpu_t *c) {
+static __attribute__((noinline)) A64_BLK void go_far(A64_P) {
+    A64_KEEP c->eip = a64to;
     for (;;) {
         uint64_t a = c->eip;
         const tc_t *k = tc_at(c, a); const a64_thunk *t = k->a == a ? k->t : 0;   /* ours, called before: not the program's */
         if (!t) {
             blk_t f = block_at(c, a);
-            if (f) MUSTTAIL return f(c);
+            if (f) MUSTTAIL return f(A64_LOAD(c));
             if (a == (uintptr_t)a64_end || a == (uintptr_t)w64_tramp_ret) return;
             t = thunk_at(c, a);
         }
@@ -212,10 +216,10 @@ static __attribute__((noinline)) void go_far(cpu_t *c) {
     }
 }
 /* c is the register file of the thread it runs on (a64_cpu) */
-void a64_go(cpu_t *c) {
-    uint64_t a = c->eip; const bc_t *h = bc_at(c, a);
-    if (h->a == a && h->f) MUSTTAIL return h->f(c);
-    MUSTTAIL return go_far(c);
+A64_BLK void a64_go(A64_P) {
+    const bc_t *h = bc_at(c, a64to);
+    if (h->a == a64to && h->f) MUSTTAIL return h->f(A64_PASS(a64to));
+    MUSTTAIL return go_far(A64_PASS(a64to));
 }
 
 /* ---------------------------------------------------------------- the Windows CONTEXT */
@@ -363,8 +367,8 @@ void a64_fiber_switch(void **save, void *to) {
 static int a64_prog(uint64_t a) { return reg_at(a) != 0; }
 static const a64_mod64 *a64_code_at(uint64_t a) { const a64_reg *r = reg_at(a); return r ? r->code : 0; }
 #include "a64entry.h"
-/* a memory fault in lifted code: the lifter stored the registers and the instruction's address in cpu_t before the
-   access (lift_a64.py, precise state), so this is the context Windows gives the handler for an access violation */
+#include "a64place.h"
+/* a memory fault in lifted code: cpu_t (placed) is the context Windows gives the handler for an access violation */
 static __thread uint64_t t_av[2];
 static __attribute__((noreturn)) void a64_fault_av(cpu_t *c) {
     uint64_t info[2] = {t_av[0], t_av[1]};
@@ -372,9 +376,9 @@ static __attribute__((noreturn)) void a64_fault_av(cpu_t *c) {
     uint8_t *x = aligned_alloc(16, 0x500); to_ctx(c, x, c->eip, c->r[4]);
     w64_raise(x, 0xc0000005, 0, 2, info);
 }
+extern void a64lift_begin(void) __attribute__((weak_import)), a64lift_end(void) __attribute__((weak_import));
 static int in_lifted(uint64_t pc) {
     static uint64_t lo, hi;
-    extern void a64lift_begin(void) __attribute__((weak_import)), a64lift_end(void) __attribute__((weak_import));
     if (!hi && a64lift_begin && a64lift_end) { lo = (uint64_t)(uintptr_t)a64lift_begin; hi = (uint64_t)(uintptr_t)a64lift_end; }   /* the run tools/daisy64.py links */
     if (!hi) { unsigned long n = 0; uint8_t *t = getsectiondata(&_mh_execute_header, "__TEXT", "__a64lift", &n); lo = (uint64_t)(uintptr_t)t; hi = lo + n; }
     return pc >= lo && pc < hi;
@@ -386,6 +390,7 @@ static void on_fault(int s, siginfo_t *si, void *uc_) {
     if (t_cpu && t_lv && in_lifted(pc)) {
         /* ESR's WnR bit (ISS bit 6) says a write; Windows' first parameter is 0 for a read, 1 for a write */
         t_av[0] = (uc->uc_mcontext->__es.__esr >> 6) & 1; t_av[1] = (uint64_t)(uintptr_t)si->si_addr;
+        placed(t_cpu, &uc->uc_mcontext->__ss, a64lift_end ? (uint64_t)(uintptr_t)a64lift_end : ~0ull);
         uc->uc_mcontext->__ss.__x[0] = (uint64_t)(uintptr_t)t_cpu; uc->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)a64_fault_av;
         return;
     }

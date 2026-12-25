@@ -106,13 +106,35 @@ typedef struct cpu {
 enum { EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI };
 
 extern uint8_t *pe2_mem;
+#ifdef A64_INREGS
+/* Lifted code of a 64-bit Windows program (lift_a64.py Lifter.inregs): the sixteen general registers go from block to
+   block as arguments, which stay in the Mac's registers. preserve_none has 24 of them, and nothing to put back at the
+   end of a block. The last argument is the target of an indirect transfer; a block does not look at it. What cpu_t holds
+   of them is old, except while the program calls out (A64_KEEP) */
+#define A64_BLK __attribute__((preserve_none))
+#define A64_P cpu_t *restrict c, uint64_t rax, uint64_t rcx, uint64_t rdx, uint64_t rbx, uint64_t rsp, uint64_t rbp, uint64_t rsi, uint64_t rdi, \
+    uint64_t r8, uint64_t r9, uint64_t r10, uint64_t r11, uint64_t r12, uint64_t r13, uint64_t r14, uint64_t r15, uint64_t a64to
+#define A64_PASS(to) c, rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15, to
+#define A64_NONE ({ uint64_t a64n__; a64n__; })
+#define A64_EACH(f) f(0, rax) f(1, rcx) f(2, rdx) f(3, rbx) f(4, rsp) f(5, rbp) f(6, rsi) f(7, rdi) f(8, r8) f(9, r9) f(10, r10) f(11, r11) f(12, r12) f(13, r13) f(14, r14) f(15, r15)
+#define A64_KEEP1(k, n) c->r[k] = n;
+#define A64_BACK1(k, n) n = c->r[k];
+#define A64_KEEP A64_EACH(A64_KEEP1)
+#define A64_BACK A64_EACH(A64_BACK1)
+A64_BLK void a64_go(A64_P);                               /* dispatch to a64to */
+#else
 void a64_go(cpu_t *c);                                   /* dispatch to c->eip */
+#endif
 void a64_safepoint(cpu_t *c);                            /* registers stored: park while a stop is asked */
 void a64_unimpl(cpu_t *c, greg_t addr, const char *what) __attribute__((noreturn));
 void a64_trap(cpu_t *c, greg_t addr, int kind) __attribute__((noreturn));
 #ifdef GUEST64
 /* the block map of a lifted 64-bit module: guest addresses are full 64-bit (the image's own base) */
+#ifdef A64_INREGS
+typedef struct { uint64_t orig; A64_BLK void (*fn)(A64_P); } a64_entry64;
+#else
 typedef struct { uint64_t orig; void (*fn)(cpu_t *); } a64_entry64;
+#endif
 /* a function's argument kinds as the lifter read them (lift_a64.py arg_kinds), for entries from native code (w64/a64entry.h):
    bits 0-7 = argument k is floating point, bits 8-15 = argument k's kind was seen. Only functions with a floating point
    argument are listed, sorted by address */

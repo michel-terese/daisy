@@ -26,7 +26,22 @@ locals, runs its instructions, stores back those it changed and ends in a guaran
 to the next block for a direct branch, or to the dispatcher `a64_go` for a return or an indirect branch. A guest call is
 a push of the return address and a jump, and a guest return is a pop and a dispatch, so the host stack never grows with
 guest calls, recursion included. Inside a block the registers stay in arm64 registers; across blocks they go through
-`cpu_t` (see 6 for the next step).
+`cpu_t`, except in a 64-bit Windows program, where they stay in arm64 registers there too (next paragraph).
+
+**A 64-bit Windows program keeps its registers in the Mac's** (`Lifter.regs_in_place`, asked for by `tools/daisy64.py`).
+A block is `void B_<addr>(A64_P)`: `cpu_t`, the sixteen general registers and the target of an indirect transfer, all
+arguments of the `preserve_none` convention, which has 24 registers for them. A tail call then passes them on where they
+are, and the dispatcher looks its target up and jumps without touching them. They are put in `cpu_t` for a call of
+Windows (`call_native`, `go_far`), a trap and `cpuid`, and taken back after it. Flags and vectors still go through
+`cpu_t`. In one of a game's libraries (216,000 x86 instructions) this took away 28% of the arm64
+instructions, half of the loads and 56% of the stores.
+
+An exception handler has to see the registers as they were at the access that faulted, and storing them before every
+access would cost what was gained. So an access is an asm statement with the registers as operands, and beside the code,
+in the section `__A64PC,__pc`, it leaves a record: the address of the program's instruction, where the access is, and the
+number of the Mac's register that holds each of the sixteen (`PLACE_HELPERS`; 28 bytes, never read unless something
+faults). `w64/a64place.h` finds the record of an access that faulted. An instruction whose accesses cannot take this form
+(locked, 80-bit, gathers, or an access after a register has changed) stores the sixteen registers first instead.
 
 **Code addresses stay the original guest addresses.** A call pushes the original return address, vtables and callback
 tables keep their values, `push offset func` pushes the original. Every indirect transfer looks its target up in the
@@ -191,7 +206,8 @@ which way it went are compared. Transcendental x87 results are compared to 4 ulp
 same text assembled for 64-bit mode with 32-bit operands. A changed register, a branch taken the other way and a changed
 x87 register must each be caught. Not covered: cpuid/rdtsc and MXCSR exception flags. Where Rosetta disagrees with the
 Intel manual (cmpxchg's CF/PF/AF/SF/OF) the certifier says it did not compare them. An Intel Mac would be the better
-truth.
+truth. 64-bit forms are lifted with the registers handed on and with them kept in `cpu_t`; the two have to
+agree, which `--forms` checks alone, without Rosetta.
 
 The SSE4.2 string compares (`pcmpestri`, `pcmpestrm`, `pcmpistri`, `pcmpistrm`, legacy and VEX, and the REX.W forms
 that read their lengths from rax/rdx) are certified at every imm8 element format x aggregation x polarity, with bit 6
@@ -208,7 +224,8 @@ refused.
 
 `tests/arm64/blocks.py <work>` checks what goes on between instructions, without Rosetta: random programs of the
 certifier's instructions, with branches, against the same ones lifted with a block for each instruction and everything
-stored after it. Registers, flags, vectors and memory have to be the same at the end, and the registers and the address
+stored after it, in both forms: registers kept in `cpu_t` between blocks and handed on. Registers, flags, vectors and
+memory have to be the same at the end, and the registers and the address
 where a program faults. It also counts what small blocks store.
 
 MMX is offered to 64-bit programs too, being part of x86-64 itself: SDL2 picks its MMX blitters by it, and some programs
