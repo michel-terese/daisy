@@ -40,7 +40,7 @@ plok() { /usr/bin/plutil -lint -s "$1" >/dev/null 2>&1; }
 # the converted program's files the user or the program made since the last conversion (saves, settings, files in
 # its data folder) carry over to the new one: a reconversion rebuilt the DAISY folder from scratch and lost them.
 # What is newer in the old folder wins; the game's own files come fresh from the new copy.
-keep_data() { [ -d "$D/data" ] && [ -d "$B/data" ] && rsync -a --update "$D/data/" "$B/data/" 2>/dev/null; [ -f "$D/.daisy-registry" ] && [ ! -f "$B/.daisy-registry" ] && cp -p "$D/.daisy-registry" "$B/" 2>/dev/null; return 0; }
+keep_data() { [ -d "$D/data" ] && [ -d "$B/data" ] && rsync -a --update "$D/data/" "$B/data/" 2>/dev/null; [ -f "$D/.daisy-registry" ] && [ ! -f "$B/.daisy-registry" ] && cp -p "$D/.daisy-registry" "$B/" 2>/dev/null; [ -f "$D/options.txt" ] && cp -p "$D/options.txt" "$B/" 2>/dev/null; return 0; }
 uses_net() {   # uses_net <folder>...: a program or library there names a network library or call
     [ $# -gt 0 ] || return 1
     find "$@" -type f \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.so' -o -iname '*.so.*' -o -perm -u+x \) -size -400M 2>/dev/null \

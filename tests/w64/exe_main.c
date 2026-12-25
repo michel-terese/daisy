@@ -20,12 +20,19 @@ static void daisy_log_to_file(const char *argv0) {
     snprintf(d, sizeof d, "%s/Library/Logs/DAISY", h); mkdir(d, 0755); snprintf(p, sizeof p, "%s/%s.log", d, basename(n));
     int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (fd >= 0) { dup2(fd, 2); close(fd); }
 }
+#ifdef EXE_OPTIONS
+/* a program DAISY knows (games/): the log, where the options are told, then the options, before the rest of the program starts */
+void daisy_options(void);
+__attribute__((constructor(101))) static void first(int argc, char **argv) { daisy_log_to_file(argv[0]); daisy_options(); }
+#endif
 __attribute__((weak)) void w64_main_loop(void);
 void w64_prepare(const w64_mod *, int, char **);
 static int g_ac; static char **g_av;
 static void *prog(void *x) { w64_init(); int i = 0; while (app_mods[i + 1]) i++; w64_prepare(app_mods[i], g_ac, g_av); i = 0; for (; app_mods[i + 1]; i++) if (w64_load(app_mods[i])) exit(1); int r = w64_run(app_mods[i], g_ac, g_av); fflush(0); exit(r); }
 int main(int argc, char **argv) {
+#ifndef EXE_OPTIONS
     daisy_log_to_file(argv[0]);
+#endif
     /* a bundled app finds the program's files in the data folder next to it */
     char p[2048]; uint32_t n = sizeof p; char *a; if (!getenv("W64_ROOT") && !_NSGetExecutablePath(p, &n) && (a = strstr(p, ".app/Contents/MacOS/"))) {
         /* an installed app names the folder that holds its files in Contents/Resources/daisy-root */

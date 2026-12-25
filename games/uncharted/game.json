@@ -1,0 +1,53 @@
+{
+  "programs": {
+    "u4.exe": { "title": "UNCHARTED 4: A Thief’s End", "contains": "Uncharted™: Legacy of Thieves Collection" },
+    "tll.exe": { "title": "UNCHARTED: The Lost Legacy", "contains": "Uncharted™: Legacy of Thieves Collection" }
+  },
+  "saves": "AppData",
+  "options": [
+    {
+      "id": "cores", "type": "integer", "programs": ["u4.exe"], "source": "u4coeurs.c", "variables": ["U4_COEURS"],
+      "min": 4, "max": "cpus", "default": 12, "warn_below": 12,
+      "label": { "en": "Processor cores", "fr": "Cœurs du processeur" },
+      "help": { "en": "How many cores the game believes it has. Above 12 it takes more power, with no better frame rate seen.",
+                "fr": "Nombre de cœurs que le jeu croit avoir. Au-delà de 12, il consomme plus, sans gain de cadence constaté." },
+      "warning": { "en": "Below 12 cores, busy scenes can drop under 60 frames per second.",
+                   "fr": "Sous 12 cœurs, les scènes chargées peuvent passer sous 60 images par seconde." }
+    },
+    {
+      "id": "fps", "type": "integer", "variables": ["PE2_MAX_FPS"],
+      "min": 30, "max": 120, "default": "game", "unlimited": true,
+      "label": { "en": "Frames per second", "fr": "Images par seconde" },
+      "help": { "en": "“Game’s setting” leaves the choice to the game’s own menu.",
+                "fr": "« Réglage du jeu » laisse le choix au menu du jeu." }
+    },
+    {
+      "id": "loading", "type": "switch", "programs": ["u4.exe"], "source": "u4charge.c", "variables": ["U4_CHARGE"],
+      "on": "1", "off": "0", "default": true,
+      "label": { "en": "Shorter loading times", "fr": "Chargements plus courts" },
+      "help": { "en": "Removes a wait of about 5 seconds at the end of a loading.",
+                "fr": "Supprime une attente d’environ 5 secondes à la fin d’un chargement." }
+    },
+    {
+      "id": "galaxy", "type": "switch", "programs": ["u4.exe"], "source": "u4galaxy.c", "variables": ["U4_GALAXY"],
+      "on": "1", "off": "0", "default": true,
+      "label": { "en": "Do not wait for GOG Galaxy", "fr": "Ne pas attendre GOG Galaxy" },
+      "help": { "en": "When GOG Galaxy is not running, the game starts about 14 seconds sooner.",
+                "fr": "Quand GOG Galaxy n’est pas ouvert, le jeu démarre environ 14 secondes plus tôt." }
+    },
+    {
+      "id": "gpu", "type": "switch", "advanced": true, "variables": ["W64_GPUSERIAL"],
+      "on": null, "off": "1", "default": true,
+      "label": { "en": "Simultaneous GPU computations", "fr": "Calculs GPU simultanés" },
+      "help": { "en": "Turn this off only if the picture shows defects.",
+                "fr": "À décocher seulement si l’image présente des défauts." }
+    },
+    {
+      "id": "log", "type": "switch", "advanced": true, "variables": ["W64_MISSING", "W64_EXC", "W64_TRACE"],
+      "on": "1", "off": null, "default": false,
+      "label": { "en": "Diagnostic log", "fr": "Journaux de diagnostic" },
+      "help": { "en": "Writes more details in the log, to look into a problem.",
+                "fr": "Écrit plus de détails dans le journal, pour étudier un problème." }
+    }
+  ]
+}

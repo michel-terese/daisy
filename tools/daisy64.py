@@ -213,7 +213,8 @@ if '--plugin' in sys.argv:   # a VST 2 plug-in DLL: the helper its shim starts (
 else:
     # C string literals: a store's launch arguments carry quotes and backslashes (-conf "..\\game.conf")
     _c = lambda v: (v or '').replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
-    open(B + '/src/exe_main.c', 'w').write(('#define EXE_FRESH "%s"\n#define EXE_SUB "%s"\n#define EXE_ARGS "%s"\nint w64_offline = %d;\n' % (_c(opt('--fresh')), _c(_s), _c(opt('--args')), offline)) + open(H + '/tests/w64/exe_main.c').read().replace('../../w64/w64.h', 'w64/w64.h'))
+    sys.path.insert(0, H + '/games'); import games as _games; _known = _games.find(folder, exe)   # a program with options and a launcher of its own
+    open(B + '/src/exe_main.c', 'w').write(('#define EXE_OPTIONS 1\n' if _known else '') + ('#define EXE_FRESH "%s"\n#define EXE_SUB "%s"\n#define EXE_ARGS "%s"\nint w64_offline = %d;\n' % (_c(opt('--fresh')), _c(_s), _c(opt('--args')), offline)) + open(H + '/tests/w64/exe_main.c').read().replace('../../w64/w64.h', 'w64/w64.h'))
 flags = ' '.join(open(f'{B}/src/{r}.flags').read().replace('\n', ' ') for r in regs); open(B + '/src/flags', 'w').write(flags)
 shutil.copytree(H + '/w64', B + '/src/w64')
 if _cefb:   # the bridge from the pinned CEF's own headers, with the program's imports and its Windows API hash
@@ -262,6 +263,7 @@ if not _steam: os.remove(B + '/src/w64/steam64.m')   # the bridge only for a Ste
 shutil.copytree(H + '/m32/shim', B + '/src/m32/shim')   # the plug-in protocol the window layer's plug-in editor uses (w64/plugwin.h)
 if opt('--post'): shutil.copy(H + '/tests/d3d11/post.m', B + '/src/post.m')
 sh = opt('--shaders'); res = B + '/Resources'; os.makedirs(res)
+if '--plugin' not in sys.argv and _known: print('options:', _games.add(folder, exe, B + '/src/w64', res), flush=True)
 if sh and any(f.endswith('.dxbc') for f in os.listdir(sh)): subprocess.run([sys.executable, '-I', '-B', H + '/tools/build_dx11lib.py', sh, res], check=True)
 d9 = sh and os.path.join(sh, 'd3d9')   # Direct3D 9 shaders the program asked for (recipes) -> their own library
 if d9 and os.path.isdir(d9) and any(f.endswith('.recipe') for f in os.listdir(d9)): subprocess.run([sys.executable, '-I', '-B', H + '/tools/build_shaderlib.py', d9, res + '/shaders9.metallib'], check=True)
