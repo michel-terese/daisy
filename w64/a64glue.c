@@ -86,12 +86,13 @@ void a64_cbslots(void);
 enum { NBC = 16384, NTC = 1024 };
 typedef struct { uint64_t a; blk_t f; } bc_t; typedef struct { uint64_t a; const a64_thunk *t; } tc_t;
 typedef struct { cpu_t c; bc_t b[NBC]; tc_t t[NTC]; } hcpu;
+static void call_native(cpu_t *c);
 static inline bc_t *bc_at(cpu_t *c, uint64_t a) { return &((hcpu *)c)->b[((a >> 1) ^ (a >> 15)) & (NBC - 1)]; }
 static blk_t block_at(cpu_t *c, uint64_t a) {
     /* one of the callback entry points below, handed back to the program (the previous filter or handler a Set...
        function returns): it stands for the program's own function */
     if (a - (uint64_t)(uintptr_t)a64_cbslots < 8 * A64_CBN) a = a64_cbtgt[(a - (uint64_t)(uintptr_t)a64_cbslots) / 8];
-    bc_t *h = bc_at(c, a); if (h->a == a && h->f) return h->f;
+    bc_t *h = bc_at(c, a); if (h->a == a && h->f) return h->f == call_native ? 0 : h->f;
     const a64_reg *r = reg_at(a); if (!r || !r->code) return 0;
     const a64_entry64 *m = r->code->map; const uint32_t *x = g_ix[r - app_a64] + ((a - r->m->base) >> 6);
     for (uint32_t i = x[0]; i < x[1]; i++) if (m[i].orig == a) { h->a = a; h->f = m[i].fn; return h->f; }
@@ -178,6 +179,14 @@ static __attribute__((noreturn)) void no_code(cpu_t *c, uint64_t a) {
     fprintf(stderr, "w64: no code at %#llx (rsp %#llx, return address %#llx)\n", (unsigned long long)a, (unsigned long long)c->r[4], (unsigned long long)LD64(0, c->r[4]));
     fflush(0); _exit(73);
 }
+/* A function of ours that was called before is among the blocks as this one, so that a64_go comes straight here: a program
+   calls Windows as often as a million times a second, and go_far has a lot to put aside first. */
+static void call_native(cpu_t *c) {
+    uint64_t a = c->eip; const tc_t *k = tc_at(c, a); const a64_thunk *t = k->a == a ? k->t : thunk_at(c, a);
+    t->thunk(c);
+    c->eip = LD64(0, c->r[4]); c->r[4] += 8;
+    MUSTTAIL return a64_go(c);
+}
 static __attribute__((noinline)) void go_far(cpu_t *c) {
     for (;;) {
         uint64_t a = c->eip;
@@ -192,7 +201,7 @@ static __attribute__((noinline)) void go_far(cpu_t *c) {
             static int tr = -1; if (tr < 0) tr = getenv("W64_ITRACE") != 0;   /* debugging aid: every Windows call, its first arguments and result */
             if (tr) { uint64_t a1 = c->r[1], a2 = c->r[2]; t->thunk(c); fprintf(stderr, "w64: call %s(%#llx, %#llx) = %#llx from %#llx\n", t->name ? t->name : "?",
                 (unsigned long long)a1, (unsigned long long)a2, (unsigned long long)c->r[0], (unsigned long long)LD64(0, c->r[4])); }
-            else t->thunk(c);
+            else { bc_t *h = bc_at(c, a); h->a = a; h->f = call_native; t->thunk(c); }
             c->eip = LD64(0, c->r[4]); c->r[4] += 8; continue; }
         if (a - (uintptr_t)w64_missing_tab < sizeof w64_missing_tab) {
             c->r[0] = w64_missing((uint32_t)((a - (uintptr_t)w64_missing_tab) / 16));
