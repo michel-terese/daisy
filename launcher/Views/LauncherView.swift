@@ -1,0 +1,66 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct LauncherView: View {
+    @Bindable var model: LauncherModel
+    @Environment(\.openURL) private var openURL
+    @State private var showsAdvanced = false
+    @State private var choosesFolder = false
+
+    private var texts: Texts { model.texts }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            LauncherHeader(title: model.game.title)
+            Form {
+                Section {
+                    ForEach(model.mainOptions) { OptionRow(option: $0, model: model) }
+                }
+                Section(texts.advanced, isExpanded: $showsAdvanced) {
+                    ForEach(model.advancedOptions) { OptionRow(option: $0, model: model) }
+                    Button(texts.openLog, systemImage: "doc.text", action: openLog)
+                        .disabled(!model.hasLog)
+                }
+                Section(texts.saves) {
+                    HStack {
+                        Button(texts.openSaves, systemImage: "folder", action: openSaves)
+                        Button(texts.copySaves, systemImage: "doc.on.doc", action: chooseFolder)
+                    }
+                    .disabled(!model.hasSaves)
+                }
+                Section {
+                    Toggle(isOn: $model.hidesLauncher) {
+                        Text(texts.hide)
+                        Text(texts.hideHelp)
+                    }
+                    .toggleStyle(.checkbox)
+                }
+            }
+            .formStyle(.grouped)
+            Divider()
+            HStack {
+                Button(texts.defaults, action: model.restoreDefaults)
+                    .disabled(model.hasDefaults)
+                Spacer()
+                Button(texts.play, systemImage: "play.fill", action: model.play)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .controlSize(.large)
+            .padding()
+        }
+        .frame(width: 560, height: 680)
+        .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder], onCompletion: copySaves)
+        .alert(texts.problem, isPresented: Binding { model.problem != nil } set: { if !$0 { model.problem = nil } }) {
+        } message: {
+            Text(model.problem ?? "")
+        }
+    }
+
+    private func openLog() { openURL(model.folder.log) }
+    private func openSaves() { openURL(model.saves) }
+    private func chooseFolder() { choosesFolder = true }
+    private func copySaves(_ destination: Result<URL, any Error>) {
+        if let copy = model.copySaves(to: destination) { openURL(copy) }
+    }
+}

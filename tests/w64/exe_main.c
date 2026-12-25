@@ -21,9 +21,10 @@ static void daisy_log_to_file(const char *argv0) {
     int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (fd >= 0) { dup2(fd, 2); close(fd); }
 }
 #ifdef EXE_OPTIONS
-/* a program DAISY knows (games/): the log, where the options are told, then the options, before the rest of the program starts */
-void daisy_options(void);
-__attribute__((constructor(101))) static void first(int argc, char **argv) { daisy_log_to_file(argv[0]); daisy_options(); }
+/* a program DAISY knows (games/): its launcher first, then the log, where the options are told, then the options, all
+   before the rest of the program starts. The launcher comes before the log so that it can still show the last one */
+void daisy_launcher(void); void daisy_options(void);
+__attribute__((constructor(101))) static void first(int argc, char **argv) { daisy_launcher(); daisy_log_to_file(argv[0]); daisy_options(); }
 #endif
 __attribute__((weak)) void w64_main_loop(void);
 void w64_prepare(const w64_mod *, int, char **);

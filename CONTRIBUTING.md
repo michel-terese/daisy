@@ -25,6 +25,7 @@ Each route has a design note in `docs/`:
 | [UNITY.md](docs/UNITY.md) | Unity games (IL2CPP and Mono) |
 | [JAVA.md](docs/JAVA.md) | Java programs (`tools/java2mac.py`) |
 | [CODEGEN.md](docs/CODEGEN.md) | programs that make code at run time |
+| [OPTIONS.md](docs/OPTIONS.md) | the options and the launcher of a known game (`games/`, `launcher/`) |
 | [SECURITY.md](docs/SECURITY.md) | how DAISY checks inputs for malware |
 
 ## Checking a change

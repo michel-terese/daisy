@@ -183,6 +183,15 @@ open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS
             codesign -s - -f --entitlements "$hent" "$h" >/dev/null 2>&1 || { echo "FAILED: $(basename "$h") in $1 could not be signed"; exit 1; }
             hn=$((hn + 1))
         done
+        # the launcher takes the app's place in its process, which is in the sandbox already and stays there. macOS ends a
+        # program that asks for a sandbox again there without "inherit", and shows no panel to choose a folder to one that
+        # has "inherit" alone: the launcher asks for the files the user chooses, and for nothing else
+        local la="$APPS/$1.app/Contents/MacOS/launcher" lent="$es/.launcher-entitlements.plist"
+        if [ -f "$la" ] && [ -f "$APPS/$1.app/Contents/Resources/daisy-game.json" ]; then
+            "$PY" -I -c 'import plistlib, sys; open(sys.argv[1], "wb").write(plistlib.dumps({"com.apple.security.files.user-selected.read-write": True}))' "$lent" && plok "$lent" \
+                && codesign -s - -f --entitlements "$lent" "$la" >/dev/null 2>&1 || { echo "FAILED: the launcher in $1 could not be signed"; exit 1; }
+            hn=$((hn + 1))
+        fi
         # the app is sealed again over its re-signed tools (without --deep: that would undo them)
         [ $hn -gt 0 ] && { se=$(codesign -s - -f --entitlements "$ent" "$APPS/$1.app" 2>&1) \
             || { echo "FAILED: $1 could not be signed (macOS will not open it): $(printf '%s' "$se" | tail -1)"; exit 1; }; }
@@ -1003,6 +1012,13 @@ if [ "$bits" = 64 ] && grep -qail 'd3d12\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][l
         && install_name_tool -add_rpath @executable_path/../Frameworks "$H12/conv12" 2>/dev/null \
         && codesign -s - -f "$H12/conv12" >/dev/null 2>&1 && codesign -s - -f "$F12/libmetalirconverter.dylib" >/dev/null 2>&1 \
         || { echo "FAILED: could not add the Direct3D 12 shader converter"; exit 1; }
+fi
+# a program DAISY knows has options (games/, put in the app by daisy64.py): the launcher that shows them, built with DAISY.
+# The app still starts as the program, which gives its place to the launcher first (games/options.c). Its panels follow
+# the user's language, although the app has no translations of its own
+if [ -f "$B/$n.app/Contents/Resources/daisy-game.json" ]; then
+    cp "$K/kit/launcher/launcher" "$B/$n.app/Contents/MacOS/launcher" && chmod 755 "$B/$n.app/Contents/MacOS/launcher" \
+        && plset "$B/$n.app/Contents/Info.plist" CFBundleAllowMixedLocalizations bool true || { echo "FAILED: could not add the launcher"; exit 1; }
 fi
 # the program's own icon, from the .exe's resources, read now: an archive's or installer's unpacked copy ($W) is
 # removed below, and reading it after that gave every such app DAISY's icon

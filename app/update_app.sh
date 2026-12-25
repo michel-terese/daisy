@@ -8,6 +8,7 @@ for d in pe2mac runtime w64 m32 games; do rsync -aL --delete --exclude __pycache
 rsync -aL --exclude __pycache__ --exclude .DS_Store "$H/linux/" "$R/kit/linux/"   # without --delete: the app's copy also holds lxplug, which build_app.sh builds
 rsync -aL --existing --exclude __pycache__ "$H/tools/" "$R/kit/tools/"           # only the tools the app has (build_app.sh's list)
 rsync -aL --existing "$H/tests/w64/" "$R/kit/tests/w64/"                         # a program's entry (exe_main.c), a plug-in's
+bash "$H/launcher/build.sh" "$R/kit/launcher/launcher"                           # the window of a converted game that has options
 cp "$H/app/convert.sh" "$H/app/ui.html" "$R/"
 codesign -s - -f --deep "$A" 2>/dev/null || { echo "could not sign $A" >&2; exit 1; }
 echo "updated $A from $(git -C "$H" rev-parse --abbrev-ref HEAD 2>/dev/null)"

@@ -11,6 +11,7 @@ clang -arch x86_64 -arch arm64 -O2 -fobjc-arc -mmacosx-version-min=12.0 -ffile-p
 cp "$H/app/convert.sh" "$H/app/ui.html" "$H/assets/daisy.icns" "$C/Resources/"
 # linux/: the Linux layer elf2mac.py builds into every Linux program (it was not in the kit: no Linux conversion ran)
 rsync -aL --exclude __pycache__ --exclude '*.pyc' --exclude '.DS_Store' "$H/pe2mac" "$H/runtime" "$H/w64" "$H/m32" "$H/linux" "$H/games" "$C/Resources/kit/"
+bash "$H/launcher/build.sh" "$C/Resources/kit/launcher/launcher"   # the window of a converted game that has options
 # the Linux plug-in helper (linux/plug/lxplug.c), built once for Linux against Debian's glibc (DAISY_DEBROOT): the
 # converter fills its slot and lifts it with each Linux plug-in, so a user's Mac needs no Linux compiler
 # Without DAISY_DEBROOT the root is made here: Debian 13's libc6, libc6-dev, libgcc and the kernel headers, pinned and
@@ -112,7 +113,7 @@ P
 # unsigned or whose signature no longer matches (Rosetta lets an x86_64 one run): the interpreters were edited above,
 # 7zz comes unsigned, and capstone's library is copied from a wheel
 strip -x "$C/MacOS/DAISY" "$C/Resources/bin/hlslc"   # no local symbol names in what ships (as release builds do)
-for f in "$C"/Resources/py/*/bin/python3.12 "$C"/Resources/py/*/lib/python3.12/site-packages/capstone/lib/libcapstone.dylib "$C/Resources/bin/7zz" "$C/Resources/bin/upx" "$C/Resources/bin/yr" "$C/Resources/bin/zstd" "$C/Resources/bin/hlslc"; do
+for f in "$C"/Resources/py/*/bin/python3.12 "$C"/Resources/py/*/lib/python3.12/site-packages/capstone/lib/libcapstone.dylib "$C/Resources/bin/7zz" "$C/Resources/bin/upx" "$C/Resources/bin/yr" "$C/Resources/bin/zstd" "$C/Resources/bin/hlslc" "$C/Resources/kit/launcher/launcher"; do
     codesign -s - -f "$f" || { echo "could not sign $f" >&2; exit 1; }
 done
 codesign -s - -f --deep "$O" 2>/dev/null
