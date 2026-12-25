@@ -55,17 +55,22 @@ K(CloseHandle, int, uint64_t h) { if (h > 0x10000) w64_unname(h); w64_timer_clos
     if (h >= 0x100 && h < 0x10000) { pipe_close((int)h - 0x100); share_close((int)h - 0x100); void w64_iocp_forget(uint64_t); w64_iocp_forget(h); int r = !close((int)h - 0x100); char *d = g_doc[h - 0x100]; if (d) { g_doc[h - 0x100] = 0; unlink(d); free(d); } return r; }
     return 1; }
 /* condition variables live in the program's 8-byte slot as a pointer */
-/* each has a wake count: a sleeper with a slim lock reads it under g_cvm before it lets the lock go, so a wake that
-   comes between the two is never lost (the slim-lock form used to re-check every 2 ms and never time out) */
-typedef struct { pthread_cond_t c; uint64_t gen; } cvobj;
-static pthread_mutex_t g_cvm = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t *cvp(void **v) { static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; if (!__atomic_load_n(v, __ATOMIC_ACQUIRE)) { pthread_mutex_lock(&m); if (!*v) { cvobj *c = calloc(1, sizeof *c); pthread_cond_init(&c->c, 0); __atomic_store_n(v, c, __ATOMIC_RELEASE); } pthread_mutex_unlock(&m); } return *v; }
+/* each has a wake count: a sleeper reads it under the variable's own lock before it lets the program's lock go, so a wake
+   that comes between the two is never lost (the slim-lock form used to re-check every 2 ms and never time out) */
+typedef struct { pthread_cond_t c; pthread_mutex_t m; uint64_t gen; } cvobj;
+static cvobj *cvp(void **v) { static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; if (!__atomic_load_n(v, __ATOMIC_ACQUIRE)) { pthread_mutex_lock(&m); if (!*v) { cvobj *c = calloc(1, sizeof *c); pthread_cond_init(&c->c, 0); pthread_mutex_init(&c->m, 0); __atomic_store_n(v, c, __ATOMIC_RELEASE); } pthread_mutex_unlock(&m); } return *v; }
+/* c->m is held, and let go at the end; 0: no wake came in time */
+static int cvsleep(cvobj *c, uint64_t g, uint32_t ms) { int r = 1;
+    if (ms == ~0u) { while (c->gen == g) pthread_cond_wait(&c->c, &c->m); }
+    else { uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; while (c->gen == g) { uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { r = 0; break; } uint64_t d = end - now; struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)}; pthread_cond_timedwait_relative_np(&c->c, &c->m, &ts); } }
+    pthread_mutex_unlock(&c->m); return r; }
 K(InitializeConditionVariable, void, void **v) { *v = 0; }
-K(WakeConditionVariable, void, void **v) { cvobj *c = (cvobj *)cvp(v); pthread_mutex_lock(&g_cvm); c->gen++; pthread_cond_signal(&c->c); pthread_mutex_unlock(&g_cvm); }
-K(WakeAllConditionVariable, void, void **v) { cvobj *c = (cvobj *)cvp(v); pthread_mutex_lock(&g_cvm); c->gen++; pthread_cond_broadcast(&c->c); pthread_mutex_unlock(&g_cvm); }
-K(SleepConditionVariableCS, int, void **v, pthread_mutex_t **cs, uint32_t ms) {
-    if (ms == 0xffffffff) return !pthread_cond_wait(cvp(v), *cs);
-    struct timespec ts = {ms / 1000, ms % 1000 * 1000000}; if (pthread_cond_timedwait_relative_np(cvp(v), *cs, &ts)) { err(1460); return 0; } return 1; }
+K(WakeConditionVariable, void, void **v) { cvobj *c = cvp(v); pthread_mutex_lock(&c->m); c->gen++; pthread_cond_signal(&c->c); pthread_mutex_unlock(&c->m); }
+K(WakeAllConditionVariable, void, void **v) { cvobj *c = cvp(v); pthread_mutex_lock(&c->m); c->gen++; pthread_cond_broadcast(&c->c); pthread_mutex_unlock(&c->m); }
+void w64_cs_enter(void *), w64_cs_leave(void *);   /* natives.c */
+K(SleepConditionVariableCS, int, void **v, void *cs, uint32_t ms) {
+    cvobj *c = cvp(v); pthread_mutex_lock(&c->m); uint64_t g = c->gen; w64_cs_leave(cs);
+    int r = cvsleep(c, g, ms); w64_cs_enter(cs); if (!r) err(1460); return r; }
 void w64_cs_init(void *c, uint32_t spin);        /* natives.c */
 K(InitializeCriticalSectionAndSpinCount, int, void *c, uint32_t n) { w64_cs_init(c, n); return 1; }
 static uint8_t g_tlsu[1088];   /* 64 slots in the thread block, the rest behind its expansion pointer */
@@ -548,7 +553,6 @@ K(CreateMutexA, uint64_t, void *s, int own, const void *n) { return named(3, n, 
 K(CreateMutexW, uint64_t, void *s, int own, const void *n) { return named(3, n, 1, ^{ return mkmtx(own); }); }
 K(ReleaseMutex, int, sobj *o) { pthread_mutex_lock(&g_sm); int ok = o->depth && pthread_equal(o->owner, pthread_self()); if (ok && !--o->depth) wake_for_obj(o, 1); pthread_mutex_unlock(&g_sm); if (!ok) err(288); return ok; }
 K(InitializeCriticalSectionEx, int, void *c, uint32_t n, uint32_t f) { return w_KERNEL32_InitializeCriticalSectionAndSpinCount(c, n); }
-K(TryEnterCriticalSection, int, pthread_mutex_t **c) { return !pthread_mutex_trylock(*c); }
 /* slim locks: the program's 8 bytes hold a pointer, made on first use */
 static pthread_rwlock_t *srw(void **v) { static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; if (!__atomic_load_n(v, __ATOMIC_ACQUIRE)) { pthread_mutex_lock(&m); if (!*v) { pthread_rwlock_t *r = malloc(sizeof *r); pthread_rwlock_init(r, 0); __atomic_store_n(v, r, __ATOMIC_RELEASE); } pthread_mutex_unlock(&m); } return *v; }
 K(InitializeSRWLock, void, void **v) { *v = 0; }
@@ -887,11 +891,8 @@ K(GetUserDefaultLocaleName, int, uint16_t *o, int n) { const char *s = "en-US"; 
 
 K(TryAcquireSRWLockExclusive, int, void **v) { return !pthread_rwlock_trywrlock(srw(v)); }
 K(TryAcquireSRWLockShared, int, void **v) { return !pthread_rwlock_tryrdlock(srw(v)); }
-/* a condition variable with a slim lock: bounded re-checks keep it simple; wake-ups may be spurious, as Windows allows */
-K(SleepConditionVariableSRW, int, void **v, void **l, uint32_t ms, uint32_t f) { cvobj *c = (cvobj *)cvp(v); int to = 0; pthread_mutex_lock(&g_cvm); uint64_t g = c->gen; pthread_rwlock_unlock(srw(l));
-    if (ms == ~0u) { while (c->gen == g) pthread_cond_wait(&c->c, &g_cvm); }
-    else { uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; while (c->gen == g) { uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { to = 1; break; } uint64_t d = end - now; struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)}; pthread_cond_timedwait_relative_np(&c->c, &g_cvm, &ts); } }
-    pthread_mutex_unlock(&g_cvm); if (f & 1) pthread_rwlock_rdlock(srw(l)); else pthread_rwlock_wrlock(srw(l)); if (to) { err(1460); return 0; } return 1; }
+K(SleepConditionVariableSRW, int, void **v, void **l, uint32_t ms, uint32_t f) { cvobj *c = cvp(v); pthread_mutex_lock(&c->m); uint64_t g = c->gen; pthread_rwlock_unlock(srw(l));
+    int r = cvsleep(c, g, ms); if (f & 1) pthread_rwlock_rdlock(srw(l)); else pthread_rwlock_wrlock(srw(l)); if (!r) err(1460); return r; }
 K(WaitOnAddress, int, const void *a, const void *c, uint64_t n, uint32_t ms) { uint64_t end = ms == ~0u ? ~0ull : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; while (!memcmp(a, c, n)) { if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) > end) { err(1460); return 0; } pthread_mutex_lock(&g_sm); struct timespec ts = {0, 1000000}; pthread_cond_timedwait_relative_np(&g_sc, &g_sm, &ts); pthread_mutex_unlock(&g_sm); } return 1; }
 K(WakeByAddressSingle, void, void *a) { w64_wake(); }
 K(WakeByAddressAll, void, void *a) { w64_wake(); }
