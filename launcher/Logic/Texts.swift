@@ -14,7 +14,7 @@ struct Texts {
     var saves: String { pick("Saves", "Sauvegardes") }
     var openSaves: String { pick("Open Saves", "Ouvrir les sauvegardes") }
     var copySaves: String { pick("Copy Saves…", "Copier les sauvegardes…") }
-    var openLog: String { pick("Open Log", "Ouvrir le journal") }
+    var openLog: String { pick("Open Last Log", "Ouvrir le dernier journal") }
     var hide: String { pick("Don’t show this window again", "Ne plus afficher cette fenêtre") }
     var hideHelp: String { pick("Hold ⌥ while the game opens to show it again.", "Pour la revoir, gardez ⌥ enfoncée à l’ouverture du jeu.") }
     var gameSetting: String { pick("Game’s setting", "Réglage du jeu") }
