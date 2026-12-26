@@ -23,10 +23,10 @@ struct LauncherView: View {
                 if model.saves != nil {
                     Section(texts.saves) {
                         HStack {
-                            Button(texts.openSaves, systemImage: "folder", action: openSaves)
-                            Button(texts.copySaves, systemImage: "doc.on.doc", action: chooseFolder)
+                            Button(texts.showSaves, systemImage: "folder", action: showSaves)
+                                .disabled(!model.hasSaves)
+                            Button(texts.importSaves, systemImage: "square.and.arrow.down", action: chooseFolder)
                         }
-                        .disabled(!model.hasSaves)
                     }
                 }
                 Section {
@@ -51,21 +51,22 @@ struct LauncherView: View {
             .padding()
         }
         .frame(width: 560, height: model.saves == nil ? 520 : 680)
-        .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder], onCompletion: copySaves)
+        .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder], onCompletion: model.importSaves)
         .alert(texts.problem, isPresented: Binding { model.problem != nil } set: { if !$0 { model.problem = nil } }) {
         } message: {
             Text(model.problem ?? "")
         }
+        .alert(texts.importDone, isPresented: Binding { model.notice != nil } set: { if !$0 { model.notice = nil } }) {
+        } message: {
+            Text(model.notice ?? "")
+        }
     }
 
     private func openLog() { open(model.folder.log) }
-    private func openSaves() {
+    private func showSaves() {
         if let saves = model.saves { open(saves) }
     }
     private func chooseFolder() { choosesFolder = true }
-    private func copySaves(_ destination: Result<URL, any Error>) {
-        if let copy = model.copySaves(to: destination) { open(copy) }
-    }
 
     /// SwiftUI's `openURL` does nothing here, and does not say so: the system is asked directly.
     private func open(_ url: URL) {

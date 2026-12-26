@@ -12,6 +12,7 @@ final class LauncherModel {
     private let startGame: @MainActor (String) -> Int32
     private var file: OptionsFile
     var problem: String?
+    var notice: String?
 
     /// - Parameter name: the app's name, the title of a program that is not known.
     init(game: GameDescription, name: String, folder: GameFolder, language: Language = .preferred(),
@@ -75,17 +76,24 @@ final class LauncherModel {
         }
     }
 
-    /// The copy made in a folder the user chose, or nil after a problem.
-    func copySaves(to destination: Result<URL, any Error>) -> URL? {
-        guard let saves else { return nil }
+    /// Replaces the game's saves with those of a folder the user chose, and says where the former ones are.
+    func importSaves(from choice: Result<URL, any Error>) {
+        guard let saves else { return }
         do {
-            let chosen = try destination.get()
+            let chosen = try choice.get()
             let opened = chosen.startAccessingSecurityScopedResource()
             defer { if opened { chosen.stopAccessingSecurityScopedResource() } }
-            return try GameFolder.copySaves(from: saves, to: chosen, title: title)
+            guard let source = GameFolder.savesToImport(in: chosen, named: saves.lastPathComponent) else {
+                problem = texts.noSaves(in: chosen.lastPathComponent, expected: saves.lastPathComponent)
+                return
+            }
+            guard source.resolvingSymlinksInPath().path != saves.resolvingSymlinksInPath().path else {
+                problem = texts.alreadyTheSaves
+                return
+            }
+            notice = texts.imported(former: try folder.importSaves(from: source, to: saves)?.path)
         } catch {
-            problem = texts.notCopied(error.localizedDescription)
-            return nil
+            problem = texts.notImported(error.localizedDescription)
         }
     }
 }

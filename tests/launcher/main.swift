@@ -19,7 +19,7 @@ if arguments.count == 3, arguments[2] == "--general" {
     let place = GameFolder(app: URL(filePath: "/nowhere/x.app"), executableName: "x", home: URL(filePath: "/a"), containerHome: URL(filePath: "/c"))
     let model = LauncherModel(game: game, name: "An app", folder: place, environment: [:]) { _ in 0 }
     let cores = game.options.first { $0.id == "cores" }
-    let passed = model.title == "An app" && model.saves == nil && !model.hasSaves && model.copySaves(to: .success(URL(filePath: "/tmp"))) == nil
+    let passed = model.title == "An app" && model.saves == nil && !model.hasSaves
         && cores?.defaultValue == .number(10) && cores?.value(from: "1") == .number(1) && model.hasDefaults && model.advancedOptions.map(\.id) == ["log"]
     exit(passed ? 0 : 1)
 }
@@ -82,15 +82,38 @@ let nowhere = model(in: folder()); nowhere.play()
 check(started.isEmpty && nowhere.problem?.contains("enregistrés") == true, "choices that cannot be written are told, the game is not started")
 
 // the saves
+let files = FileManager.default
 let saves = beside.saves(game.saves!)
-try FileManager.default.createDirectory(at: saves.appending(path: "users"), withIntermediateDirectories: true)
-try Data("s".utf8).write(to: saves.appending(path: "users/1"))
-let copies = work.appending(path: "copies", directoryHint: .isDirectory)
-try FileManager.default.createDirectory(at: copies, withIntermediateDirectories: true)
-let copy = try GameFolder.copySaves(from: saves, to: copies, title: game.title!, date: Date(timeIntervalSince1970: 0), timeZone: TimeZone(secondsFromGMT: 0)!)
-check(copy.lastPathComponent == "UNCHARTED 4 - A Thief’s End 1970-01-01 00.00.00" && FileManager.default.fileExists(atPath: copy.appending(path: "users/1").path), "the saves are copied (\(copy.lastPathComponent))")
-check((try? GameFolder.copySaves(from: saves, to: copies, title: game.title!, date: Date(timeIntervalSince1970: 0), timeZone: TimeZone(secondsFromGMT: 0)!)) == nil, "a copy replaces nothing")
-check(model().copySaves(to: .success(copies)) != nil && model().hasSaves, "the button's copy")
+let name = saves.lastPathComponent
+func write(_ text: String, in folder: URL, file: String = "users/1/P.save") throws {
+    let url = folder.appending(path: file)
+    try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data(text.utf8).write(to: url)
+}
+func saved(in folder: URL = saves) -> String? { try? String(contentsOf: folder.appending(path: "users/1/P.save"), encoding: .utf8) }
+func aside() throws -> [String] { try files.contentsOfDirectory(atPath: work.path).filter { $0.hasPrefix("Saves before import") } }
+func importing(_ chosen: URL) -> LauncherModel { let m = model(); m.importSaves(from: .success(chosen)); return m }
+let backup = work.appending(path: "backup", directoryHint: .isDirectory)
+try write("one", in: backup.appending(path: name))
+try write("other", in: backup, file: "Other/file")
+let into = importing(backup)
+check(into.problem == nil && into.notice != nil && saved() == "one" && into.hasSaves, "saves are imported where there were none")
+check(try aside().isEmpty && !files.fileExists(atPath: saves.deletingLastPathComponent().appending(path: "Other").path), "only the saves are taken")
+try write("two", in: backup.appending(path: name))
+try write("kept", in: saves.deletingLastPathComponent(), file: "Cache/x")
+let again = importing(backup.appending(path: name, directoryHint: .isDirectory))
+let kept = try aside()
+check(again.problem == nil && saved() == "two" && kept.count == 1, "the folder itself can be chosen")
+check(kept.first.map { saved(in: work.appending(path: $0).appending(path: name)) == "one" && again.notice?.contains($0) == true } == true, "the former saves are kept, and it says where")
+check(files.fileExists(atPath: saves.deletingLastPathComponent().appending(path: "Cache/x").path) && saved(in: backup.appending(path: name)) == "two", "what is beside the saves, and the chosen folder, are left as they were")
+let empty = work.appending(path: "empty", directoryHint: .isDirectory)
+try write("", in: empty.appending(path: name), file: "users/.DS_Store")
+let unrelated = importing(backup.appending(path: "Other")), hollow = importing(empty), own = importing(saves), above = importing(saves.deletingLastPathComponent())
+check([unrelated, hollow, own, above].allSatisfy { $0.problem != nil && $0.notice == nil }, "refused: another folder, one without a file, the saves in use")
+try files.setAttributes([.posixPermissions: 0], ofItemAtPath: backup.appending(path: name).appending(path: "users/1/P.save").path)
+let unreadable = importing(backup)
+check(unreadable.problem != nil && unreadable.notice == nil, "saves that cannot be read are told")
+check(try saved() == "two" && aside() == kept && files.contentsOfDirectory(atPath: saves.deletingLastPathComponent().path).sorted() == ["Cache", name], "after a refusal nothing has changed")
 check(Language.preferred(["fr-CA"]) == .french && Language.preferred(["de"]) == .english && Language.preferred([]) == .english, "French, English for the others")
 print(failed == 0 ? "launcher: all passed" : "launcher: \(failed) failed")
 exit(failed == 0 ? 0 : 1)

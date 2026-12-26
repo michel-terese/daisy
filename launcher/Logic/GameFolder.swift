@@ -37,14 +37,48 @@ struct GameFolder: Equatable {
         try Data(file.text(options: options).utf8).write(to: optionsFile, options: .atomic)
     }
 
-    /// Copies the saves into a new folder of `destination`, named after the game and the time; nothing is replaced.
-    static func copySaves(from saves: URL, to destination: URL, title: String, date: Date = .now, timeZone: TimeZone = .current) throws -> URL {
+    /// The saves in a folder the user chose: the folder itself or one directly in it, when it has the name the game gives
+    /// it and holds a file. Hidden files do not count: the Finder leaves some in empty folders.
+    static func savesToImport(in chosen: URL, named name: String) -> URL? {
+        let candidates = [chosen.lastPathComponent == name ? chosen : nil, chosen.appending(path: name, directoryHint: .isDirectory)]
+        return candidates.compactMap(\.self).first { folder in
+            let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey], options: .skipsHiddenFiles)
+            return files?.contains { ($0 as? URL).flatMap { try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile } == true } ?? false
+        }
+    }
+
+    /// Puts a copy of `source` in the place of `saves`. The former saves are moved to a new folder beside `data`, which is
+    /// returned (nil when there were none). They only leave their place once the copy is complete.
+    func importSaves(from source: URL, to saves: URL, date: Date = .now, timeZone: TimeZone = .current) throws -> URL? {
+        let files = FileManager.default
+        let parent = saves.deletingLastPathComponent()
+        try files.createDirectory(at: parent, withIntermediateDirectories: true)
+        let incoming = parent.appending(path: ".import-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? files.removeItem(at: incoming) }
+        try files.copyItem(at: source, to: incoming)
+        guard files.fileExists(atPath: saves.path) else {
+            try files.moveItem(at: incoming, to: saves)
+            return nil
+        }
         let time = date.formatted(Date.VerbatimFormatStyle(
             format: "\(year: .defaultDigits)-\(month: .twoDigits)-\(day: .twoDigits) \(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)).\(minute: .twoDigits).\(second: .twoDigits)",
             timeZone: timeZone, calendar: Calendar(identifier: .gregorian)))
-        let name = title.replacing(":", with: " -").replacing("/", with: "-")
-        let copy = destination.appending(path: "\(name) \(time)", directoryHint: .isDirectory)
-        try FileManager.default.copyItem(at: saves, to: copy)
-        return copy
+        let aside = root.appending(path: "Saves before import \(time)", directoryHint: .isDirectory)
+        try files.createDirectory(at: aside, withIntermediateDirectories: false)
+        let former = aside.appending(path: saves.lastPathComponent, directoryHint: .isDirectory)
+        do {
+            try files.moveItem(at: saves, to: former)
+        } catch {
+            try? files.removeItem(at: aside)
+            throw error
+        }
+        do {
+            try files.moveItem(at: incoming, to: saves)
+        } catch {
+            try files.moveItem(at: former, to: saves)
+            try? files.removeItem(at: aside)
+            throw error
+        }
+        return aside
     }
 }

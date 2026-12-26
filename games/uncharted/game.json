@@ -3,7 +3,7 @@
     "u4.exe": { "title": "UNCHARTED 4: A Thief’s End", "contains": "Uncharted™: Legacy of Thieves Collection" },
     "tll.exe": { "title": "UNCHARTED: The Lost Legacy", "contains": "Uncharted™: Legacy of Thieves Collection" }
   },
-  "saves": "AppData",
+  "saves": "AppData/Uncharted Legacy of Thieves Collection",
   "options": [
     {
       "id": "cores", "programs": ["u4.exe"],
