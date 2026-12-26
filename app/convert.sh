@@ -893,6 +893,14 @@ MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAIS
                     print "PROGRESS " int(lo[$2] + (hi[$2] - lo[$2]) * $3); fflush(); next }
        { print > lf; fflush(lf) }'
     rc=${PIPESTATUS[0]}; if [ "$rc" -gt 128 ]; then echo "the converter was stopped by signal $((rc - 128)) (out of memory, or a crash)" >> "$B/build.log"; elif [ "$rc" -ne 0 ]; then echo "the converter stopped with error code $rc" >> "$B/build.log"; fi
+    # the other programs it starts (the second game of a collection) are converted too and go beside it, where the
+    # runtime looks for them (w64/process.c). One that does not convert is left out, and the program is told it is not there
+    [ "$rc" = 0 ] && [ -z "$plug" ] && [ ${#ua[@]} -eq 0 ] && while IFS= read -r c; do
+        [ -n "$c" ] || continue; echo "STAGE Rewriting $c, which $exe starts"; mkdir -p "$B/with"
+        MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAISY_OUT="$B/with" DAISY_SYS="$K/kit/sys" "$PY" -I -B "$K/kit/tools/daisy64.py" "$f" "$c" "$n" --top "$top" --arch "$A64" --companion >> "$B/build.log" 2>&1 \
+            && cp "$B/with/bin" "$B/$n.app/Contents/MacOS/$c" || echo "NOTE $c, which $exe starts, could not be converted: what needs it will not work"
+        rm -rf "$B/with"
+    done < <("$PY" -I -B "$K/kit/tools/daisy64.py" --companions "$f" "$exe" 2>/dev/null)
 else   # 32-bit: the program and its libraries are rewritten and linked with the 32-bit runtime; its folder stays whole beside the app
     # the rewritten modules are kept per program (build.py reuses each one whose file and rewriter are unchanged), so
     # converting the same game again after a DAISY update rewrites only what changed; the 12 newest are kept

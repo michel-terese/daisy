@@ -421,7 +421,7 @@ C(__p__fmode, int *, void) { return &g_fm; }
 C(__p__environ, char ***, void) { w64_penv(); return &g_penv; }
 C(__p__wenviron, uint16_t ***, void) { static uint16_t **w; static uint64_t gen; char **environ = w64_penv(); if (!w || gen != g_pgen) { gen = g_pgen; int n = 0; while (environ[n]) n++; w = calloc(n + 1, 8); for (int i = 0; i < n; i++) { size_t l = strlen(environ[i]); w[i] = malloc(l * 2 + 2); for (size_t k = 0; k <= l; k++) w[i][k] = (uint8_t)environ[i][k]; } } return &w; }
 static char g_wmcmd[4096]; static uint16_t g_wmw[4096];
-C(_get_narrow_winmain_command_line, char *, void) { const char *c = w64_cmdline(); if (*c == '"') { c = strchr(c + 1, '"'); c = c ? c + 1 : ""; } while (*c == ' ') c++; snprintf(g_wmcmd, 4096, "%s", c); return g_wmcmd; }
+C(_get_narrow_winmain_command_line, char *, void) { const char *c = w64_cmdline(); for (int q = 0; *c && (q || *c != ' '); c++) if (*c == '"') q = !q; while (*c == ' ') c++; snprintf(g_wmcmd, 4096, "%s", c); return g_wmcmd; }
 C(_get_wide_winmain_command_line, uint16_t *, void) { char *c = w_msvcrt__get_narrow_winmain_command_line(); int i = 0; for (; c[i]; i++) g_wmw[i] = (uint8_t)c[i]; g_wmw[i] = 0; return g_wmw; }
 C(_register_thread_local_exe_atexit_callback, void, void *f) {}
 C(_set_errno, int, int e) { errno = e; return 0; }

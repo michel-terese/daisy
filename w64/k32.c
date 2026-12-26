@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <signal.h>
 #include <time.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
@@ -96,7 +97,12 @@ K(QueryPerformanceCounter, int, int64_t *v) { *v = clock_gettime_nsec_np(CLOCK_U
 K(QueryPerformanceFrequency, int, int64_t *v) { *v = 10000000; return 1; }
 K(GetTickCount, uint32_t, void) { return (uint32_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); }
 K(GetTickCount64, uint64_t, void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000; }
-K(TerminateProcess, int, void *p, uint32_t c) { fprintf(stderr, "w64: TerminateProcess(%u) from %p\n", c, __builtin_return_address(0)); fflush(0); _exit(c); }
+/* a program this one started (process.c): waited for like a thread, by its handle; size holds its number */
+void *w64_started_new(int pid) { obj *o = calloc(1, sizeof *o); o->kind = 1; o->size = (uint64_t)pid; o->tid = (uint32_t)pid; pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0); return o; }
+void w64_started_end(void *h, uint32_t r) { obj *o = h; pthread_mutex_lock(&o->m); o->done = 1; o->code = r; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); w64_wake(); }
+int w64_started(void *h, uint32_t *code) { obj *o = h; if ((uint64_t)h <= 0x10000 || (int64_t)h < 0 || o->kind != 1 || !o->size) return 0; if (code) *code = o->done ? o->code : 259; return (int)o->size; }
+K(TerminateProcess, int, void *p, uint32_t c) { int pid = w64_started(p, 0); if (pid) return ((obj *)p)->done || !kill(pid, SIGKILL);
+    fprintf(stderr, "w64: TerminateProcess(%u) from %p\n", c, __builtin_return_address(0)); fflush(0); _exit(c); }
 /* lock-free list: one lock is enough for correctness */
 static pthread_mutex_t g_sl = PTHREAD_MUTEX_INITIALIZER;
 K(InterlockedPushEntrySList, void *, void **h, void **e) { pthread_mutex_lock(&g_sl); void *o = h[1]; *e = o; h[1] = e; pthread_mutex_unlock(&g_sl); return o; }
@@ -641,7 +647,8 @@ K(GetFullPathNameW, uint32_t, const uint16_t *n, uint32_t c, uint16_t *o, uint16
 K(GetTempPathW, uint32_t, uint32_t n, uint16_t *o) { char t[200]; int k = tmpw(t, sizeof t); if (!o || (uint32_t)k + 1 > n) return k + 1; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, n) - 1; }
 K(GetCurrentDirectoryW, uint32_t, uint32_t n, uint16_t *o) { return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, o, n) - 1; }
 extern int w64_argc; extern char **w64_argv; static uint16_t g_cmdw[4096]; static char g_cmda[4096];
-const char *w64_cmdline(void) { if (!g_cmda[0]) { int k = snprintf(g_cmda, 4096, "\"%s\\%s\"", w64_exedir(), w64_main ? w64_main->name : "app.exe"); for (int i = 1; i < w64_argc && k < 4000; i++) k += snprintf(g_cmda + k, 4096 - k, strchr(w64_argv[i], ' ') ? " \"%s\"" : " %s", w64_argv[i]); for (int i = 0; i <= k; i++) g_cmdw[i] = (uint8_t)g_cmda[i]; } return g_cmda; }
+const char *w64_given_cmdline(void);   /* process.c: another converted program started this one, with this line */
+const char *w64_cmdline(void) { if (!g_cmda[0]) { const char *gl = w64_given_cmdline(); int k = gl ? snprintf(g_cmda, 4096, "%s", gl) : snprintf(g_cmda, 4096, "\"%s\\%s\"", w64_exedir(), w64_main ? w64_main->name : "app.exe"); if (k > 4095) k = 4095; for (int i = 1; !gl && i < w64_argc && k < 4000; i++) k += snprintf(g_cmda + k, 4096 - k, strchr(w64_argv[i], ' ') ? " \"%s\"" : " %s", w64_argv[i]); for (int i = 0; i <= k; i++) g_cmdw[i] = (uint8_t)g_cmda[i]; } return g_cmda; }
 K(GetCommandLineA, const char *, void) { return w64_cmdline(); }
 K(GetCommandLineW, const uint16_t *, void) { w64_cmdline(); return g_cmdw; }
 K(GetStartupInfoA, void, uint8_t *o) { memset(o, 0, 104); o[0] = 104; }
@@ -1007,7 +1014,6 @@ K(PeekNamedPipe, int, void *h, void *b, uint32_t n, uint32_t *r, uint32_t *a, ui
         if (b && n && av) { ssize_t k = recv(fd, b, n, MSG_PEEK | MSG_DONTWAIT); if (k < 0 && S_ISFIFO(st.st_mode)) k = 0; if (r) *r = k > 0 ? (uint32_t)k : 0; }
         if (!av && S_ISSOCK(st.st_mode)) { char c; if (recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) == 0) { if (a) *a = 0; err(109); return 0; } } } }
     if (a) *a = (uint32_t)av; return 1; }
-K(CreateProcessW, int, void *a, void *b, void *c, void *d, int e, uint32_t f, void *g, void *h, void *i, void *j) { err(50); return 0; }
 K(OpenProcess, void *, uint32_t a, int i, uint32_t p) { if (p == (uint32_t)getpid()) return (void *)-1; err(5); return 0; }   /* this process: steam_api.dll checks "Steam" is alive this way */
 K(ReadConsoleW, int, void *h, uint16_t *o, uint32_t n, uint32_t *r, void *c) { char b[512]; if (!fgets(b, n < 512 ? n : 512, stdin)) { *r = 0; return 1; } int k = 0; for (; b[k]; k++) o[k] = (uint8_t)b[k]; *r = k; return 1; }
 

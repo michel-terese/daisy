@@ -5,6 +5,35 @@ DAISY_DATA: the folder of the developer's own build data (system DLLs, shader to
 import sys; sys.dont_write_bytecode = True   # no .pyc cache: it records the folder the tools ran from
 import sys, os, subprocess, shutil
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, H + '/pe2mac'); import pe64
+def companions(folder, exe):
+    """The other 64-bit programs of the folder that this one starts, and the ones those start in turn: named in its
+    bytes, in full or as a pattern whose blanks stay empty ("tll%s.exe"), when it calls CreateProcess. Each is converted on
+    its own (--companion) and put beside the program, where w64/process.c finds it. Setup, removal, update and
+    reporting programs are not a part of running it."""
+    import re, struct
+    idx = {f.lower(): os.path.join(folder, f) for f in os.listdir(folder) if f.lower().endswith('.exe')}
+    skip = re.compile(r'unins|setup|redist|dxweb|crash|report|update|patch|regist|install')
+    def is64(p):
+        with open(p, 'rb') as h: b = h.read(4096)
+        try: return b[:2] == b'MZ' and struct.unpack_from('<H', b, struct.unpack_from('<I', b, 0x3c)[0] + 4)[0] == 0x8664
+        except struct.error: return False
+    first = os.path.basename(exe).lower(); out, q = [], [first]
+    while q:
+        k = q.pop(0)
+        if k not in idx: continue
+        with open(idx[k], 'rb') as h: raw = h.read()
+        if b'CreateProcessA\0' not in raw and b'CreateProcessW\0' not in raw: continue
+        # its version resource holds its own first name, which may be another program's here
+        raw = re.sub(b'O\0r\0i\0g\0i\0n\0a\0l\0F\0i\0l\0e\0n\0a\0m\0e\0.{0,160}', b'', raw, flags=re.S)
+        named = [m.decode('latin1') for m in re.findall(rb'[\w%. -]{1,80}\.exe\0', raw, re.I)] + [m.decode('utf-16le', 'replace') for m in re.findall(rb'(?:[\w%. -]\0){1,80}\.\0[eE]\0[xX]\0[eE]\0\0\0', raw)]
+        named = {n.rstrip('\0').replace('%s', '').strip().lower() for n in named}
+        hit = [d for d in sorted(named) if d in idx and d != first and d not in out and not skip.search(d) and is64(idx[d])]
+        out += hit; q += hit
+    return out[:3]
+if sys.argv[1:2] == ['--companions']:   # daisy64.py --companions <program folder> <exe>: their names, one a line
+    print('\n'.join(companions(*sys.argv[2:4]))); sys.exit(0)
+# --companion: a program another one starts. Its files are the other one's: only the Mac program is made (DAISY_OUT/bin)
+COMPANION = '--companion' in sys.argv
 folder, exe, name = sys.argv[1:4]; opt = lambda k, d='': sys.argv[sys.argv.index(k) + 1] if k in sys.argv else d
 # --arch x86_64 (the default): the program's code is kept byte for byte and runs in place (Rosetta on Apple silicon).
 # --arch arm64: the code is lifted to arm64 (pe2mac/lift_a64.py), the runtime gets arm64 entry points made by
@@ -308,7 +337,7 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
                     try: n += os.lstat(os.path.join(r, f)).st_size
                     except OSError: pass
         return n
-    tot = tree_bytes(top); cp = subprocess.Popen(['rsync', '-a', '--exclude', '*.exe', *[a for x in cef_out if x.lower() in CEF for a in ('--exclude', x)], top.rstrip('/') + '/', L + '/data/'])
+    tot = 0 if COMPANION else tree_bytes(top); cp = subprocess.Popen(['true'] if COMPANION else ['rsync', '-a', '--exclude', '*.exe', *[a for x in cef_out if x.lower() in CEF for a in ('--exclude', x)], top.rstrip('/') + '/', L + '/data/'])
     while cp.poll() is None: progress('data', tree_bytes(L + '/data'), tot); time.sleep(0.5)
     if cp.returncode: sys.exit('could not copy the program files')
     progress('data', 1, 1)

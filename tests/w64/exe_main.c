@@ -27,7 +27,7 @@ void daisy_launcher(void); void daisy_options(void);
 __attribute__((constructor(101))) static void first(int argc, char **argv) { daisy_launcher(); daisy_log_to_file(argv[0]); daisy_options(); }
 #endif
 __attribute__((weak)) void w64_main_loop(void);
-void w64_prepare(const w64_mod *, int, char **);
+void w64_prepare(const w64_mod *, int, char **); void w64_given(int *, char ***);   /* process.c: started by another converted program */
 static int g_ac; static char **g_av;
 static void *prog(void *x) { w64_init(); int i = 0; while (app_mods[i + 1]) i++; w64_prepare(app_mods[i], g_ac, g_av); i = 0; for (; app_mods[i + 1]; i++) if (w64_load(app_mods[i])) exit(1); int r = w64_run(app_mods[i], g_ac, g_av); fflush(0); exit(r); }
 int main(int argc, char **argv) {
@@ -49,6 +49,7 @@ int main(int argc, char **argv) {
     if (EXE_SUB[0]) setenv("W64_SUB", EXE_SUB, 0); if (EXE_ARGS[0]) setenv("W64_ARGS", EXE_ARGS, 0);
 #endif
     static char *av[64]; const char *x = getenv("W64_ARGS"); if (x && *x) { const char *sep = *x == 0x1f ? "\x1f" : ","; char *c = strdup(x), *t; int k = 1; av[0] = argv[0]; for (t = strtok(c, sep); t && k < 63; t = strtok(0, sep)) av[k++] = t; argc = k; argv = av; }   /* intake.py winargs: commas, or 0x1f when an argument holds a comma */
+    w64_given(&argc, &argv);
     /* the program gets a thread of its own; the Mac main thread serves windows */
     if (w64_main_loop) { g_ac = argc; g_av = argv; pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 64 << 20); if (pthread_create(&t, &at, prog, 0)) return 1; w64_main_loop(); }
     w64_init(); int i = 0; while (app_mods[i + 1]) i++; w64_prepare(app_mods[i], argc, argv); i = 0; for (; app_mods[i + 1]; i++) if (w64_load(app_mods[i])) return 1; int r = w64_run(app_mods[i], argc, argv); fflush(0); return r; }
