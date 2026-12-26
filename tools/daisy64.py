@@ -170,6 +170,19 @@ def _need(f):
     for d, _ in pe64.PE64(files[f]).imports():
         if d in files and d not in skip and not d.startswith(NATIVE): _need(d)
 _need(exe.lower())
+# a library the program can do without, which links one that Windows does not have and DAISY does not supply (a Visual
+# C++ or DirectX redistributable missing from the program's folder): Windows refuses to open it, and the program goes on
+# without it. Built, it would start with calls that lead nowhere, and stop the program (tools/needdlls.py names what is
+# missing; a library of which DAISY has some functions does not count)
+import needdlls as _needdlls
+def _absent(f):
+    try: return sorted({d for d, _ in pe64.PE64(files[f]).imports() if d in _left or (d not in files and not d.startswith(NATIVE) and _needdlls.source(d, 'x64') and not _needdlls.has(d, (), 64))})
+    except Exception: return []   # the loop below says why it is not built
+_left = set()
+while _out := {f: a for f in order if f not in _req and (a := _absent(f))}:
+    for f, a in _out.items(): print(f'not built (it needs {", ".join(a)}, not in the program\'s folder): {f} - the program runs without it', flush=True)
+    _left |= set(_out); order = [f for f in order if f not in _left]
+_tot = sum(os.path.getsize(files[f]) for f in order)
 # how far above 4 GB, where macOS puts it, the arm64 app can reach: it holds every image as data, and its code takes 11
 # times the room of the x86-64 code (16 here, to be sure). The rest is the runtime and the random shift of each start
 def _reach():
