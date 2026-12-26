@@ -6,14 +6,14 @@
 #include <sys/mman.h>
 enum { T_DEV = 100, T_QUEUE, T_ALLOC, T_LIST, T_FENCE, T_RES, T_HEAP, T_DHEAP, T_RS, T_PSO, T_QH, T_SIG, T_BLOB, T_LIB };
 /* one descriptor: its handle (CPU and GPU alike) is the address of this record */
-typedef struct slot { uint64_t e[3]; uint64_t *gpu; uint64_t gva; id<MTLTexture> tex; struct t12 *res; uint32_t level, slice, count, fmt, kind, near; } slot;
-_Static_assert(sizeof(slot) == 80, "slot");
+typedef struct slot { uint64_t e[3]; uint64_t *gpu; uint64_t gva; id<MTLTexture> tex; struct t12 *res; uint32_t level, slice, count, fmt; uint16_t kind, own; uint32_t near; struct t12 *heap; } slot;   /* own: e[1] is the slot's place in the pool of its heap (viewpool); heap: 0 until one asks */
+_Static_assert(sizeof(slot) == 88, "slot");
 typedef struct { uint8_t type; uint32_t off, n, srv; } rparam;   /* srv: a table's descriptors up to the last shader resource view, ~0 for no end */
 typedef struct { const slot *s; uint32_t n; } tab12;
 typedef struct { uint64_t k[3]; void *v; } vent12;   /* a view of a resource made before: a texture, or a tri12 when bit 40 of k[2] is set in a buffer */
 typedef struct t12 { void **vt; int ref, kind; const char *iface, *also; pthread_mutex_t mu;
     /* resource */ id<MTLBuffer> buf; id<MTLTexture> tex; uint8_t desc[56]; uint32_t heap; uint64_t va; vent12 *views; uint32_t nviews, cviews; struct t12 *pheap, *twin, *hold; uint64_t poff; int moved;
-    /* heaps */ slot *slots; uint32_t nslots, hflags, htype;
+    /* heaps */ slot *slots; uint32_t nslots, hflags, htype; id pool; struct t12 *nheap;
     /* queue, list */ uint32_t ltype; id<MTLCommandBuffer> cb; id<MTLRenderCommandEncoder> re; id<MTLComputeCommandEncoder> ce; id<MTLBlitCommandEncoder> be; struct lst *L;
     /* fence */ id<MTLSharedEvent> ev; uint64_t val, top; uint32_t sent, seen; struct { uint64_t v; void *h; } wait[64]; int nwait; pthread_cond_t cv;
     /* root signature */ rparam rp[64]; int nrp; uint32_t rsize, sampoff; int anyslot; id<MTLBuffer> samp; uint64_t hash; void *blob; uint64_t blobn; const uint8_t *rts; uint32_t rtsn;
@@ -97,12 +97,13 @@ static void unplace(t12 *o) { pthread_mutex_lock(&g12pmu); for (int i = 0; i < g
    own: a program that ends releases all its textures, many thousands, between one release and the one too many. */
 static void shell12(t12 *o) { static t12 *ring[4096], *res[65536]; static uint32_t at, rat; void **vt = o->vt; int kind = o->kind; const char *iface = o->iface, *also = o->also; memset(o, 0, size12(kind)); o->vt = vt; o->kind = kind; o->iface = iface; o->also = also; pthread_mutex_init(&o->mu, 0);
     free(__atomic_exchange_n(kind == T_RES ? &res[__sync_fetch_and_add(&rat, 1) % 65536] : &ring[__sync_fetch_and_add(&at, 1) % 4096], o, __ATOMIC_ACQ_REL)); }
-static void unwide(t12 *r);
+static void unwide(t12 *r); static void heapgone(t12 *o);
 static WINAPI64 uint32_t t_release(t12 *o) { int r = __sync_sub_and_fetch(&o->ref, 1); if (r < 0) return 0; if (r || o->kind == T_DEV) return r;
     @autoreleasepool { if (o->kind == T_RES) { if (o->buf) { unwide(o); near_gone(o); } if (o->buf && !o->hold) vadel(o->va); if (o->pheap) unplace(o); }
     if (o->kind == T_LIST) { endl(o); [o->cb release]; if (o->L) free(o->L->tab); free(o->L); }
     if (o->kind != T_RES && o->P) { [o->P->cps release]; [o->P->rps release]; [o->P->rd release]; [o->P->var release]; [o->P->dss release]; [o->P->vs release]; [o->P->ps release]; if (o->P->rs) t_release(o->P->rs); free(o->P); }
     if (o->kind != T_RES && o->slots) for (uint32_t i = 0; i < o->nslots; i++) if (o->slots[i].near) near_ref(o->slots[i].near, -1);
+    if (o->kind == T_DHEAP) { heapgone(o); bury(o->pool, 0); }
     bury(o->buf, (o->kind == T_RES && !o->hold) || o->kind == T_DHEAP); if (o->hold) t_release(o->hold); bury(o->tex, o->kind == T_RES); for (uint32_t i = 0; i < o->cviews; i++) if (o->views[i].v && !(o->buf && o->views[i].k[2] >> 40 & 1)) bury(o->views[i].v, 0); free(o->views); if (o->kind != T_RES) { [o->ev release]; [o->samp release]; free(o->blob); free(o->slots); } shell12(o); } return 0; }
 static WINAPI64 uint32_t t_qi(t12 *o, const uint8_t *iid, void **out) {
     for (size_t i = 0; i < sizeof iids / sizeof *iids; i++) if (!memcmp(iids[i].g, iid, 16)) { char pad[512]; snprintf(pad, 512, " IUnknown %s %s ", o->iface, o->also ? o->also : ""); char w[80]; snprintf(w, 80, " %s ", iids[i].name);
@@ -278,13 +279,37 @@ M(ID3D12Resource, WriteToSubresource, uint32_t, t12 *t, uint32_t s, const uint32
 M(ID3D12Resource, ReadFromSubresource, uint32_t, t12 *t, void *p, uint32_t r, uint32_t d, uint32_t s, const uint32_t *b) { return subres12(t, s, b, p, r, d, 0); }
 M(ID3D12Resource1, GetProtectedResourceSession, uint32_t, t12 *t, const void *i, void **o) { *o = 0; return 0x887a0002u; }
 /* ---- descriptors */
+/* Typed views of buffers. A program may place its data elsewhere for each picture and make a view of each place, a hundred thousand
+   in a second: a texture object for each takes the threads that make them more than a core, and kept to be found again they
+   fill the memory. So each slot of a descriptor heap has a place in a pool of Metal's (macOS 26): a view is written there, over the one
+   before, and a copied descriptor has its view copied to the place of its new slot. Older systems keep a texture for each view
+   (bufview). A heap gets its pool with its first such view. */
+static pthread_mutex_t g12hpmu = PTHREAD_MUTEX_INITIALIZER; static t12 *g12heaps;
+static void heapgone(t12 *o) { pthread_mutex_lock(&g12hpmu); for (t12 **p = &g12heaps; *p; p = &(*p)->nheap) if (*p == o) { *p = o->nheap; break; } pthread_mutex_unlock(&g12hpmu); }
+static t12 *heapof(slot *s) { if (!s->heap) { pthread_mutex_lock(&g12hpmu); t12 *o = g12heaps; while (o && (s < o->slots || s >= o->slots + o->nslots)) o = o->nheap; pthread_mutex_unlock(&g12hpmu); s->heap = o; } return s->heap; }
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+API_AVAILABLE(macos(26.0)) static id<MTLTextureViewPool> viewpool(t12 *H) { if (!H) return nil; id p = __atomic_load_n((void **)&H->pool, __ATOMIC_ACQUIRE); if (p) return p; pthread_mutex_lock(&H->mu); p = H->pool;
+    if (!p) { MTLResourceViewPoolDescriptor *d = [MTLResourceViewPoolDescriptor new]; d.resourceViewCount = H->nslots; NSError *x = nil; p = [g_dev newTextureViewPoolWithDescriptor:d error:&x]; [d release]; if (!p) once12("no pool for the views of a descriptor heap"); __atomic_store_n((void **)&H->pool, (void *)p, __ATOMIC_RELEASE); }
+    pthread_mutex_unlock(&H->mu); return p; }
+#endif
+static int poolview(slot *to, slot *v, id<MTLBuffer> b, MTLTextureDescriptor *d, uint64_t off, uint64_t row) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) { t12 *H = heapof(to); id<MTLTextureViewPool> p = viewpool(H); if (!p) return 0; MTLResourceID i = [p setTextureViewFromBuffer:b descriptor:d offset:off bytesPerRow:row atIndex:to - H->slots]; memcpy(&v->e[1], &i, 8); v->own = 1; return 1; }
+#endif
+    return 0; }
+static void poolcopy(slot *to, const slot *from) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+    if (@available(macOS 26.0, *)) { t12 *H = heapof(to); id<MTLTextureViewPool> p = viewpool(H); if (!p) { to->own = 0; return; } MTLResourceID i = [p copyResourceViewsFromPool:from->heap->pool sourceRange:NSMakeRange(from - from->heap->slots, 1) destinationIndex:to - H->slots]; memcpy(&to->e[1], &i, 8); }
+#endif
+    }
 M(ID3D12Device, CreateDescriptorHeap, uint32_t, t12 *t, const uint32_t *d, const void *iid, t12 **out) { @autoreleasepool { t12 *o = mk12(T_DHEAP, "ID3D12DescriptorHeap", "ID3D12Object ID3D12DeviceChild ID3D12Pageable"); o->htype = d[0]; o->nslots = d[1]; o->hflags = d[2]; o->slots = calloc(d[1] + 1, sizeof(slot));
     if (d[0] < 2 && d[2] & 1) { o->buf = [g_dev newBufferWithLength:24 * (NSUInteger)(d[1] + 1) options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked]; memset(o->buf.contents, 0, o->buf.length); resident(o->buf, 1); for (uint32_t i = 0; i <= d[1]; i++) { o->slots[i].gpu = (uint64_t *)o->buf.contents + 3 * i; o->slots[i].gva = o->buf.gpuAddress + 24 * i; } }
-    *out = o; return 0; } }
+    pthread_mutex_lock(&g12hpmu); o->nheap = g12heaps; g12heaps = o; pthread_mutex_unlock(&g12hpmu); *out = o; return 0; } }
 M(ID3D12DescriptorHeap, GetDesc, uint32_t *, t12 *t, uint32_t *r) { uint32_t v[4] = {t->htype, t->nslots, t->hflags, 1}; memcpy(r, v, 16); return r; }
 M(ID3D12DescriptorHeap, GetCPUDescriptorHandleForHeapStart, void *, t12 *t, slot **r) { *r = t->slots; return r; }
 M(ID3D12DescriptorHeap, GetGPUDescriptorHandleForHeapStart, void *, t12 *t, slot **r) { *r = t->slots; return r; }
-static void setslot(slot *s, const slot *v) { uint64_t *g = s->gpu, a = s->gva; uint32_t was = s->near; if (v->near) near_ref(v->near, 1); *s = *v; if (was) near_ref(was, -1); s->gpu = g; s->gva = a; if (g) memcpy(g, v->e, 24); }
+/* v: another slot, or a descriptor made for this one, which has no heap */
+static void setslot(slot *s, const slot *v) { if (s == v) return; uint64_t *g = s->gpu, a = s->gva; t12 *h = s->heap; uint32_t was = s->near; if (v->near) near_ref(v->near, 1); *s = *v; if (was) near_ref(was, -1); s->gpu = g; s->gva = a; s->heap = h; if (v->own && v->heap) poolcopy(s, v); if (g) memcpy(g, s->e, 24); }
 static void cpslots(slot *d, const slot *s, uint32_t n) { for (uint32_t i = 0; i < n; i++) setslot(d + i, s + i); }
 M(ID3D12Device, CopyDescriptorsSimple, void, t12 *t, uint32_t n, slot *d, const slot *s, uint32_t ty) { cpslots(d, s, n); }
 M(ID3D12Device, CopyDescriptors, void, t12 *t, uint32_t nd, slot **ds, const uint32_t *dn, uint32_t ns, slot **ss, const uint32_t *sn, uint32_t ty) { uint32_t i = 0, j = 0, a = 0, b = 0; while (i < nd && j < ns) { uint32_t x = dn ? dn[i] : 1, y = sn ? sn[j] : 1, k = x - a < y - b ? x - a : y - b; cpslots(ds[i] + a, ss[j] + b, k); a += k; b += k; if (a == x) { i++; a = 0; } if (b == y) { j++; b = 0; } } }
@@ -320,19 +345,22 @@ static id<MTLTexture> wideview(t12 *r, uint64_t off, uint32_t n, uint32_t fmt) {
         if (!t) { [to release]; pthread_mutex_unlock(&r->mu); return nil; } resident(to, 1); w = calloc(1, sizeof *w); w->r = r; w->off = off; w->a = r->va + off; w->b = w->a + (uint64_t)el * n; w->n = n; w->el = el; w->real = fmt == 6; w->to = to; w->tex = t; *at = w; r->nviews++; lock12(&g12wmu); w->next = g12w; g12w = w; if (r->heap != 1) g12whost++; pthread_mutex_unlock(&g12wmu); }
     pthread_mutex_unlock(&r->mu); lock12(&g12wmu); w->pend = g12wpend = 1; pthread_mutex_unlock(&g12wmu); return w->tex; }
 static void unwide(t12 *r) { if (!r->nviews) return; pthread_mutex_lock(&g12wmu); for (tri12 **p = &g12w; *p;) { tri12 *w = *p; if (w->r != r) { p = &w->next; continue; } *p = w->next; if (r->heap != 1) g12whost--; bury(w->tex, 0); bury(w->to, 1); free(w); } pthread_mutex_unlock(&g12wmu); }
-static void bufview(slot *v, t12 *r, uint64_t first, uint32_t n, uint32_t stride, uint32_t fmt, int raw, int uav) {
+/* v: the descriptor to fill, to: the slot it is for */
+static void bufview(slot *v, slot *to, t12 *r, uint64_t first, uint32_t n, uint32_t stride, uint32_t fmt, int raw, int uav) {
     uint32_t el = stride ? stride : raw ? 4 : fmt ? fsize(fmt) : 4; if (!el) el = 4; uint64_t off = first * el, len = (uint64_t)n * el; if (off >= r->buf.length) { off = 0; len = 0; } else if (off + len > r->buf.length) len = r->buf.length - off; v->e[0] = r->va + off; v->e[2] = len & 0xffffffff; v->res = r;
     if (fmt >= 6 && fmt <= 8 && !raw && !stride && !uav && len >= 12) { MTLPixelFormat pf = fmt == 6 ? MTLPixelFormatRGBA32Float : fmt == 7 ? MTLPixelFormatRGBA32Uint : MTLPixelFormatRGBA32Sint; if (r->heap == 2 && r->buf.contents) v->near = near12_make(r, off, (uint32_t)(len / 12 * 12), 12, pf, fmt == 6 ? 0x3f800000 : 1); id<MTLTexture> tx = v->near ? g12n[v->near].tex : wideview(r, off, (uint32_t)(len / 12), fmt); if (tx) { MTLResourceID id_ = tx.gpuResourceID; memcpy(&v->e[1], &id_, 8); v->tex = tx; } v->e[2] |= 1ull << 63; return; }
     if (fmt && !raw && !stride && len) { fmtinfo q = fi(fmt, 0); if (q.pf == MTLPixelFormatInvalid) return; static _Atomic uint16_t als[1024]; uint64_t al = q.pf < 1024 ? als[q.pf] : 0; if (!al) { al = [g_dev minimumTextureBufferAlignmentForPixelFormat:q.pf]; if (al < 16) al = 16; if (q.pf < 1024) als[q.pf] = (uint16_t)al; }
         if (off & (al - 1) && !uav && len >= el) { id<MTLTexture> tx; if (r->heap == 2 && r->buf.contents) { v->near = near12_make(r, off, (uint32_t)(len / el * el), el, q.pf, 0); tx = v->near ? g12n[v->near].tex : nil; } else tx = wideview(r, off, (uint32_t)(len / el), fmt); if (tx) { MTLResourceID id_ = tx.gpuResourceID; memcpy(&v->e[1], &id_, 8); v->tex = tx; v->e[2] |= 1ull << 63; return; } }
         if (off & (al - 1)) once12("a typed view starts off a multiple of 16 bytes: its shader reads the elements before it"); uint64_t ao = off & ~(al - 1), pad = (off - ao) / el; uint64_t w = n + pad, mx = (r->buf.length - ao) / el; if (w > mx) w = mx; if (w > (256u << 20)) w = 256u << 20;
-        uint64_t k[3] = {ao, w, q.pf | (uint64_t)uav << 32}; lock12(&r->mu); void **at = view_at(r, k); id<MTLTexture> tx = *at; if (!tx) { MTLTextureDescriptor *td = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:q.pf width:w resourceOptions:r->buf.resourceOptions usage:MTLTextureUsageShaderRead | (uav ? MTLTextureUsageShaderWrite : 0)]; tx = [r->buf newTextureWithDescriptor:td offset:ao bytesPerRow:w * el]; if (tx) { *at = tx; r->nviews++; } } pthread_mutex_unlock(&r->mu);
+        MTLTextureDescriptor *td = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:q.pf width:w resourceOptions:r->buf.resourceOptions usage:MTLTextureUsageShaderRead | (uav ? MTLTextureUsageShaderWrite : 0)];
+        if (poolview(to, v, r->buf, td, ao, w * el)) { v->e[2] |= (pad & 0xff) << 32 | 1ull << 63; return; }
+        uint64_t k[3] = {ao, w, q.pf | (uint64_t)uav << 32}; lock12(&r->mu); void **at = view_at(r, k); id<MTLTexture> tx = *at; if (!tx) { tx = [r->buf newTextureWithDescriptor:td offset:ao bytesPerRow:w * el]; if (tx) { *at = tx; r->nviews++; } } pthread_mutex_unlock(&r->mu);
         if (tx) { MTLResourceID id_ = tx.gpuResourceID; memcpy(&v->e[1], &id_, 8); v->tex = tx; } v->e[2] |= (pad & 0xff) << 32 | 1ull << 63; } }
 static void settex(slot *v, id<MTLTexture> tx, float clamp) { if (!tx) return; MTLResourceID id_ = tx.gpuResourceID; v->e[0] = 0; memcpy(&v->e[1], &id_, 8); uint32_t c; memcpy(&c, &clamp, 4); v->e[2] = c; v->tex = tx; }
 M(ID3D12Device, CreateConstantBufferView, void, t12 *t, const uint64_t *d, slot *s) { slot v = {0}; if (d) { v.e[0] = d[0]; v.e[2] = (uint32_t)d[1]; } setslot(s, &v); }
 M(ID3D12Device, CreateShaderResourceView, void, t12 *t, t12 *r, const uint8_t *d, slot *s) { @autoreleasepool { slot v = {0}; v.kind = 1; uint32_t dim = d ? RD32(d, 4) : 0, f = d ? RD32(d, 0) : 0;
     if (!r) { static const uint8_t nt[12] = {0, 9, 0, 1, 0, 1, 0, 1, 2, 3, 4, 9}; uint32_t k = nt[dim < 12 ? dim : 0]; if (k < 9) settex(&v, g12null[k], 0); setslot(s, &v); return; }
-    if (r->buf) { if (d && dim == 1) bufview(&v, r, RD64(d, 16), RD32(d, 24), RD32(d, 28), f, RD32(d, 32) & 1, 0); else bufview(&v, r, 0, r->buf.length / 4, 4, 0, 0, 0); setslot(s, &v); return; }
+    if (r->buf) { if (d && dim == 1) bufview(&v, s, r, RD64(d, 16), RD32(d, 24), RD32(d, 28), f, RD32(d, 32) & 1, 0); else bufview(&v, s, r, 0, r->buf.length / 4, 4, 0, 0, 0); setslot(s, &v); return; }
     uint32_t mips = r->tex.mipmapLevelCount, arr = r->tex.arrayLength, m = 0, nm = mips, a = 0, na = arr; MTLTextureType ty = r->tex.textureType; float cl = 0; uint32_t sw = d ? RD32(d, 8) & 0xfff : 0x688; sw |= 0x1000;
     if (d) switch (dim) { case 2: case 4: m = RD32(d, 16); nm = RD32(d, 20); cl = *(float *)(d + (dim == 2 ? 24 : 28)); ty = MTLTextureType2D; na = 1; break; case 3: case 5: m = RD32(d, 16); nm = RD32(d, 20); a = RD32(d, 24); na = RD32(d, 28); cl = *(float *)(d + (dim == 3 ? 32 : 36)); ty = MTLTextureType2DArray; break; case 6: ty = MTLTextureType2DMultisample; nm = 1; na = 1; break; case 7: ty = MTLTextureType2DMultisampleArray; nm = 1; a = RD32(d, 16); na = RD32(d, 20); break;
         case 8: m = RD32(d, 16); nm = RD32(d, 20); cl = *(float *)(d + 24); na = 1; break; case 9: m = RD32(d, 16); nm = RD32(d, 20); cl = *(float *)(d + 24); ty = MTLTextureTypeCube; na = 6; break; case 10: m = RD32(d, 16); nm = RD32(d, 20); a = RD32(d, 24); na = RD32(d, 28) * 6; cl = *(float *)(d + 32); ty = MTLTextureTypeCubeArray; break; }
@@ -341,8 +369,8 @@ M(ID3D12Device, CreateShaderResourceView, void, t12 *t, t12 *r, const uint8_t *d
     settex(&v, view12(r, pf, ty, m, nm, a, na, sw), cl); setslot(s, &v); } }
 M(ID3D12Device, CreateUnorderedAccessView, void, t12 *t, t12 *r, t12 *ctr, const uint8_t *d, slot *s) { @autoreleasepool { slot v = {0}; v.kind = 2; uint32_t dim = d ? RD32(d, 4) : 0, f = d ? RD32(d, 0) : 0; v.fmt = f;
     if (!r) { if (dim >= 2 && dim < 9) settex(&v, g12null[dim == 8 ? 2 : dim == 3 || dim == 5 ? 1 : 0], 0); setslot(s, &v); return; }
-    if (r->buf) { if (d) bufview(&v, r, RD64(d, 8), RD32(d, 16), RD32(d, 20), f, RD32(d, 32) & 1, 1); else bufview(&v, r, 0, r->buf.length / 4, 4, 0, 0, 1);
-        if (ctr && ctr->buf) { slot c = {0}; uint64_t co = RD64(d, 24); bufview(&c, ctr, co / 4, 1, 0, 42, 0, 1); v.e[1] = c.e[1]; v.e[2] |= c.e[2] & (0xffull << 32); } v.count = v.e[2] & 0xffffffff; setslot(s, &v); return; }
+    if (r->buf) { if (d) bufview(&v, s, r, RD64(d, 8), RD32(d, 16), RD32(d, 20), f, RD32(d, 32) & 1, 1); else bufview(&v, s, r, 0, r->buf.length / 4, 4, 0, 0, 1);
+        if (ctr && ctr->buf) { slot c = {0}; uint64_t co = RD64(d, 24); bufview(&c, s, ctr, co / 4, 1, 0, 42, 0, 1); v.e[1] = c.e[1]; v.own = c.own; v.e[2] |= c.e[2] & (0xffull << 32); } v.count = v.e[2] & 0xffffffff; setslot(s, &v); return; }
     uint32_t m = 0, a = 0, na = r->tex.arrayLength; MTLTextureType ty = r->tex.textureType; if (d) { m = RD32(d, 8); if (dim == 2 || dim == 4) { ty = MTLTextureType2D; na = 1; } if (dim == 3 || dim == 5) { ty = MTLTextureType2DArray; a = RD32(d, 12); na = RD32(d, 16); if (na == ~0u) na = r->tex.arrayLength - a; } } if (ty == MTLTextureType3D) na = 1; v.res = r; v.level = m; v.slice = a; v.count = na; settex(&v, view12(r, vpf(r, f), ty, m, 1, a, na, 0x1688), 0); setslot(s, &v); } }
 M(ID3D12Device, CreateRenderTargetView, void, t12 *t, t12 *r, const uint8_t *d, slot *s) { @autoreleasepool { slot v = {0}; v.kind = 3; if (!r || !r->tex) { v.fmt = d ? RD32(d, 0) : 0; setslot(s, &v); return; } uint32_t dim = d ? RD32(d, 4) : 0; v.fmt = d && RD32(d, 0) ? RD32(d, 0) : RD32(r->desc, 32); v.count = r->tex.textureType == MTLTextureType3D ? r->tex.depth : r->tex.arrayLength; if (d) switch (dim) { case 2: case 4: v.level = RD32(d, 8); v.count = 1; break; case 3: case 5: case 8: v.level = RD32(d, 8); v.slice = RD32(d, 12); v.count = RD32(d, 16); break; case 7: v.slice = RD32(d, 8); v.count = RD32(d, 12); break; }
     uint32_t mx = r->tex.textureType == MTLTextureType3D ? mipd(r->tex.depth, v.level) : r->tex.arrayLength; if (v.count == ~0u || v.slice + v.count > mx) v.count = mx - v.slice; v.res = r; v.tex = view12(r, vpf(r, v.fmt), r->tex.textureType, 0, r->tex.mipmapLevelCount, 0, r->tex.arrayLength, 0x1688); setslot(s, &v); } }
