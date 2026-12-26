@@ -78,20 +78,22 @@ final class LauncherModel {
 
     /// Replaces the game's saves with those of a folder the user chose, and says where the former ones are.
     func importSaves(from choice: Result<URL, any Error>) {
-        guard let saves else { return }
+        guard let path = game.saves, let saves else { return }
         do {
             let chosen = try choice.get()
             let opened = chosen.startAccessingSecurityScopedResource()
             defer { if opened { chosen.stopAccessingSecurityScopedResource() } }
-            guard let source = GameFolder.savesToImport(in: chosen, named: saves.lastPathComponent) else {
-                problem = texts.noSaves(in: chosen.lastPathComponent, expected: saves.lastPathComponent)
+            guard let (source, place) = folder.savesToImport(in: chosen, saves: path, saveFiles: game.saveFiles) else {
+                problem = texts.noSaves(in: chosen.lastPathComponent)
                 return
             }
-            guard source.resolvingSymlinksInPath().path != saves.resolvingSymlinksInPath().path else {
+            guard source.resolvingSymlinksInPath().path != place.resolvingSymlinksInPath().path else {
                 problem = texts.alreadyTheSaves
                 return
             }
-            notice = texts.imported(former: try folder.importSaves(from: source, to: saves)?.path)
+            // kept from the saves' own folder down, so that the folder it is kept in can be imported in turn
+            let inside = place.pathComponents.dropFirst(saves.pathComponents.count - 1).joined(separator: "/")
+            notice = texts.imported(former: try folder.importSaves(from: source, to: place, named: inside)?.path)
         } catch {
             problem = texts.notImported(error.localizedDescription)
         }

@@ -18,7 +18,9 @@ An option:
   needs       only for a program that names this library, itself or in a DLL beside it
   label, help, warning (shown below warn_below), advanced: for the launcher, in English and French
 In game.json, "programs" names the programs an option is for (all of the description's when absent), and an option with
-the id of a general one only says what is different."""
+the id of a general one only says what is different.
+"saves" is the folder of the saves, below the program's data; a program's "save_files", where its save files are in it
+(folders, then *.extension): the launcher then knows a copy of any of these folders when the user imports one."""
 import json, os, re, struct, sys
 H = os.path.dirname(os.path.abspath(__file__))
 LANGS = ('en', 'fr')
@@ -63,7 +65,7 @@ def find(folder, exe):
     d = g = None; r = {'program': name}
     for d2, g2 in descriptions():
         p = g2['programs'].get(name)
-        if p and (p['contains'].encode('utf-16le') in b or p['contains'].encode() in b): d, g = d2, g2; r.update(title=p['title'], saves=g['saves']); break
+        if p and (p['contains'].encode('utf-16le') in b or p['contains'].encode() in b): d, g = d2, g2; r.update(title=p['title'], saves=g['saves'], **{k: p[k] for k in ('save_files',) if k in p}); break
     folder = os.path.dirname(os.path.join(folder, exe)); exe = os.path.basename(exe)
     opts = [o for o in merged(d, g, name) if o.get('bits', kind[0]) == kind[0] and ('needs' not in o or names_library(folder, exe, o['needs']))]
     r['options'] = [{k: v for k, v in o.items() if k not in ('source', 'bits', 'needs')} for o in opts]; r['sources'] = [o['source'] for o in opts if 'source' in o]
@@ -122,6 +124,7 @@ def problems(d, g):
     if len(own) != len(set(own)): bad.append('the same id twice')
     for n, p in g['programs'].items():
         if n != n.lower() or not p.get('title') or not p.get('contains'): bad.append(f'{n}: lower case, a title and a text to know it by')
+        if 'save_files' in p and ('..' in p['save_files'] or not re.fullmatch(r'([^/*]+/)+\*\.[^/*.]+', p['save_files'])): bad.append(f'{n}: save_files is folders, then *.extension')
         bad += wrong_options(merged(d, g, n))
     if not g.get('saves') or g['saves'].startswith('/') or '..' in g['saves']: bad.append('saves: a folder below the program\'s data')
     for o in g['options']:
@@ -140,6 +143,7 @@ def selftest():
     for d, g in descriptions():
         p = problems(d, g); ok(not p, f'{os.path.basename(d)}: the description is whole {p or ""}')
         for what, change in (('a missing translation', lambda x: x['options'][0]['help'].pop('fr')), ('a default out of bounds', lambda x: x['options'][0].update(default=1)),
+                             ('save files without a folder', lambda x: x['programs'][min(x['programs'])].update(save_files='*.save')),
                              ('an unknown program', lambda x: x['options'][0].update(programs=['no.exe'])), ('a missing source', lambda x: x['options'][0].update(source='no.c')),
                              ('the same id twice', lambda x: x['options'].append(x['options'][0]))):
             b = copy.deepcopy(g); change(b); ok(problems(d, b), f'{os.path.basename(d)}: {what} is seen')

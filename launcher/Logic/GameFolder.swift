@@ -37,27 +37,52 @@ struct GameFolder: Equatable {
         try Data(file.text(options: options).utf8).write(to: optionsFile, options: .atomic)
     }
 
-    /// The saves in a folder the user chose: the folder itself or one directly in it, when it has the name the game gives
-    /// it and holds a file. Hidden files do not count: the Finder leaves some in empty folders.
-    static func savesToImport(in chosen: URL, named name: String) -> URL? {
-        let candidates = [chosen.lastPathComponent == name ? chosen : nil, chosen.appending(path: name, directoryHint: .isDirectory)]
-        return candidates.compactMap(\.self).first { folder in
-            let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey], options: .skipsHiddenFiles)
-            return files?.contains { ($0 as? URL).flatMap { try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile } == true } ?? false
+    /// What to import from a folder the user chose, and the place it goes to; nil when it holds no saves of the game.
+    ///
+    /// The saves are at the end of a chain of folders, such as `AppData/Game/users/1/saves`, and the user may have copied
+    /// any of them. `saveFiles` lets the launcher know which by what is in it, whatever its name is now. A folder above the
+    /// saves gives only them; one in the saves goes to its own place there.
+    func savesToImport(in chosen: URL, saves path: String, saveFiles: String?) -> (source: URL, place: URL)? {
+        let top = path.split(separator: "/").map(String.init)
+        if let saveFiles, let pattern = saveFiles.split(separator: "/").last, pattern.hasPrefix("*.") {
+            let chain = top + saveFiles.split(separator: "/").dropLast().map(String.init)
+            let suffix = pattern.dropFirst()
+            for level in 0...chain.count where Self.holdsFile(ending: suffix, directlyIn: Self.folder(chain[level...], in: chosen)) {
+                guard level > top.count else { return (Self.folder(top[level...], in: chosen), saves(path)) }
+                return (chosen, Self.folder(chain[top.count..<level], in: saves(path)))
+            }
         }
+        guard let name = top.last else { return nil }
+        let candidates = [chosen.lastPathComponent == name ? chosen : nil, Self.folder([name], in: chosen)]
+        return candidates.compactMap(\.self).first(where: Self.holdsFile).map { ($0, saves(path)) }
     }
 
-    /// Puts a copy of `source` in the place of `saves`. The former saves are moved to a new folder beside `data`, which is
-    /// returned (nil when there were none). They only leave their place once the copy is complete.
-    func importSaves(from source: URL, to saves: URL, date: Date = .now, timeZone: TimeZone = .current) throws -> URL? {
+    private static func folder(_ names: some Sequence<String>, in parent: URL) -> URL {
+        names.reduce(parent) { $0.appending(path: $1, directoryHint: .isDirectory) }
+    }
+
+    private static func holdsFile(ending suffix: Substring, directlyIn folder: URL) -> Bool {
+        let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+        return files?.contains { $0.lastPathComponent.hasSuffix(suffix) } ?? false
+    }
+
+    /// Hidden files do not count: the Finder leaves some in empty folders.
+    private static func holdsFile(_ folder: URL) -> Bool {
+        let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey], options: .skipsHiddenFiles)
+        return files?.contains { ($0 as? URL).flatMap { try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile } == true } ?? false
+    }
+
+    /// Puts a copy of `source` in the place of `place`, a folder of the program's data. What was there is moved to a new folder beside `data`, which is
+    /// returned (nil when there was nothing), under the same folders. It only leaves its place once the copy is complete.
+    func importSaves(from source: URL, to place: URL, named path: String, date: Date = .now, timeZone: TimeZone = .current) throws -> URL? {
         let files = FileManager.default
-        let parent = saves.deletingLastPathComponent()
+        let parent = place.deletingLastPathComponent()
         try files.createDirectory(at: parent, withIntermediateDirectories: true)
         let incoming = parent.appending(path: ".import-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? files.removeItem(at: incoming) }
         try files.copyItem(at: source, to: incoming)
-        guard files.fileExists(atPath: saves.path) else {
-            try files.moveItem(at: incoming, to: saves)
+        guard files.fileExists(atPath: place.path) else {
+            try files.moveItem(at: incoming, to: place)
             return nil
         }
         let time = date.formatted(Date.VerbatimFormatStyle(
@@ -65,17 +90,18 @@ struct GameFolder: Equatable {
             timeZone: timeZone, calendar: Calendar(identifier: .gregorian)))
         let aside = root.appending(path: "Saves before import \(time)", directoryHint: .isDirectory)
         try files.createDirectory(at: aside, withIntermediateDirectories: false)
-        let former = aside.appending(path: saves.lastPathComponent, directoryHint: .isDirectory)
+        let former = aside.appending(path: path, directoryHint: .isDirectory)
         do {
-            try files.moveItem(at: saves, to: former)
+            try files.createDirectory(at: former.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try files.moveItem(at: place, to: former)
         } catch {
             try? files.removeItem(at: aside)
             throw error
         }
         do {
-            try files.moveItem(at: incoming, to: saves)
+            try files.moveItem(at: incoming, to: place)
         } catch {
-            try files.moveItem(at: former, to: saves)
+            try files.moveItem(at: former, to: place)
             try? files.removeItem(at: aside)
             throw error
         }

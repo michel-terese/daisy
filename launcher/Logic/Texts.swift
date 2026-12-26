@@ -33,9 +33,9 @@ struct Texts {
     func notStarted(_ reason: String) -> String { pick("The game could not be started: \(reason)", "Le jeu n’a pas pu être lancé : \(reason)") }
     func notOpened(_ reason: String) -> String { pick("It could not be opened: \(reason)", "L’ouverture a échoué : \(reason)") }
     func notImported(_ reason: String) -> String { pick("The saves could not be imported: \(reason)", "Les sauvegardes n’ont pas pu être importées : \(reason)") }
-    func noSaves(in chosen: String, expected: String) -> String {
-        pick("“\(chosen)” holds no saves of this game. Choose the folder “\(expected)”, or the one that contains it. Nothing was changed.",
-             "« \(chosen) » ne contient pas de sauvegardes de ce jeu. Choisissez le dossier « \(expected) », ou celui qui le contient. Rien n’a été modifié.")
+    func noSaves(in chosen: String) -> String {
+        pick("“\(chosen)” holds no saves of this game. Choose a copy of the folder that Show Saves opens, or of a folder in it. Nothing was changed.",
+             "« \(chosen) » ne contient pas de sauvegardes de ce jeu. Choisissez une copie du dossier qu’ouvre « Afficher les sauvegardes », ou d’un dossier qu’il contient. Rien n’a été modifié.")
     }
     func imported(former: String?) -> String {
         guard let former else { return pick("The game will use them.", "Le jeu les utilisera.") }
