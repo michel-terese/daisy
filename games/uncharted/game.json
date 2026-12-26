@@ -15,6 +15,13 @@
                    "fr": "Sous 12 cœurs, les scènes chargées peuvent passer sous 60 images par seconde." }
     },
     {
+      "id": "logos", "type": "switch", "variables": ["W64_ARGS"],
+      "on": "skiplogos", "off": null, "default": true,
+      "label": { "en": "Skip the logos", "fr": "Passer les logos" },
+      "help": { "en": "The game opens without its logo videos.",
+                "fr": "Le jeu s’ouvre sans ses vidéos de logos." }
+    },
+    {
       "id": "loading", "type": "switch", "programs": ["u4.exe"], "source": "u4charge.c", "variables": ["U4_CHARGE"],
       "on": "1", "off": "0", "default": true,
       "label": { "en": "Shorter loading times", "fr": "Chargements plus courts" },
