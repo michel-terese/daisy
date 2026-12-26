@@ -16,11 +16,19 @@ struct LauncherApp: App {
         Window(model?.game.title ?? "DAISY", id: "launcher") {
             if let model {
                 LauncherView(model: model)
+                    .task { comeToFront() }
             } else {
                 ContentUnavailableView(Texts(language: .preferred()).noDescription, systemImage: "exclamationmark.triangle")
                     .frame(minWidth: 420, minHeight: 240)
             }
         }
         .windowResizability(.contentSize)
+    }
+
+    /// macOS opens the window of an app started from a Terminal beneath the Terminal's own, where nothing tells that
+    /// the game waits for a click. Activation alone is only a request, which macOS may refuse.
+    private func comeToFront() {
+        NSApplication.shared.activate()
+        for window in NSApplication.shared.windows where window.canBecomeMain { window.orderFrontRegardless() }
     }
 }

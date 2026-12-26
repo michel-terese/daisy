@@ -49,6 +49,7 @@ static void launch(const char *mac, const char *file) {
     snprintf(p, sizeof p, "%slauncher", mac); if (access(p, X_OK)) return;
     if (sysctlbyname("kern.osproductversion", ver, &z, 0, 0) || atoi(ver) < 14) return;   /* what the launcher is built for */
     if (!e && said(file, "launcher", v, sizeof v) && !strcmp(v, "off") && !(CGEventSourceFlagsState(kCGEventSourceStateCombinedSessionState) & kCGEventFlagMaskAlternate)) return;
+    fprintf(stderr, "options: the launcher's window opens, its Play button starts the program (DAISY_LAUNCHER=0 does without it)\n");
     char *av[] = {p, 0}; posix_spawnattr_t at; posix_spawnattr_init(&at); posix_spawnattr_setflags(&at, POSIX_SPAWN_SETEXEC);
     int r = posix_spawn(0, p, 0, &at, av, environ); fprintf(stderr, "options: the launcher did not start (%s)\n", strerror(r)); }
 void daisy_launcher(void) { char d[2048], m[2100], f[2200]; if (!folder(d, sizeof d, m, sizeof m)) return; snprintf(f, sizeof f, "%s/options.txt", d); launch(m, f); }
