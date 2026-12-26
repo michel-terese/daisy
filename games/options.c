@@ -66,4 +66,5 @@ void daisy_options(void) {
             const char *e = getenv(o->vars[k]);
             if (e) fprintf(stderr, "options: %s: %s=%s, from the environment\n", o->id, o->vars[k], e);
             else { if (x) setenv(o->vars[k], x, 1); fprintf(stderr, "options: %s: %s%s%s, %s\n", o->id, o->vars[k], x ? "=" : " not set", x ? x : "", how); } } }
+    if (words[0]) setenv("W64_WORDS", words, 1);   /* for w64/process.c */
     for (int i = 0; starts[i]; i++) starts[i](); }

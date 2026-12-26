@@ -26,14 +26,14 @@ if __name__ == '__main__':
     def variables(r): return dict(l.split('=', 1) for l in r.stdout.splitlines() if '=' in l)
     if os.path.exists(f): os.unlink(f)
     v = variables(game()); c = str(min(12, n))
-    ok(v == {'DAISY_CPUS': c, 'PE2_MAX_FPS': '-', 'W64_ARGS': 'skiplogos', 'U4_CHARGE': '1', 'U4_GALAXY': '1', 'W64_GPUSERIAL': '-', 'W64_MISSING': '-', 'W64_EXC': '-', 'W64_TRACE': '-', 'PE2_TRACE': '-', 'told': c}, 'without a file: the defaults', v)
+    ok(v == {'DAISY_CPUS': c, 'PE2_MAX_FPS': '-', 'W64_ARGS': 'skiplogos', 'U4_CHARGE': '1', 'U4_GALAXY': '1', 'W64_GPUSERIAL': '-', 'W64_MISSING': '-', 'W64_EXC': '-', 'W64_TRACE': '-', 'PE2_TRACE': '-', 'W64_WORDS': 'skipcompatchecks', 'told': c}, 'without a file: the defaults', v)
     for t in ('cores=8\nfps=60\nloading=off\ngalaxy=off\ngpu=off\nlog=on\n', 'cores=1\nfps=10\n', 'cores=500\nfps=500\n', 'cores=game\nfps=game\ngpu=no\n', 'fps=0\ncores=0\n', 'fps=\ncores=-8\nloading=1\n',
               'fps=60 \ncores= 8\n', 'fps=+60\ncores=0x8\n', 'fps=40\nfps=50\nother=3\nfpsx=70\n= \n\n', 'fps=60\r\ncores=6\r\n', 'fps=99999999999999999999\n'):
         open(f, 'w', newline='').write(t); v = variables(game()); r = dict(l.split('=', 1) for l in subprocess.run([w + '/logic', w + '/game.json', '--read', f, str(n)], capture_output=True, text=True).stdout.splitlines())
         want = {}
         for o in g['options']:
             for x in o['variables']: y = {'on': o.get('on'), 'off': o.get('off'), 'game': None}.get(r[o['id']], r[o['id']]); want[x] = '-' if y is None else y
-        want['PE2_TRACE'] = '-'; want['told'] = want['DAISY_CPUS']
+        want['PE2_TRACE'] = '-'; want['W64_WORDS'] = g['arguments'] or '-'; want['told'] = want['DAISY_CPUS']
         ok(v == want, f'the game and the launcher read {t!r} alike', f'{v} {want}')
     open(f, 'w').write('cores=8\nfps=60\n'); r = game(DAISY_CPUS='10', PE2_MAX_FPS='0'); v = variables(r)
     ok(v['DAISY_CPUS'] == '10' and v['PE2_MAX_FPS'] == '0' and 'DAISY_CPUS=10, from the environment' in r.stderr, 'a variable already set wins', r.stderr)

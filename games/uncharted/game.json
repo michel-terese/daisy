@@ -1,9 +1,9 @@
 {
   "programs": {
     "u4.exe": { "title": "UNCHARTED 4: A Thief’s End", "contains": "Uncharted™: Legacy of Thieves Collection",
-                "save_files": "users/1/Uncharted4/saves/*.save" },
+                "save_files": "users/1/Uncharted4/saves/*.save", "arguments": "skipcompatchecks" },
     "tll.exe": { "title": "UNCHARTED: The Lost Legacy", "contains": "Uncharted™: Legacy of Thieves Collection",
-                 "save_files": "users/1/TheLostLegacy/saves/*.save" }
+                 "save_files": "users/1/TheLostLegacy/saves/*.save", "arguments": "skipcompatchecks" }
   },
   "saves": "AppData/Uncharted Legacy of Thieves Collection",
   "options": [

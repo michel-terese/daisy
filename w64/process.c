@@ -73,7 +73,15 @@ K(CreateProcessW, int, const uint16_t *a, uint16_t *c, void *pa, void *ta, int i
    others a backslash counts only before a quote. */
 static char *g_line;
 const char *w64_given_cmdline(void) { return g_line; }
-void w64_given(int *argc, char ***argv) {
+/* the words a program always gets (games/games.py, "arguments"), after those it was started with; one it has already is not said twice */
+static void words(int *argc, char ***argv) {
+    const char *e = getenv("W64_WORDS"); if (!e || !*e) return;
+    char *c = strdup(e), *s, **v = calloc(*argc + strlen(e) + 2, sizeof *v); int n = *argc; memcpy(v, *argv, n * sizeof *v);
+    for (char *t = strtok_r(c, " ", &s); t; t = strtok_r(0, " ", &s)) {
+        int i = 1; while (i < n && strcmp(v[i], t)) i++; if (i < n) continue;
+        v[n++] = t; if (g_line) { char *l; asprintf(&l, "%s %s", g_line, t); free(g_line); g_line = l; } }
+    *argc = n; *argv = v; unsetenv("W64_WORDS"); }
+static void given(int *argc, char ***argv) {
     const char *l = getenv("W64_CMDLINE"), *d = getenv("W64_CWD"); if (!l) return;
     g_line = strdup(l); char *o = malloc(strlen(l) + 2), **v = calloc(strlen(l) / 2 + 3, sizeof *v); const char *p = l; int n = 0, q = 0;
     v[n++] = o; for (; *p && (q || (*p != ' ' && *p != '\t')); p++) if (*p == '"') q = !q; else *o++ = *p;
@@ -91,3 +99,4 @@ void w64_given(int *argc, char ***argv) {
     *argc = n; *argv = v;
     if (d && *d) { WINAPI64 int (*cd)(const char *) = w64_native_fn("KERNEL32.dll", "SetCurrentDirectoryA"); if (cd) cd(d); }
     unsetenv("W64_CMDLINE"); unsetenv("W64_CWD"); }
+void w64_given(int *argc, char ***argv) { given(argc, argv); words(argc, argv); }
