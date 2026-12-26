@@ -3,7 +3,6 @@ import UniformTypeIdentifiers
 
 struct LauncherView: View {
     @Bindable var model: LauncherModel
-    @Environment(\.openURL) private var openURL
     @State private var showsAdvanced = false
     @State private var choosesFolder = false
 
@@ -59,12 +58,23 @@ struct LauncherView: View {
         }
     }
 
-    private func openLog() { openURL(model.folder.log) }
+    private func openLog() { open(model.folder.log) }
     private func openSaves() {
-        if let saves = model.saves { openURL(saves) }
+        if let saves = model.saves { open(saves) }
     }
     private func chooseFolder() { choosesFolder = true }
     private func copySaves(_ destination: Result<URL, any Error>) {
-        if let copy = model.copySaves(to: destination) { openURL(copy) }
+        if let copy = model.copySaves(to: destination) { open(copy) }
+    }
+
+    /// SwiftUI's `openURL` does nothing here, and does not say so: the system is asked directly.
+    private func open(_ url: URL) {
+        Task {
+            do {
+                _ = try await NSWorkspace.shared.open(url, configuration: NSWorkspace.OpenConfiguration())
+            } catch {
+                model.problem = texts.notOpened(error.localizedDescription)
+            }
+        }
     }
 }

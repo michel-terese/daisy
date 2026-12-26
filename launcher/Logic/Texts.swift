@@ -29,5 +29,6 @@ struct Texts {
     }
     func notWritten(_ reason: String) -> String { pick("The choices could not be saved: \(reason)", "Les choix n’ont pas pu être enregistrés : \(reason)") }
     func notStarted(_ reason: String) -> String { pick("The game could not be started: \(reason)", "Le jeu n’a pas pu être lancé : \(reason)") }
+    func notOpened(_ reason: String) -> String { pick("It could not be opened: \(reason)", "L’ouverture a échoué : \(reason)") }
     func notCopied(_ reason: String) -> String { pick("The saves could not be copied: \(reason)", "Les sauvegardes n’ont pas pu être copiées : \(reason)") }
 }
