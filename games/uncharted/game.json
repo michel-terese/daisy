@@ -5,6 +5,7 @@
     "tll.exe": { "title": "UNCHARTED: The Lost Legacy", "contains": "Uncharted™: Legacy of Thieves Collection",
                  "save_files": "users/1/TheLostLegacy/saves/*.save", "arguments": "skipcompatchecks" }
   },
+  "macos": "26.0",
   "saves": "AppData/Uncharted Legacy of Thieves Collection",
   "options": [
     {

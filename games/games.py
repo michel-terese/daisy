@@ -21,6 +21,7 @@ In game.json, "programs" names the programs an option is for (all of the descrip
 the id of a general one only says what is different.
 "saves" is the folder of the saves, below the program's data; a program's "save_files", where its save files are in it
 (folders, then *.extension): the launcher then knows a copy of any of these folders when the user imports one.
+"macos" is the first macOS the game may run on, when it needs more than DAISY does: older ones refuse to open the app.
 A 64-bit program's "arguments" are words it always gets on its command line, whoever starts it and whatever the options."""
 import json, os, re, struct, sys
 H = os.path.dirname(os.path.abspath(__file__))
@@ -66,7 +67,7 @@ def find(folder, exe):
     d = g = None; r = {'program': name}
     for d2, g2 in descriptions():
         p = g2['programs'].get(name)
-        if p and (p['contains'].encode('utf-16le') in b or p['contains'].encode() in b): d, g = d2, g2; r.update(title=p['title'], saves=g['saves'], arguments=p.get('arguments', ''), **{k: p[k] for k in ('save_files',) if k in p}); break
+        if p and (p['contains'].encode('utf-16le') in b or p['contains'].encode() in b): d, g = d2, g2; r.update(title=p['title'], saves=g['saves'], arguments=p.get('arguments', ''), macos=g.get('macos', ''), **{k: p[k] for k in ('save_files',) if k in p}); break
     folder = os.path.dirname(os.path.join(folder, exe)); exe = os.path.basename(exe)
     opts = [o for o in merged(d, g, name) if o.get('bits', kind[0]) == kind[0] and ('needs' not in o or names_library(folder, exe, o['needs']))]
     r['options'] = [{k: v for k, v in o.items() if k not in ('source', 'bits', 'needs')} for o in opts]; r['sources'] = [o['source'] for o in opts if 'source' in o]
@@ -85,7 +86,7 @@ def table(g):
     st = [os.path.splitext(os.path.basename(x))[0] + '_start' for x in g['sources']]
     return (words + 'static const option options[] = {\n' + rows + '};\n' + ''.join(f'void {x}(void);\n' for x in st)
             + 'static void (*const starts[])(void) = {' + ''.join(x + ', ' for x in st) + '0};\n')
-def app_json(g): return json.dumps({k: v for k, v in g.items() if k not in ('sources', 'arguments')}, ensure_ascii=False, indent=1)
+def app_json(g): return json.dumps({k: v for k, v in g.items() if k not in ('sources', 'arguments', 'macos')}, ensure_ascii=False, indent=1)
 def add(g, src, res):
     """put what a program (find) needs in its sources and in the app's resources; the names of the files to compile"""
     files = [('options.c', H + '/options.c')] + [(os.path.basename(x), x) for x in g['sources']]
@@ -129,6 +130,7 @@ def problems(d, g):
         if 'save_files' in p and ('..' in p['save_files'] or not re.fullmatch(r'([^/*]+/)+\*\.[^/*.]+', p['save_files'])): bad.append(f'{n}: save_files is folders, then *.extension')
         if not re.fullmatch(r'[\w-]*( [\w-]+)*', p.get('arguments', '')): bad.append(f'{n}: arguments are words, with a space between two')
         bad += wrong_options(merged(d, g, n))
+    if 'macos' in g and not re.fullmatch(r'\d+\.\d+', str(g['macos'])): bad.append('macos: a version, as 26.0')
     if not g.get('saves') or g['saves'].startswith('/') or '..' in g['saves']: bad.append('saves: a folder below the program\'s data')
     for o in g['options']:
         if set(o.get('programs', [])) - set(g['programs']): bad.append(f'{o.get("id")}: a program the description does not have')
@@ -148,6 +150,7 @@ def selftest():
         for what, change in (('a missing translation', lambda x: x['options'][0]['help'].pop('fr')), ('a default out of bounds', lambda x: x['options'][0].update(default=1)),
                              ('save files without a folder', lambda x: x['programs'][min(x['programs'])].update(save_files='*.save')),
                              ('arguments that are not words', lambda x: x['programs'][min(x['programs'])].update(arguments='a "b')),
+                             ('a macOS that is not a version', lambda x: x.update(macos='Tahoe')),
                              ('an unknown program', lambda x: x['options'][0].update(programs=['no.exe'])), ('a missing source', lambda x: x['options'][0].update(source='no.c')),
                              ('the same id twice', lambda x: x['options'].append(x['options'][0]))):
             b = copy.deepcopy(g); change(b); ok(problems(d, b), f'{os.path.basename(d)}: {what} is seen')
