@@ -1,5 +1,5 @@
-/* For the Galaxy64.dll of UNCHARTED 4 (u4.exe 1.4.21058) alone: no long wait for an absent GOG Galaxy. U4_GALAXY=0 leaves
-   the game as it is.
+/* For the Galaxy64.dll of UNCHARTED: Legacy of Thieves Collection (u4.exe and tll.exe 1.4.21058) alone: no long
+   wait for an absent GOG Galaxy. U4_GALAXY=0 leaves the game as it is.
    At its start the game asks Galaxy to sign in and waits for the answer. Galaxy looks for its client on 127.0.0.1:9977 and gives
    up after 15 s. When nothing listens there, the step that asks the client is given 1 s instead, with Galaxy's own function for
    that ("timeout was reset to %f s"); it then fails as it always does. A client that listens keeps the 15 s and can sign in. */

@@ -2,7 +2,8 @@
   "programs": {
     "u4.exe": { "title": "UNCHARTED 4: A Thief’s End", "contains": "Uncharted™: Legacy of Thieves Collection",
                 "save_files": "users/1/Uncharted4/saves/*.save" },
-    "tll.exe": { "title": "UNCHARTED: The Lost Legacy", "contains": "Uncharted™: Legacy of Thieves Collection" }
+    "tll.exe": { "title": "UNCHARTED: The Lost Legacy", "contains": "Uncharted™: Legacy of Thieves Collection",
+                 "save_files": "users/1/TheLostLegacy/saves/*.save" }
   },
   "saves": "AppData/Uncharted Legacy of Thieves Collection",
   "options": [
@@ -29,7 +30,7 @@
                 "fr": "Supprime une attente d’environ 5 secondes à la fin d’un chargement." }
     },
     {
-      "id": "galaxy", "type": "switch", "programs": ["u4.exe"], "source": "u4galaxy.c", "variables": ["U4_GALAXY"],
+      "id": "galaxy", "type": "switch", "source": "u4galaxy.c", "variables": ["U4_GALAXY"],
       "on": "1", "off": "0", "default": true,
       "label": { "en": "Do not wait for GOG Galaxy", "fr": "Ne pas attendre GOG Galaxy" },
       "help": { "en": "When GOG Galaxy is not running, the game starts about 14 seconds sooner.",
