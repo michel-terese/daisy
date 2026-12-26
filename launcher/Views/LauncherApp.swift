@@ -9,11 +9,12 @@ struct LauncherApp: App {
         let account = getpwuid(getuid()).map { URL(filePath: String(cString: $0.pointee.pw_dir)) } ?? URL.homeDirectory
         let folder = GameFolder(app: app, executableName: name, home: account, containerHome: URL.homeDirectory)
         let game = try? GameDescription.load(from: app.appending(path: "Contents/Resources/daisy-game.json"))
-        _model = State(initialValue: game.map { LauncherModel(game: $0, folder: folder) })
+        let title = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? name
+        _model = State(initialValue: game.map { LauncherModel(game: $0, name: title, folder: folder) })
     }
 
     var body: some Scene {
-        Window(model?.game.title ?? "DAISY", id: "launcher") {
+        Window(model?.title ?? "DAISY", id: "launcher") {
             if let model {
                 LauncherView(model: model)
                     .task { comeToFront() }

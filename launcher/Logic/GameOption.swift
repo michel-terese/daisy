@@ -43,7 +43,11 @@ struct GameOption: Decodable, Identifiable, Equatable {
         kind = .integer(range: least...most,
                         unlimited: try values.decodeIfPresent(Bool.self, forKey: .unlimited) ?? false,
                         warnBelow: try values.decodeIfPresent(Int.self, forKey: .warnBelow))
-        defaultValue = (try? values.decode(Int.self, forKey: .defaultValue)).map { .number(Swift.min($0, most)) } ?? .game
+        if let number = try? values.decode(Int.self, forKey: .defaultValue) {
+            defaultValue = .number(Swift.min(number, most))
+        } else {
+            defaultValue = try values.decode(String.self, forKey: .defaultValue) == "cpus" ? .number(most) : .game
+        }
     }
 
     /// The value a text of options.txt stands for, brought within bounds; nil when it is not a value of this option.

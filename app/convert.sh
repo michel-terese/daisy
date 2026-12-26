@@ -948,6 +948,7 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
         mkdir -p "$B/$n.app/Contents/MacOS"; cp "$O32/$x" "$B/$n.app/Contents/MacOS/$n"
         printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><false/></dict></plist>' "$(xesc "$n")" "$(xesc "$n")" "$(xesc "$n")" > "$B/$n.app/Contents/Info.plist"
         mkdir -p "$B/$n.app/Contents/Resources"
+        [ -f "$O32/options/daisy-game.json" ] && { cp "$O32/options/daisy-game.json" "$B/$n.app/Contents/Resources/" || { echo "FAILED: could not add the program's options"; exit 1; }; }
         # the other programs it starts (Chessmaster's chess engine, TheKing350.exe) are converted too, with only the
         # libraries they use themselves, and go beside it: the runtime looks for them there (runtime/k32_core.c
         # start_process). One that does not convert is left out, and the program is told it could not be started.
@@ -1013,7 +1014,7 @@ if [ "$bits" = 64 ] && grep -qail 'd3d12\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][l
         && codesign -s - -f "$H12/conv12" >/dev/null 2>&1 && codesign -s - -f "$F12/libmetalirconverter.dylib" >/dev/null 2>&1 \
         || { echo "FAILED: could not add the Direct3D 12 shader converter"; exit 1; }
 fi
-# a program DAISY knows has options (games/, put in the app by daisy64.py): the launcher that shows them, built with DAISY.
+# a Windows program with a window has options (games/): the launcher that shows them, built with DAISY.
 # The app still starts as the program, which gives its place to the launcher first (games/options.c). Its panels follow
 # the user's language, although the app has no translations of its own
 if [ -f "$B/$n.app/Contents/Resources/daisy-game.json" ]; then

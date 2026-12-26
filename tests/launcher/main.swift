@@ -13,6 +13,17 @@ if arguments.count == 5, arguments[2] == "--read" {
     exit(0)
 }
 
+// main <daisy-game.json> --general                        the general options, which name no title and no saves
+if arguments.count == 3, arguments[2] == "--general" {
+    let game = try GameDescription.load(from: description, processorCount: 10)
+    let place = GameFolder(app: URL(filePath: "/nowhere/x.app"), executableName: "x", home: URL(filePath: "/a"), containerHome: URL(filePath: "/c"))
+    let model = LauncherModel(game: game, name: "An app", folder: place, environment: [:]) { _ in 0 }
+    let cores = game.options.first { $0.id == "cores" }
+    let passed = model.title == "An app" && model.saves == nil && !model.hasSaves && model.copySaves(to: .success(URL(filePath: "/tmp"))) == nil
+        && cores?.defaultValue == .number(10) && cores?.value(from: "1") == .number(1) && model.hasDefaults && model.advancedOptions.map(\.id) == ["log"]
+    exit(passed ? 0 : 1)
+}
+
 var failed = 0
 func check(_ condition: Bool, _ what: String) {
     print(condition ? "ok  " : "FAIL", what)
@@ -48,7 +59,7 @@ check(folder().root.path == "/Volumes/D/x", "a folder elsewhere")
 // the model: choices are written, then the game starts
 var started: [String] = []
 func model(_ environment: [String: String] = [:], in place: GameFolder = beside, result: Int32 = 0) -> LauncherModel {
-    LauncherModel(game: game, folder: place, language: .french, environment: environment) { started.append($0); return result }
+    LauncherModel(game: game, name: "Essai", folder: place, language: .french, environment: environment) { started.append($0); return result }
 }
 let first = model()
 check(first.hasDefaults && !first.hidesLauncher && !first.hasSaves, "the first time: defaults")
@@ -63,7 +74,7 @@ let second = model()
 check(second.value(of: option("cores")) == .number(10) && second.hidesLauncher && !second.hasDefaults, "the choices come back")
 second.restoreDefaults()
 check(second.hasDefaults && second.hidesLauncher, "Defaults: the options, not the window's box")
-check(model(["U4_COEURS": "8"]).deciding(option("cores")) == "U4_COEURS" && model().deciding(option("cores")) == nil, "a variable of the environment decides")
+check(model(["DAISY_CPUS": "8"]).deciding(option("cores")) == "DAISY_CPUS" && model().deciding(option("cores")) == nil, "a variable of the environment decides")
 let refused = model(result: ENOENT); refused.play()
 check(refused.problem?.contains("lancé") == true, "a game that does not start is told")
 started = []
@@ -71,14 +82,14 @@ let nowhere = model(in: folder()); nowhere.play()
 check(started.isEmpty && nowhere.problem?.contains("enregistrés") == true, "choices that cannot be written are told, the game is not started")
 
 // the saves
-let saves = beside.saves(game.saves)
+let saves = beside.saves(game.saves!)
 try FileManager.default.createDirectory(at: saves.appending(path: "users"), withIntermediateDirectories: true)
 try Data("s".utf8).write(to: saves.appending(path: "users/1"))
 let copies = work.appending(path: "copies", directoryHint: .isDirectory)
 try FileManager.default.createDirectory(at: copies, withIntermediateDirectories: true)
-let copy = try GameFolder.copySaves(from: saves, to: copies, title: game.title, date: Date(timeIntervalSince1970: 0), timeZone: TimeZone(secondsFromGMT: 0)!)
+let copy = try GameFolder.copySaves(from: saves, to: copies, title: game.title!, date: Date(timeIntervalSince1970: 0), timeZone: TimeZone(secondsFromGMT: 0)!)
 check(copy.lastPathComponent == "UNCHARTED 4 - A Thief’s End 1970-01-01 00.00.00" && FileManager.default.fileExists(atPath: copy.appending(path: "users/1").path), "the saves are copied (\(copy.lastPathComponent))")
-check((try? GameFolder.copySaves(from: saves, to: copies, title: game.title, date: Date(timeIntervalSince1970: 0), timeZone: TimeZone(secondsFromGMT: 0)!)) == nil, "a copy replaces nothing")
+check((try? GameFolder.copySaves(from: saves, to: copies, title: game.title!, date: Date(timeIntervalSince1970: 0), timeZone: TimeZone(secondsFromGMT: 0)!)) == nil, "a copy replaces nothing")
 check(model().copySaves(to: .success(copies)) != nil && model().hasSaves, "the button's copy")
 check(Language.preferred(["fr-CA"]) == .french && Language.preferred(["de"]) == .english && Language.preferred([]) == .english, "French, English for the others")
 print(failed == 0 ? "launcher: all passed" : "launcher: \(failed) failed")

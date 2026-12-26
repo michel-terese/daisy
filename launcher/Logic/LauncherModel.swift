@@ -5,6 +5,7 @@ import Observation
 @Observable @MainActor
 final class LauncherModel {
     let game: GameDescription
+    let title: String
     let folder: GameFolder
     let language: Language
     private let environment: [String: String]
@@ -12,10 +13,12 @@ final class LauncherModel {
     private var file: OptionsFile
     var problem: String?
 
-    init(game: GameDescription, folder: GameFolder, language: Language = .preferred(),
+    /// - Parameter name: the app's name, the title of a program that is not known.
+    init(game: GameDescription, name: String, folder: GameFolder, language: Language = .preferred(),
          environment: [String: String] = ProcessInfo.processInfo.environment,
          startGame: @escaping @MainActor (String) -> Int32 = GameStarter.start) {
         self.game = game
+        title = game.title ?? name
         self.folder = folder
         self.language = language
         self.environment = environment
@@ -26,8 +29,9 @@ final class LauncherModel {
     var texts: Texts { Texts(language: language) }
     var mainOptions: [GameOption] { game.options.filter { !$0.isAdvanced } }
     var advancedOptions: [GameOption] { game.options.filter(\.isAdvanced) }
-    var saves: URL { folder.saves(game.saves) }
-    var hasSaves: Bool { FileManager.default.fileExists(atPath: saves.path) }
+    /// The folder of the saves, when the description names it.
+    var saves: URL? { game.saves.map(folder.saves) }
+    var hasSaves: Bool { saves.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
     var hasLog: Bool { FileManager.default.fileExists(atPath: folder.log.path) }
     var hasDefaults: Bool { game.options.allSatisfy { value(of: $0) == $0.defaultValue } }
 
@@ -73,11 +77,12 @@ final class LauncherModel {
 
     /// The copy made in a folder the user chose, or nil after a problem.
     func copySaves(to destination: Result<URL, any Error>) -> URL? {
+        guard let saves else { return nil }
         do {
             let chosen = try destination.get()
             let opened = chosen.startAccessingSecurityScopedResource()
             defer { if opened { chosen.stopAccessingSecurityScopedResource() } }
-            return try GameFolder.copySaves(from: saves, to: chosen, title: game.title)
+            return try GameFolder.copySaves(from: saves, to: chosen, title: title)
         } catch {
             problem = texts.notCopied(error.localizedDescription)
             return nil

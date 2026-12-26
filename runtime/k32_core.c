@@ -614,7 +614,9 @@ NATIVE(kernel32, GetExitCodeProcess, 2) {
 }
 NATIVE(kernel32, SetPriorityClass, 2) { return 1; }
 NATIVE(kernel32, GetPriorityClass, 1) { return 0x20; }
-NATIVE(kernel32, GetProcessAffinityMask, 3) { *(uint32_t *)P(a[1]) = 0xff; *(uint32_t *)P(a[2]) = 0xff; return 1; }
+/* 8 processors at most, and no more than GetSystemInfo tells of: an option can lower it (games/cores.c) */
+static uint32_t affinity(void) { int n = 1; size_t l = sizeof n; sysctlbyname("hw.logicalcpu", &n, &l, 0, 0); return n >= 8 ? 0xff : (1u << (n < 1 ? 1 : n)) - 1; }
+NATIVE(kernel32, GetProcessAffinityMask, 3) { *(uint32_t *)P(a[1]) = *(uint32_t *)P(a[2]) = affinity(); return 1; }
 NATIVE(kernel32, SetProcessAffinityMask, 2) { return 1; }
 NATIVE(kernel32, SetProcessWorkingSetSize, 3) { return 1; }
 NATIVE(kernel32, GetProcessTimes, 5) { for (int i = 1; i < 5; i++) memset(P(a[i]), 0, 8); return 1; }
@@ -993,7 +995,7 @@ NATIVE(kernel32, GetTimeFormatA, 6) {
 NATIVE(kernel32, IsProcessorFeaturePresent, 1) {
     switch (a[0]) { case 2: case 3: case 6: case 8: case 10: case 13: return 1; default: return 0; }   /* cx8, MMX, SSE, rdtsc, SSE2, SSE3 */
 }
-NATIVE(kernel32, SetThreadAffinityMask, 2) { return 0xff; }
+NATIVE(kernel32, SetThreadAffinityMask, 2) { return affinity(); }
 NATIVE(kernel32, SetThreadIdealProcessor, 2) { return 0; }
 NATIVE(kernel32, GetNativeSystemInfo, 1) { return n_kernel32_GetSystemInfo(a); }
 NATIVE(kernel32, GlobalMemoryStatusEx, 1) {

@@ -1,4 +1,4 @@
-/* The options of a program DAISY knows (games/games.py): read from options.txt in the program's DAISY folder, checked
+/* The options of a converted Windows program (games/games.py), 64 or 32-bit: read from options.txt in the program's DAISY folder, checked
    against the table made from the game's description, and handed to the runtime as environment variables. A variable
    that is already set, by a Terminal for instance, wins. Without the file every option has its default.
    The launcher (launcher/) writes the file. The app starts as the game, which gives its place to the launcher first:
@@ -14,6 +14,7 @@
 #include <sys/sysctl.h>
 #include <ApplicationServices/ApplicationServices.h>
 #define CPUS -1            /* a maximum: the Mac's logical processors */
+#define ALL (1 << 20)      /* a default: as many as there are */
 #define GAME -1            /* a value: no variable, the program does as it would alone */
 typedef struct { const char *id, *vars[5], *on, *off; int is_switch, min, max, unlimited, def; } option;
 #include "options_table.h"

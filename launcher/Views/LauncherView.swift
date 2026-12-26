@@ -11,7 +11,7 @@ struct LauncherView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            LauncherHeader(title: model.game.title)
+            LauncherHeader(title: model.title)
             Form {
                 Section {
                     ForEach(model.mainOptions) { OptionRow(option: $0, model: model) }
@@ -21,12 +21,14 @@ struct LauncherView: View {
                     Button(texts.openLog, systemImage: "doc.text", action: openLog)
                         .disabled(!model.hasLog)
                 }
-                Section(texts.saves) {
-                    HStack {
-                        Button(texts.openSaves, systemImage: "folder", action: openSaves)
-                        Button(texts.copySaves, systemImage: "doc.on.doc", action: chooseFolder)
+                if model.saves != nil {
+                    Section(texts.saves) {
+                        HStack {
+                            Button(texts.openSaves, systemImage: "folder", action: openSaves)
+                            Button(texts.copySaves, systemImage: "doc.on.doc", action: chooseFolder)
+                        }
+                        .disabled(!model.hasSaves)
                     }
-                    .disabled(!model.hasSaves)
                 }
                 Section {
                     Toggle(isOn: $model.hidesLauncher) {
@@ -49,7 +51,7 @@ struct LauncherView: View {
             .controlSize(.large)
             .padding()
         }
-        .frame(width: 560, height: 680)
+        .frame(width: 560, height: model.saves == nil ? 520 : 680)
         .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder], onCompletion: copySaves)
         .alert(texts.problem, isPresented: Binding { model.problem != nil } set: { if !$0 { model.problem = nil } }) {
         } message: {
@@ -58,7 +60,9 @@ struct LauncherView: View {
     }
 
     private func openLog() { openURL(model.folder.log) }
-    private func openSaves() { openURL(model.saves) }
+    private func openSaves() {
+        if let saves = model.saves { openURL(saves) }
+    }
     private func chooseFolder() { choosesFolder = true }
     private func copySaves(_ destination: Result<URL, any Error>) {
         if let copy = model.copySaves(to: destination) { openURL(copy) }

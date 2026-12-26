@@ -20,6 +20,11 @@ static void daisy_log_to_file_as(const char *argv0, int force) {
     int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644); if (fd >= 0) { dup2(fd, 2); close(fd); }
 }
 static void daisy_log_to_file(const char *argv0) { daisy_log_to_file_as(argv0, 0); }
+#ifdef EXE_OPTIONS
+/* the program's options (games/), as in the 64-bit entry, tests/w64/exe_main.c: the launcher, the log, the options */
+void daisy_launcher(void); void daisy_options(void);
+__attribute__((constructor(101))) static void first(int argc, char **argv) { daisy_launcher(); daisy_log_to_file(argv[0]); daisy_options(); }
+#endif
 /* A console program (PE subsystem 3) opened from the Finder has no terminal: nothing it writes is seen and it cannot
    read a key (Crawl's console build stopped at its first screen-buffer call). It is started again inside Terminal;
    there its messages go to the log, so they do not land on the program's screen. */
@@ -110,7 +115,9 @@ static void *program(void *x) {
     start(g_argc, g_argv); fflush(0); exit(0);
 }
 int main(int argc, char **argv) {
+#ifndef EXE_OPTIONS
     daisy_log_to_file(argv[0]);
+#endif
     g_argc = argc; g_argv = argv; g_ready = dispatch_semaphore_create(0);
     pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 64 << 20);
     if (pthread_create(&t, &at, program, 0)) { fprintf(stderr, "pe2: cannot start the program thread\n"); return 1; }
@@ -120,7 +127,9 @@ int main(int argc, char **argv) {
 }
 #else
 int main(int argc, char **argv) {
+#ifndef EXE_OPTIONS
     daisy_log_to_file(argv[0]);
+#endif
     pe2_init(argc, argv);
     start(argc, argv);
     return 0;

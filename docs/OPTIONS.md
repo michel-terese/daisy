@@ -1,21 +1,26 @@
-# Options and launcher of a known game
+# Options and launcher of a converted Windows program
 
-Some programs get options of their own: settings of DAISY's runtime, and small additions that only make sense for one
-program. `games/<game>/game.json` describes them, `games/games.py` documents the format and checks it
-(`--selftest`), and `launcher/` shows them in a window. A program no description names is built as if none of this existed.
+A converted Windows program with a window opens on a launcher: the number of processor cores it is told of, a limit to
+its frames per second, and, under Advanced, what helps to look into a problem. `games/general.json` describes these
+options. `games/<game>/game.json` changes them, or adds some that only make sense for one program, with small additions
+to DAISY's runtime. `games/games.py` documents the format and checks it (`--selftest`), and `launcher/` shows the options.
 
-## From the description to the game
+A console program has none of this: it runs in a Terminal, or for another program. Nor do the .NET, Java, Linux and Mac
+routes, which have entry points of their own.
 
-1. `tools/daisy64.py` asks `games.find()`: a program is known by its file name **and** a text its file holds. It then adds
-   to the program `games/options.c`, a table made from the description, and the C files its options name, and puts
-   `daisy-game.json` (the options of this program only) in the app's Resources.
+## From the description to the program
+
+1. `tools/daisy64.py` (64-bit) or `tools/build.py` (32-bit) asks `games.find()`. A game is known by its file name **and**
+   a text its file holds; any other program has the general options. They add to the program `games/options.c`, a table
+   made from the description, and the C files its options name. `daisy-game.json` (the options of this program only) goes
+   in the app's Resources.
 2. `app/convert.sh` copies the launcher, built beforehand with DAISY (`launcher/build.sh`), beside the program in
    `Contents/MacOS`.
 3. The launcher writes `options.txt` in the game's DAISY folder, the one the sandbox lets the app write in. A new
    conversion keeps it. One `id=value` a line: a number, `on`, `off`, or `game` (the game does as it would alone).
-4. The game reads it before anything else runs (the first constructor, `tests/w64/exe_main.c`), brings numbers within
-   bounds, uses the default for what is not a value, sets the environment variables the runtime reads, and only then
-   starts the C files of the options (`<name>_start()`). The log says what was chosen, and from where.
+4. The game reads it before anything else runs (the first constructor, `tests/w64/exe_main.c` or `runtime/main.c`),
+   brings numbers within bounds, uses the default for what is not a value, sets the environment variables the runtime
+   reads, and only then starts the C files of the options (`<name>_start()`). The log says what was chosen, and from where.
 
 A variable that is already in the environment wins over the file, so a run from the Terminal is not changed by it.
 
@@ -28,6 +33,8 @@ from the launcher would lose the environment and make a second icon.
 
 - The launcher needs macOS 14; on macOS 13 the game starts without it. It is skipped when `options.txt` says
   `launcher=off`, unless ⌥ is held. `DAISY_LAUNCHER=0` skips it and `DAISY_LAUNCHER=1` shows it, whatever the file says.
+- Its window is ordered in front: macOS opens the window of an app started from a Terminal beneath the Terminal's own. A
+  first start can take several seconds before it, the time macOS needs to load a large program.
 - It is signed with `com.apple.security.files.user-selected.read-write` alone. macOS ends a program that asks for a sandbox
   again in a process that has one, unless it asks to inherit it, and then shows it no panel to choose a folder.
 - A converted game asks for one pixel a point in the `Info.plist` both share; the launcher changes that key in memory
@@ -36,13 +43,17 @@ from the launcher would lose the environment and make a second icon.
 ## Adding a game
 
 Write `games/<game>/game.json`, and a C file for an addition that is not in the runtime already. Such a file checks
-that it knows the program before it changes anything in it, and says so in the log when it does not.
+that it knows the program before it changes anything in it, and says so in the log when it does not. An option with the
+id of a general one only says what is different: UNCHARTED 4 has other bounds, another default and a warning for `cores`.
 
-Only the 64-bit route reads options today. For a 32-bit program, `runtime/k32_core.c` tells of the processors in two ways:
-`GetSystemInfo` asks `sysctlbyname`, as the 64-bit runtime does, while `GetProcessAffinityMask` always answers 8. An option
-for the number of cores has to cover both.
+## The number of cores
+
+`games/cores.c` stands in for `sysctlbyname`, by which both runtimes learn the number of processors, whatever function
+the program asks with. A 32-bit program is told of 8 at most by `GetProcessAffinityMask`. Without a choice nothing
+changes. A program that another one starts (`--companion`) is told of all of them.
 
 ## Checking
 
 `python3 -I -B games/games.py --selftest`, then `python3 -I -B tests/launcher/run.py <work folder>`: the launcher's logic,
-and the same files read by the launcher and by the game.
+and the same files read by the launcher and by the program. `tests/launcher/cores32.py <work folder>` converts a 32-bit
+program and checks what it is told of the processors.
