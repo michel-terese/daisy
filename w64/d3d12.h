@@ -427,7 +427,7 @@ static int dxbc12_now(const char *dir, const char *nm, uint64_t h0, uint64_t rh)
     char a[1300], b[1300], r[1300]; snprintf(b, sizeof b, "%s/out", dir); mkdir(b, 0755); snprintf(a, sizeof a, "%s/%016llx.dxc", dir, h0); snprintf(b, sizeof b, "%s/out/%s", dir, nm); snprintf(r, sizeof r, "\t%s/%016llx.rts", dir, rh);
     return helper_ask(tool.fileSystemRepresentation, a, b, r); }
 static NSDictionary *lib12(const char *k, const void *code, uint64_t n, t12 *rs, int emu, id<MTLFunction> *fn) { /* converted function and what the converter said about it */
-    uint64_t h0 = fnv(code, n), h = g12fold ? g12fold : h0; char nm[96]; snprintf(nm, 96, "%s_%016llx_%016llx%s", k, h, rs->hash, emu ? "_g" : ""); NSString *N = [NSString stringWithUTF8String:nm];
+    uint64_t h0 = fnv(code, n), h = g12fold ? g12fold : h0; char nm[96]; snprintf(nm, 96, "%s_%016llx_%016llx%s", k, h, rs->hash, emu ? "_g" : !strcmp(k, "cs") && isdxil(code, n) ? "_b" : ""); /* _b: buffers with their bounds checked (tools/msc12/conv12.c) */ NSString *N = [NSString stringWithUTF8String:nm];
     NSDictionary *r0 = load12([g12sc stringByAppendingPathComponent:N], fn); if (r0) return r0;
     const char *dir = getenv("W64_LEARN_DIR"); NSString *lo = dir ? [[NSString stringWithUTF8String:dir] stringByAppendingPathComponent:@"out"] : nil;
     if (lo && (r0 = load12([lo stringByAppendingPathComponent:N], fn))) return r0;   /* converted on an earlier run */
