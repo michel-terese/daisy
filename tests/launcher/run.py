@@ -44,6 +44,7 @@ if __name__ == '__main__':
     ok('launcher ' in shown('') and 'DAISY_LAUNCHER=0' in shown(''), 'the launcher comes first, then the game, once')
     ok('launcher ' not in shown('launcher=off\n'), 'not when it is hidden (fails while ⌥ is held)')
     ok('launcher ' in shown('launcher=off\n', DAISY_LAUNCHER='1') and 'launcher ' not in shown('launcher=on\n', DAISY_LAUNCHER='0'), 'DAISY_LAUNCHER decides over the file')
+    open(p, 'wb').write(b'\0' * 64); r = shown(''); ok('game after' in r, 'a launcher that this Mac cannot run: the game starts', r)
     os.unlink(p); ok('game after' in shown(''), 'without a launcher in the app the game starts')
     # any other program
     for bits, log in ((64, ['W64_MISSING', 'W64_EXC', 'W64_TRACE']), (32, ['PE2_TRACE', 'W64_TRACE'])):

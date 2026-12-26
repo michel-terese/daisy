@@ -1020,6 +1020,10 @@ fi
 if [ -f "$B/$n.app/Contents/Resources/daisy-game.json" ]; then
     cp "$K/kit/launcher/launcher" "$B/$n.app/Contents/MacOS/launcher" && chmod 755 "$B/$n.app/Contents/MacOS/launcher" \
         && plset "$B/$n.app/Contents/Info.plist" CFBundleAllowMixedLocalizations bool true || { echo "FAILED: could not add the launcher"; exit 1; }
+    # DAISY's launcher is built for one processor (launcher/build.sh): on another the program starts without it
+    for a in $(lipo -archs "$B/$n.app/Contents/MacOS/$n"); do
+        case " $(lipo -archs "$B/$n.app/Contents/MacOS/launcher") " in *" $a "*) ;; *) echo "NOTE This DAISY has no launcher for $a: there the program starts without its options window";; esac
+    done
 fi
 # the program's own icon, from the .exe's resources, read now: an archive's or installer's unpacked copy ($W) is
 # removed below, and reading it after that gave every such app DAISY's icon

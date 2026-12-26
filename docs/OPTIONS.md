@@ -15,7 +15,8 @@ routes, which have entry points of their own.
    made from the description, and the C files its options name. `daisy-game.json` (the options of this program only) goes
    in the app's Resources.
 2. `app/convert.sh` copies the launcher, built beforehand with DAISY (`launcher/build.sh`), beside the program in
-   `Contents/MacOS`.
+   `Contents/MacOS`. The launcher is built for the processor of the Mac that builds DAISY, or for what `DAISY_ARCH` says;
+   on another processor a program starts without it.
 3. The launcher writes `options.txt` in the game's DAISY folder, the one the sandbox lets the app write in. A new
    conversion keeps it. One `id=value` a line: a number, `on`, `off`, or `game` (the game does as it would alone).
 4. The game reads it before anything else runs (the first constructor, `tests/w64/exe_main.c` or `runtime/main.c`),
