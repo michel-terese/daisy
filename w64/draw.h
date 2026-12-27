@@ -242,15 +242,26 @@ uint32_t *w64_surface_hi(void *w, int make) { for (int i = 0; i < 128; i++) if (
 /* the screens' pixels to a point: 2 on a Retina screen, when the app's Info.plist says it can draw for one. DAISY_DENSE=0/1 forces it. */
 int w64_dense(void) { static int r = -1; if (r < 0) { const char *e = getenv("DAISY_DENSE"); int k = 0; if (e) k = atoi(e) > 0; else if (!w64_plugin_mode) for (NSScreen *s in NSScreen.screens) if (s.backingScaleFactor >= 2) k = 1; r = k; } return r; }
 static void srf_unmap(void *i, const void *p, size_t n) { munmap((void *)p, n); }
-/* what has no twin (icons, photographs) is enlarged smoothly, as the window server did when the window had one pixel to a point */
+/* What has no twin is a picture. A photograph is enlarged smoothly (mix4), as the window server did when the window had one
+   pixel to a point. A drawing, icons made of a few flat colours (no more than 4 in the 3 x 3 pixels here), would be blurred by
+   that: its outlines are carried on along their slant instead (the Scale2x rule, twice, then the mean of each 2 x 2), so a
+   colour that is not between two of its own never appears. */
+static inline uint32_t at1(const uint32_t *p, int W, int H, int x, int y) { return p[(size_t)(y < 0 ? 0 : y >= H ? H - 1 : y) * W + (x < 0 ? 0 : x >= W ? W - 1 : x)] & 0xffffff; }
+static inline uint32_t epx_(uint32_t v, uint32_t U, uint32_t D, uint32_t L, uint32_t R, int q) {   /* q: 0 upper left, 1 upper right, 2 lower left, 3 lower right */
+    uint32_t a = q & 1 ? R : L, b = q & 2 ? D : U; return a == b && a != (q & 1 ? L : R) && b != (q & 2 ? U : D) ? a : v; }
+static uint32_t at2(const uint32_t *p, int W, int H, int X, int Y) { X = X < 0 ? 0 : X >= 2 * W ? 2 * W - 1 : X; Y = Y < 0 ? 0 : Y >= 2 * H ? 2 * H - 1 : Y; int x = X >> 1, y = Y >> 1; return epx_(at1(p, W, H, x, y), at1(p, W, H, x, y - 1), at1(p, W, H, x, y + 1), at1(p, W, H, x - 1, y), at1(p, W, H, x + 1, y), (X & 1) | (Y & 1) << 1); }
+static int flat3(const uint32_t *p, int W, int H, int x, int y) { uint32_t d[4]; int n = 0; for (int j = -1; j < 2; j++) for (int i = -1; i < 2; i++) { uint32_t v = at1(p, W, H, x + i, y + j); int f = 0; while (f < n && d[f] != v) f++; if (f == n) { if (n == 4) return 0; d[n++] = v; } } return n; }
+static void drawn2(const uint32_t *p, int W, int H, int x, int y, uint32_t *o) {   /* the 2 x 2 of pixel x, y */
+    uint32_t g[4][4]; for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++) g[j][i] = (i == 0 || i == 3) && (j == 0 || j == 3) ? 0 : at2(p, W, H, 2 * x - 1 + i, 2 * y - 1 + j);
+    for (int k = 0; k < 4; k++) { int i = 1 + (k & 1), j = 1 + (k >> 1); uint32_t rb = 0x20002, gr = 2; for (int q = 0; q < 4; q++) { uint32_t v = epx_(g[j][i], g[j - 1][i], g[j + 1][i], g[j][i - 1], g[j][i + 1], q); rb += v & 0xff00ff; gr += v >> 8 & 255; } o[k] = (rb >> 2 & 0xff00ff) | gr >> 2 << 8; } }
 static inline uint32_t mix4(uint32_t v, uint32_t h, uint32_t u, uint32_t c) { uint32_t rb = ((v & 0xff00ff) * 9 + (h & 0xff00ff) * 3 + (u & 0xff00ff) * 3 + (c & 0xff00ff) + 0x80008) >> 4 & 0xff00ff, g = ((v >> 8 & 255) * 9 + (h >> 8 & 255) * 3 + (u >> 8 & 255) * 3 + (c >> 8 & 255) + 8) >> 4; return rb | g << 8; }
 /* the window's picture as an image: with its twin, twice as large */
 static CGImageRef srf_image(const uint32_t *px, const uint32_t *hi, int W, int H) {
     int k = hi ? 2 : 1; size_t n = (size_t)W * H * k * k; uint32_t *o = mmap(0, n * 4, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); if (o == MAP_FAILED) return 0; if (!hi) memcpy(o, px, n * 4);
-    else { const uint32_t *lo = hi + (size_t)W * H * 4; for (int y = 0; y < H; y++) { const uint32_t *p = px + (size_t)y * W, *l = lo + (size_t)y * W, *h = hi + (size_t)y * 4 * W; uint32_t *a = o + (size_t)y * 4 * W, *b = a + 2 * W;
+    else { const uint32_t *lo = hi + (size_t)W * H * 4; int bands = (int64_t)W * H > 100000 ? 32 : 1; dispatch_apply(bands, DISPATCH_APPLY_AUTO, ^(size_t bd) { for (int y = (int)(H * bd / bands); y < (int)(H * (bd + 1) / bands); y++) { const uint32_t *p = px + (size_t)y * W, *l = lo + (size_t)y * W, *h = hi + (size_t)y * 4 * W; uint32_t *a = o + (size_t)y * 4 * W, *b = a + 2 * W;
         for (int x = 0; x < W; x++) if (l[x] == (p[x] | 0xff000000)) { a[2*x] = h[2*x]; a[2*x+1] = h[2*x+1]; b[2*x] = h[2*W+2*x]; b[2*x+1] = h[2*W+2*x+1]; } else { uint32_t v = p[x], L = p[x ? x - 1 : x], R = p[x < W - 1 ? x + 1 : x], U = y ? p[x - W] : v, D = y < H - 1 ? p[x + W] : v;
-            if (L == v && R == v && U == v && D == v) { a[2*x] = a[2*x+1] = b[2*x] = b[2*x+1] = v; continue; }
-            int l0 = x ? -1 : 0, r0 = x < W - 1, u0 = y ? -W : 0, d0 = y < H - 1 ? W : 0; a[2*x] = mix4(v, L, U, p[x + l0 + u0]); a[2*x+1] = mix4(v, R, U, p[x + r0 + u0]); b[2*x] = mix4(v, L, D, p[x + l0 + d0]); b[2*x+1] = mix4(v, R, D, p[x + r0 + d0]); } } }
+            int c = flat3(px, W, H, x, y); if (c == 1) { a[2*x] = a[2*x+1] = b[2*x] = b[2*x+1] = v; continue; } if (c) { uint32_t q[4]; drawn2(px, W, H, x, y, q); a[2*x] = q[0]; a[2*x+1] = q[1]; b[2*x] = q[2]; b[2*x+1] = q[3]; continue; }
+            int l0 = x ? -1 : 0, r0 = x < W - 1, u0 = y ? -W : 0, d0 = y < H - 1 ? W : 0; a[2*x] = mix4(v, L, U, p[x + l0 + u0]); a[2*x+1] = mix4(v, R, U, p[x + r0 + u0]); b[2*x] = mix4(v, L, D, p[x + l0 + d0]); b[2*x+1] = mix4(v, R, D, p[x + r0 + d0]); } } }); }
     CGDataProviderRef p = CGDataProviderCreateWithData(0, o, n * 4, srf_unmap); CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
     CGImageRef im = CGImageCreate(W * k, H * k, 8, 32, (size_t)W * k * 4, cs, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little, p, 0, false, kCGRenderingIntentDefault); CGColorSpaceRelease(cs); CGDataProviderRelease(p); return im; }
 static void put_image(NSView *v, CGImageRef im, int W) { if ([v.layer isKindOfClass:[CAMetalLayer class]]) return; v.layer.contentsScale = (double)CGImageGetWidth(im) / W; v.layer.contents = (id)im; }
