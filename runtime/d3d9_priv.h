@@ -28,8 +28,8 @@ struct res {
        made of them, which is what anything else reads. ms_new: ms has drawing that tex lacks (ms_resolve brings it over);
        tex_new: tex was written by a copy or drawn to by itself, and ms is stale until it is cleared; st_new: so is its
        stencil, which programs often leave out of a clear although they never use it. */
-    id<MTLTexture> ms; uint32_t samples; uint8_t ms_new, tex_new, st_new, forced, ms_live;
-    uint32_t zoom;   /* 0, or how many times larger tex and ms are than the program was told (PE2_AA_TARGETS) */
+    id<MTLTexture> ms; uint32_t samples; uint8_t ms_new, tex_new, st_new, forced, ms_live, unasked;   /* unasked: the samples are DAISY's doing (PE2_BACKBUFFER): GetDesc does not tell */
+    uint32_t zoom;   /* 0, or how many times larger tex and ms are than the program was told (PE2_AA_TARGETS, PE2_BACKBUFFER) */
     /* beside an enlarged target, one of the size the program asked for: what is drawn over the whole of the target (the blur
        of a shadow map) goes there, a quarter of the points or less. small_new: it holds the last picture, not tex. */
     id<MTLTexture> small; uint8_t small_new;

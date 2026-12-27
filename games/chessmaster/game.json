@@ -1,0 +1,14 @@
+{
+  "programs": {
+    "game.exe": { "title": "Chessmaster: Grandmaster Edition", "contains": "Chessmaster Grandmaster Edition" }
+  },
+  "options": [
+    {
+      "id": "sharp", "type": "switch", "variables": ["PE2_BACKBUFFER"],
+      "on": "2:4", "off": null, "default": true,
+      "label": { "en": "Sharp 3D board", "fr": "Échiquier 3D net" },
+      "help": { "en": "The board and pieces are drawn at the full density of a Retina screen, with smooth edges. Uses more of the graphics processor.",
+                "fr": "L’échiquier et les pièces sont dessinés à la pleine densité d’un écran Retina, avec des bords lisses. Sollicite davantage le processeur graphique." }
+    }
+  ]
+}

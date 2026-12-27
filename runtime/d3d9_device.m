@@ -232,6 +232,36 @@ static uint32_t aa_target(device *d, uint32_t kind, uint32_t w, uint32_t h, uint
     *zoom = n > 1 && z > 1 && w * z <= 8192 ? z : 0;
     return n > 1 ? n : 0;
 }
+/* PE2_BACKBUFFER=<times larger>[:<samples>]: the back buffer, and a depth buffer used with it, are drawn that many times
+   larger than the program was told, and antialiased although it asked for none, as a graphics driver's own settings do. For
+   a game that knows points only, on a screen with two pixels to a point: what it draws is made of the screen's own pixels. */
+static uint32_t bb_zoom(uint32_t w, uint32_t h, uint32_t *samples) {
+    static uint32_t z = 1, n = 0; static int once; if (!once) { once = 1; const char *e = getenv("PE2_BACKBUFFER"); if (e && sscanf(e, "%u:%u", &z, &n) < 1) z = 1; if (!z || z > 4) z = 1; }
+    *samples = n; return z > 1 && w * z <= 16384 && h * z <= 16384 ? z : 0;
+}
+/* a picture drawn over another one of another scale (src, dst: x, y, w, h in texels). 2 x 2 texels made
+   one are their mean; one made 2 x 2 is repeated, so that what is copied there and back, however often, stays the same */
+static void scale_copy(device *d, id<MTLTexture> st, uint32_t sl, uint32_t sf, const uint32_t *src, id<MTLTexture> dt, uint32_t dl, uint32_t df, const uint32_t *dst) {
+    static NSMutableDictionary *pipes; static id<MTLLibrary> lib; static id<MTLSamplerState> smp, near;
+    if (!lib) { NSError *e = nil; lib = [d->dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal; struct V { float4 p [[position]]; float2 t; };"
+        "vertex V v(uint i [[vertex_id]], constant float4 &r [[buffer(0)]]) { V o; float2 c = float2(i & 1, i >> 1); o.p = float4(c.x * 2 - 1, 1 - c.y * 2, 0, 1); o.t = r.xy + c * r.zw; return o; }"
+        "fragment float4 f(V i [[stage_in]], texture2d<float> x [[texture(0)]], sampler s [[sampler(0)]]) { return x.sample(s, i.t, level(0)); }" options:nil error:&e];
+        if (!lib) { fprintf(stderr, "d3d: scaled copy: %s\n", e.localizedDescription.UTF8String); return; }
+        MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new]; sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterLinear; smp = [d->dev newSamplerStateWithDescriptor:sd]; sd.minFilter = sd.magFilter = MTLSamplerMinMagFilterNearest; near = [d->dev newSamplerStateWithDescriptor:sd]; [sd release]; pipes = [NSMutableDictionary new]; }
+    NSNumber *k = @(dt.pixelFormat); id<MTLRenderPipelineState> p = pipes[k];
+    if (!p) { MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new]; id<MTLFunction> v = [lib newFunctionWithName:@"v"], f = [lib newFunctionWithName:@"f"]; pd.vertexFunction = v; pd.fragmentFunction = f; pd.colorAttachments[0].pixelFormat = dt.pixelFormat;
+        NSError *e = nil; p = [d->dev newRenderPipelineStateWithDescriptor:pd error:&e]; [pd release]; [v release]; [f release]; if (!p) { fprintf(stderr, "d3d: scaled copy: %s\n", e.localizedDescription.UTF8String); return; } pipes[k] = p; [p release]; }
+    id<MTLTexture> from = [st newTextureViewWithPixelFormat:st.pixelFormat textureType:MTLTextureType2D levels:NSMakeRange(sl, 1) slices:NSMakeRange(sf, 1)];
+    float W = from.width, H = from.height, r[4] = {src[0] / W, src[1] / H, src[2] / W, src[3] / H};
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; rp.colorAttachments[0].texture = dt; rp.colorAttachments[0].level = dl; rp.colorAttachments[0].slice = df; rp.colorAttachments[0].loadAction = MTLLoadActionLoad; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    enc_end(d); cmd_begin(d); id<MTLRenderCommandEncoder> e = [d->cmd renderCommandEncoderWithDescriptor:rp];
+    [e setRenderPipelineState:p]; [e setViewport:(MTLViewport){dst[0], dst[1], dst[2], dst[3], 0, 1}]; [e setVertexBytes:r length:sizeof r atIndex:0]; [e setFragmentTexture:from atIndex:0]; [e setFragmentSamplerState:dst[2] > src[2] ? near : smp atIndex:0];
+    [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4]; [e endEncoding]; [from release];
+}
+/* a picture of the size the program knows, to read an enlarged target back or to write into it; the caller releases it */
+static id<MTLTexture> plain_size(device *d, res *t) {
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:t->fi->mtl width:t->w height:t->h mipmapped:NO]; td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget; td.storageMode = MTLStorageModePrivate; return [d->dev newTextureWithDescriptor:td];
+}
 static void ms_drop(res *t) { [t->ms release]; t->ms = nil; t->samples = 0; t->ms_new = t->tex_new = t->st_new = 0; }   /* the commands that use it hold it */
 static res *surface_for(res *t, uint32_t level, uint32_t face) {
     uint32_t i = face * t->levels + level;
@@ -244,27 +274,28 @@ static res *surface_for(res *t, uint32_t level, uint32_t face) {
     }
     return R(t->sub_obj[i]);
 }
-static res *surf_create(device *d, uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage, uint32_t mstype) {
-    res *t = tex_create(d, K_TEX, w, h, 1, 1, usage, fmt, 0);
+static res *surf_create(device *d, uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage, uint32_t mstype, uint32_t zoom) {
+    g_zoom = zoom; res *t = tex_create(d, K_TEX, w, h, 1, 1, usage, fmt, 0); g_zoom = 0;
     if (!t) return 0;
-    if (mstype) ms_create(d, t, mstype, 0);
+    if (mstype) ms_create(d, t, mstype, zoom);
     res *s = surface_for(t, 0, 0); s->ref = 1;
     return s;
 }
 static void readback(device *d, res *t, uint32_t l, uint32_t face) {
     uint32_t i = face * t->levels + l, pitch, rows; level_pitch(t, l, &pitch, &rows);
     uint32_t w, h, dd; level_dims(t, l, &w, &h, &dd);
-    if (t->fi->cv || t->fi->depth || t->zoom) return;
-    ms_resolve(d, t);
+    if (t->fi->cv || t->fi->depth || (t->zoom && t->small)) return;
+    ms_resolve(d, t); id<MTLTexture> from = t->tex, one = nil;
+    if (t->zoom) { from = one = plain_size(d, t); scale_copy(d, t->tex, 0, 0, (uint32_t[]){0, 0, w * t->zoom, h * t->zoom}, one, 0, 0, (uint32_t[]){0, 0, w, h}); }
     id<MTLBuffer> b = [d->dev newBufferWithLength:pitch * rows * dd options:MTLResourceStorageModeShared];
     enc_end(d); cmd_begin(d);
     id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
-    [be copyFromTexture:t->tex sourceSlice:face sourceLevel:l sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, dd)
+    [be copyFromTexture:from sourceSlice:face sourceLevel:l sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, dd)
                toBuffer:b destinationOffset:0 destinationBytesPerRow:pitch destinationBytesPerImage:pitch * rows];
     [be endEncoding];
     cmd_commit(d, 1); cmd_begin(d);
     memcpy(t->shadow[i], b.contents, pitch * rows * dd);
-    [b release];
+    [b release]; [one release];
     t->gpu_dirty = 0;
 }
 static uint8_t *lock_sub(device *d, res *t, uint32_t l, uint32_t face, uint32_t *pitch_out, uint32_t *slice_out) {
@@ -297,13 +328,13 @@ static void upload_sub(device *d, res *t, uint32_t l, uint32_t face) {
     id<MTLBuffer> b = [d->dev newBufferWithLength:dpitch * rows * dd options:MTLResourceStorageModeShared];
     if (t->fi->cv) { for (uint32_t z = 0; z < dd; z++) for (uint32_t y = 0; y < rows; y++) convert_row(t->fi, t->shadow[i] + z * pitch * rows + y * pitch, (uint8_t *)b.contents + z * dpitch * rows + y * dpitch, w); }
     else memcpy(b.contents, t->shadow[i], pitch * rows * dd);
-    enc_end(d); cmd_begin(d);
+    enc_end(d); cmd_begin(d); id<MTLTexture> one = t->zoom ? plain_size(d, t) : nil;
     id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
     [be copyFromBuffer:b sourceOffset:0 sourceBytesPerRow:dpitch sourceBytesPerImage:t->kind == K_VOL ? dpitch * rows : 0 sourceSize:MTLSizeMake(w, h, dd)
-             toTexture:t->tex destinationSlice:face destinationLevel:l destinationOrigin:MTLOriginMake(0, 0, 0)];
+             toTexture:one ?: t->tex destinationSlice:face destinationLevel:l destinationOrigin:MTLOriginMake(0, 0, 0)];
     if ((t->usage & 0x400) && l == 0 && t->levels > 1) [be generateMipmapsForTexture:t->tex];
     [be endEncoding];
-    [b release];
+    [b release]; if (one) { scale_copy(d, one, 0, 0, (uint32_t[]){0, 0, w, h}, t->tex, 0, 0, (uint32_t[]){0, 0, w * t->zoom, h * t->zoom}); [one release]; }
     t->ms_new = 0; t->tex_new = t->ms != nil;
 }
 
@@ -384,10 +415,13 @@ static void make_backbuffer(device *d) {
     uint32_t w = d->pp[0], h = d->pp[1];
     if (!w || !h) { int cw, ch; pe2_window_size(d->hwnd, &cw, &ch); w = cw; h = ch; d->pp[0] = w; d->pp[1] = h; }
     uint32_t f = d->pp[2] == 22 || d->pp[2] == 0 ? 21 : d->pp[2];
-    d->bb = surf_create(d, w, h, f, 1, d->pp[4]);
-    d->ds_auto = d->pp[9] ? surf_create(d, w, h, d->pp[10], 2, d->pp[4]) : 0;
+    uint32_t n, z = bb_zoom(w, h, &n), own = d->pp[4] < 2 && n > 1;
+    d->bb = surf_create(d, w, h, f, 1, own ? n : d->pp[4], z);
+    d->ds_auto = d->pp[9] ? surf_create(d, w, h, d->pp[10], 2, own ? n : d->pp[4], z) : 0;
+    if (own) { d->bb->parent->unasked = 1; if (d->ds_auto) d->ds_auto->parent->unasked = 1; }
+    if (z) fprintf(stderr, "d3d: the back buffer is drawn %u times larger: %ux%u\n", z, w * z, h * z);
     d->rt[0] = d->bb; d->ds = d->ds_auto;
-    d->layer.drawableSize = CGSizeMake(w, h); [CATransaction flush];   /* this thread never sleeps in a run loop: send the change now */
+    d->layer.drawableSize = CGSizeMake(w * (z ?: 1), h * (z ?: 1)); [CATransaction flush];   /* this thread never sleeps in a run loop: send the change now */
     extern void pe2_set_mode(gp, int, int);
     pe2_set_mode(d->hwnd, d->pp[8] ? 0 : w, d->pp[8] ? 0 : h);      /* exclusive fullscreen: the display is now this mode; 0: windowed */
     cursor_show(d);
@@ -494,7 +528,7 @@ static int g_frames; static double g_t0;
 #import <ImageIO/ImageIO.h>
 #import <CoreServices/CoreServices.h>
 static void dump_frame(device *d, uint64_t n) {
-    res *bt = d->bb->parent; uint32_t w = bt->w, h = bt->h;
+    res *bt = d->bb->parent; uint32_t w = bt->w * (bt->zoom ?: 1), h = bt->h * (bt->zoom ?: 1);
     id<MTLBuffer> b = [d->dev newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
     id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
     [be copyFromTexture:bt->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
@@ -547,6 +581,7 @@ static uint32_t present(device *d, const int32_t *src, const int32_t *dst) {
                 sw = (uint32_t)((int64_t)cw * sw / dw); sh = (uint32_t)((int64_t)ch * sh / dh); if (!sw) sw = 1; if (!sh) sh = 1;
             }
         }
+        { uint32_t z = d->bb->parent->zoom ?: 1; sx *= z; sy *= z; sw *= z; sh *= z; }
         { CGSize z = d->layer.drawableSize; if (z.width != sw || z.height != sh) { d->layer.drawableSize = CGSizeMake(sw, sh); [CATransaction flush]; } }
         id<CAMetalDrawable> dr = [d->layer nextDrawable];
         if (dr) {
@@ -607,9 +642,9 @@ static uint32_t out_obj(gp pp, res *r) { if (!r) return D3DERR_INVALIDCALL; PUTO
 COM(IDirect3DDevice9, CreateTexture, 9) { @autoreleasepool { DEV; TR("d3d: CreateTexture %ux%u lv %u usage %#x fmt %#x pool %u\n", a[1], a[2], a[3], a[4], a[5], a[6]); uint32_t zoom = 0, aa = aa_target(d, K_TEX, a[1], a[2], a[3], a[4], a[5], &zoom); g_zoom = zoom; res *t = tex_create(d, K_TEX, a[1], a[2], 1, a[3], a[4], a[5], a[6]); g_zoom = 0; if (t && aa) { ms_create(d, t, aa, zoom); t->forced = t->ms != nil; if (zoom) { MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:t->fi->mtl width:t->w height:t->h mipmapped:NO]; td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget; td.storageMode = MTLStorageModePrivate; t->small = [d->dev newTextureWithDescriptor:td]; } } return out_obj(a[7], t); } }
 COM(IDirect3DDevice9, CreateVolumeTexture, 10) { @autoreleasepool { DEV; return out_obj(a[8], tex_create(d, K_VOL, a[1], a[2], a[3], a[4], a[5], a[6], a[7])); } }
 COM(IDirect3DDevice9, CreateCubeTexture, 8) { @autoreleasepool { DEV; return out_obj(a[6], tex_create(d, K_CUBE, a[1], a[1], 1, a[2], a[3], a[4], a[5])); } }
-COM(IDirect3DDevice9, CreateRenderTarget, 9) { @autoreleasepool { DEV; return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 1, a[4])); } }
-COM(IDirect3DDevice9, CreateDepthStencilSurface, 9) { @autoreleasepool { DEV; return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 2, a[4])); } }
-COM(IDirect3DDevice9, CreateOffscreenPlainSurface, 7) { @autoreleasepool { DEV; return out_obj(a[5], surf_create(d, a[1], a[2], a[3], 0, 0)); } }
+COM(IDirect3DDevice9, CreateRenderTarget, 9) { @autoreleasepool { DEV; return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 1, a[4], 0)); } }
+COM(IDirect3DDevice9, CreateDepthStencilSurface, 9) { @autoreleasepool { DEV; return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 2, a[4], 0)); } }
+COM(IDirect3DDevice9, CreateOffscreenPlainSurface, 7) { @autoreleasepool { DEV; return out_obj(a[5], surf_create(d, a[1], a[2], a[3], 0, 0, 0)); } }
 static res *buf_create(device *d, int kind, uint32_t len, uint32_t usage, uint32_t fmt_or_fvf, uint32_t pool) {
     res *b = res_new(kind);
     b->size = len ? len : 4; b->usage = usage; b->fvf = fmt_or_fvf; b->fmt = fmt_or_fvf; b->pool = pool;
@@ -691,7 +726,7 @@ COM(D3DSurface, GetContainer, 3) {
     if (s->parent && s->parent->levels > 1) { PUTOBJ(a[2], s->parent->obj); return 0; }
     PUTOBJ(a[2], g_dev->obj); return 0;
 }
-COM(D3DSurface, GetDesc, 2) { res *s = R(a[0]); uint32_t *o = P(a[1]); o[0] = s->fmt; o[1] = 1; o[2] = s->usage; o[3] = s->pool; o[4] = s->parent->samples; o[5] = 0; o[6] = s->w; o[7] = s->h; return 0; }
+COM(D3DSurface, GetDesc, 2) { res *s = R(a[0]); uint32_t *o = P(a[1]); o[0] = s->fmt; o[1] = 1; o[2] = s->usage; o[3] = s->pool; o[4] = s->parent->unasked ? 0 : s->parent->samples; o[5] = 0; o[6] = s->w; o[7] = s->h; return 0; }
 COM(D3DSurface, LockRect, 4) { res *s = R(a[0]); s->locked_off = a[3]; return lock_rect(s->parent, s->level, s->face, a[1], a[2]); }
 COM(D3DSurface, UnlockRect, 1) { @autoreleasepool { res *s = R(a[0]); if (!(s->locked_off & 0x10)) upload_sub(g_dev, s->parent, s->level, s->face); return 0; } }
 COM(D3DSurface, GetDC, 2) { *(uint32_t *)P(a[1]) = 0x00060001; return 0; }
@@ -728,14 +763,16 @@ static void blit_copy(device *d, res *src, const int32_t *sr, res *dst, const in
     if (st->fi->mtl != dt->fi->mtl) { static int warned2; if (!warned2++) fprintf(stderr, "d3d: copy between formats %#x -> %#x skipped\n", st->fmt, dt->fmt); return; }
     if (sx + w > src->w) w = src->w - sx; if (sy + h > src->h) h = src->h - sy;
     if (dx + w > dst->w) w = dst->w - dx; if (dy + h > dst->h) h = dst->h - dy;
-    if (st->zoom || dt->zoom) { static int warned3; if (!warned3++) fprintf(stderr, "d3d: copy of an enlarged target skipped\n"); return; }
+    if (st->small || dt->small) { static int warned3; if (!warned3++) fprintf(stderr, "d3d: copy of an enlarged target skipped\n"); return; }
     ms_resolve(d, st); if (dt->ms_new && (dx || dy || w < dst->w || h < dst->h)) ms_resolve(d, dt);   /* a part of dt stays */
+    uint32_t sz = st->zoom ?: 1, dz = dt->zoom ?: 1; if (sz != dz) { if (dt->fi->depth) return; scale_copy(d, st->tex, src->level, src->face, (uint32_t[]){sx * sz, sy * sz, w * sz, h * sz}, dt->tex, dst->level, dst->face, (uint32_t[]){dx * dz, dy * dz, w * dz, h * dz}); goto copied; }
+    sx *= sz; sy *= sz; dx *= sz; dy *= sz; w *= sz; h *= sz;
     enc_end(d); cmd_begin(d);
     id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
     [be copyFromTexture:st->tex sourceSlice:src->face sourceLevel:src->level sourceOrigin:MTLOriginMake(sx, sy, 0) sourceSize:MTLSizeMake(w, h, 1)
               toTexture:dt->tex destinationSlice:dst->face destinationLevel:dst->level destinationOrigin:MTLOriginMake(dx, dy, 0)];
     [be endEncoding];
-    dt->gpu_dirty = 1; dt->ms_new = 0; dt->tex_new = dt->ms != nil;
+    copied: dt->gpu_dirty = 1; dt->ms_new = 0; dt->tex_new = dt->ms != nil;
 }
 COM(IDirect3DDevice9, StretchRect, 6) { @autoreleasepool { DEV; blit_copy(d, R(a[1]), a[2] ? P(a[2]) : 0, R(a[3]), a[4] ? P(a[4]) : 0); return 0; } }
 COM(IDirect3DDevice9, UpdateSurface, 5) {
@@ -789,6 +826,10 @@ COM(IDirect3DDevice9, GetDepthStencilSurface, 2) { DEV; if (!d->ds) { *(uint32_t
 void begin_pass(device *d) {
     if (d->enc) return;
     res *ds = d->ds; if (ds && (ds->w < d->rt[0]->w || ds->h < d->rt[0]->h)) ds = 0;
+    if (ds && d->rt[0]->parent == d->bb->parent && (ds->parent->zoom != d->bb->parent->zoom || (d->bb->parent->unasked && !ds->parent->samples && !ds->parent->unasked))) {   /* the program's own depth buffer, with a back buffer made larger: it becomes as large */
+        uint32_t z = d->bb->parent->zoom, n = d->bb->parent->samples; res *p = ds->parent; g_zoom = z; res *nt = tex_create(d, K_TEX, p->w, p->h, 1, 1, p->usage, p->fmt, p->pool); g_zoom = 0;
+        if (nt) { ms_drop(p); [p->tex release]; [p->view release]; p->tex = nt->tex; p->view = nt->view; nt->tex = nil; nt->view = nil; p->zoom = z; if (n > 1) ms_create(d, p, n, z); p->unasked = 1; }
+    }
     /* antialiased when every target and the depth buffer have the same samples and none was last written as a plain
        picture (a copy into it), unless this pass clears it; else all are drawn to as plain pictures */
     uint32_t n = d->rt[0]->parent->samples; int ms = n > 1;

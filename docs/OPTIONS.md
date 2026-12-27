@@ -41,14 +41,17 @@ from the launcher would lose the environment and make a second icon.
   first start can take several seconds before it, the time macOS needs to load a large program.
 - It is signed with `com.apple.security.files.user-selected.read-write` alone. macOS ends a program that asks for a sandbox
   again in a process that has one, unless it asks to inherit it, and then shows it no panel to choose a folder.
-- A converted game asks for one pixel a point in the `Info.plist` both share; the launcher changes that key in memory
-  (`launcher/Views/Main.swift`).
+- Most converted games ask for one pixel a point in the `Info.plist` both share; the launcher changes that key in memory
+  (`launcher/Views/Main.swift`). A 32-bit program built with the full window layer asks for a Retina screen's density: its
+  text is drawn with it (`w64/draw.h`, `DAISY_DENSE=0` turns it off), and what the program reads stays the same.
 
 ## Adding a game
 
 Write `games/<game>/game.json`, and a C file for an addition that is not in the runtime already. Such a file checks
 that it knows the program before it changes anything in it, and says so in the log when it does not. An option with the
 id of a general one only says what is different: UNCHARTED 4 has other bounds, another default and a warning for `cores`.
+Chessmaster has "Sharp 3D board": `PE2_BACKBUFFER=2:4` draws its Direct3D 9 back buffer twice as large as the game knows,
+with 4 samples a pixel. The game's own setting, `antialiasing_samples`, is read by none of its files.
 
 ## The number of cores
 

@@ -725,7 +725,7 @@ static char *gen_ps(prog *p, const shader_key *key) {
     }
     sbf(&b, ") {\n    PSOut out;\n");
     declare_temps(&g);
-    sbf(&b, "    float4 vPos = float4(in.pos.xy, 0.0, 0.0); float4 vFace = float4(vFaceB ? 1.0 : -1.0); (void)vPos; (void)vFace;\n");
+    sbf(&b, "    float4 vPos = float4(in.pos.xy%s, 0.0, 0.0); float4 vFace = float4(vFaceB ? 1.0 : -1.0); (void)vPos; (void)vFace;\n", p->uses_vpos ? " * (drv.ffmisc.z > 0.0 ? drv.ffmisc.z : 1.0)" : "");   /* ffmisc.z: 1 over how many times larger than the program knows the target is */
     sbf(&b, "    float tm[3] = {0.0, 0.0, 0.0}; (void)tm;\n");
     if (p->major >= 3) { for (int i = 0; i < 16; i++) if (p->pin[i].used) sbf(&b, "    float4 v%d = in.v%d;\n", i, i); }
     else {

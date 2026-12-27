@@ -22,7 +22,7 @@ An option:
   label, help, warning (shown below warn_below), advanced: for the launcher, in English and French
 In game.json, "programs" names the programs an option is for (all of the description's when absent), and an option with
 the id of a general one only says what is different.
-"saves" is the folder of the saves, below the program's data; a program's "save_files", where its save files are in it
+"saves", when the launcher is to show them, is the folder of the saves, below the program's data; a program's "save_files", where its save files are in it
 (folders, then *.extension): the launcher then knows a copy of any of these folders when the user imports one.
 "macos" is the first macOS the game may run on, when it needs more than DAISY does: older ones refuse to open the app.
 A 64-bit program's "arguments" are words it always gets on its command line, whoever starts it and whatever the options."""
@@ -70,7 +70,7 @@ def find(folder, exe):
     d = g = None; r = {'program': name}
     for d2, g2 in descriptions():
         p = g2['programs'].get(name)
-        if p and (p['contains'].encode('utf-16le') in b or p['contains'].encode() in b): d, g = d2, g2; r.update(title=p['title'], saves=g['saves'], arguments=p.get('arguments', ''), macos=g.get('macos', ''), **{k: p[k] for k in ('save_files',) if k in p}); break
+        if p and (p['contains'].encode('utf-16le') in b or p['contains'].encode() in b): d, g = d2, g2; r.update(title=p['title'], arguments=p.get('arguments', ''), macos=g.get('macos', ''), **{k: p[k] for k in ('save_files',) if k in p}, **{k: g[k] for k in ('saves',) if k in g}); break
     folder = os.path.dirname(os.path.join(folder, exe)); exe = os.path.basename(exe)
     opts = [o for o in merged(d, g, name) if o.get('bits', kind[0]) == kind[0] and ('needs' not in o or names_library(folder, exe, o['needs']))]
     r['options'] = [{k: v for k, v in o.items() if k not in ('source', 'bits', 'needs')} for o in opts]; r['sources'] = [o['source'] for o in opts if 'source' in o]
@@ -137,7 +137,8 @@ def problems(d, g):
         if not re.fullmatch(r'[\w-]*( [\w-]+)*', p.get('arguments', '')): bad.append(f'{n}: arguments are words, with a space between two')
         bad += wrong_options(merged(d, g, n))
     if 'macos' in g and not re.fullmatch(r'\d+\.\d+', str(g['macos'])): bad.append('macos: a version, as 26.0')
-    if not g.get('saves') or g['saves'].startswith('/') or '..' in g['saves']: bad.append('saves: a folder below the program\'s data')
+    if any('save_files' in p for p in g['programs'].values()) and 'saves' not in g: bad.append('save_files without saves')
+    if 'saves' in g and (not g['saves'] or g['saves'].startswith('/') or '..' in g['saves']): bad.append('saves: a folder below the program\'s data')
     for o in g['options']:
         if set(o.get('programs', [])) - set(g['programs']): bad.append(f'{o.get("id")}: a program the description does not have')
     return bad
@@ -169,7 +170,7 @@ def selftest():
             r = find(t, exe); return r and ([o['id'] for o in r['options']], r.get('title'))
         for d, g in descriptions():
             for exe, p in g['programs'].items():
-                r = ids(sample(p['contains'].encode('utf-16le') + b'd3d12.dll'), exe); ok(r and r[1] == p['title'] and 'gpu' in r[0], f'{exe} is known: {r}')
+                r = ids(sample(p['contains'].encode('utf-16le') + b'd3d12.dll'), exe); ok(r and r[1] == p['title'] and 'gpu' in r[0] and {o['id'] for o in g['options'] if exe in o.get('programs', [exe])} <= set(r[0]), f'{exe} is known: {r}')
                 r = ids(sample(b'another program'), exe); ok(r and r[1] is None and r[0] == ['cores', 'fps', 'log'], f'another program named {exe} is not')
                 r = ids(sample(p['contains'].encode('utf-16le')), 'other.exe'); ok(r and r[1] is None, 'nor one with another name')
         ok(ids(sample(b''))[0] == ['cores', 'fps', 'log'] and ids(sample(b'', 32))[0] == ['cores', 'fps', 'log'], 'any program with a window has the general options, 64 and 32-bit')

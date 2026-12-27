@@ -532,7 +532,7 @@ uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint
             dv.bumpmat[i][0] = f_of(s->tss[i][7]); dv.bumpmat[i][1] = f_of(s->tss[i][8]); dv.bumpmat[i][2] = f_of(s->tss[i][9]); dv.bumpmat[i][3] = f_of(s->tss[i][10]);
             dv.bumpmat[8 + i][0] = f_of(s->tss[i][22]); dv.bumpmat[8 + i][1] = f_of(s->tss[i][23]);
         }
-        dv.ffmisc[0] = f_of(rs[154]); dv.ffmisc[1] = rs[29] ? 1.0f : 0.0f;
+        dv.ffmisc[0] = f_of(rs[154]) * d->pass_zoom; dv.ffmisc[1] = rs[29] ? 1.0f : 0.0f; dv.ffmisc[2] = 1.0f / d->pass_zoom;
         [e setVertexBytes:&dv length:sizeof dv atIndex:3];
         [e setFragmentBytes:&dv length:sizeof dv atIndex:3];
         /* constants */

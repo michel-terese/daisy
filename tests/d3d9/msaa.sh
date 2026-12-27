@@ -10,5 +10,6 @@ mkdir "$T/learn"; export PE2_LEARN_DIR="$T/learn" MTL_DEBUG_LAYER=1; f=0
 a=$(PE2_NO_MSAA=1 "$T/msaa" off 2>/dev/null) || f=1; b=$("$T/msaa" none 2>/dev/null) || f=1; echo "$a" | grep -v "^ok"; echo "$b" | grep -v "^ok"
 PE2_AA_TARGETS=36:4 "$T/msaa" target 2>"$T/err" || f=1; grep "failed\|rror" "$T/err" | head; "$T/msaa" plain 2>/dev/null || f=1
 PE2_AA_TARGETS=36:4:2 "$T/msaa" target 2>"$T/err" || f=1; grep "failed\|rror" "$T/err" | head
+for z in 2:4 2; do PE2_BACKBUFFER=$z "$T/msaa" none 2>"$T/err" || f=1; grep "failed\|rror" "$T/err" | head; done
 [ -n "$b" ] && [ "$(echo "$a" | grep picture)" = "$(echo "$b" | grep picture)" ] || { echo "FAIL turned off, the picture is another one"; f=1; }
 exit $f
