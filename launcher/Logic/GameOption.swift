@@ -15,10 +15,13 @@ struct GameOption: Decodable, Identifiable, Equatable {
     let label: LocalizedText
     let help: LocalizedText
     let warning: LocalizedText?
+    /// A switch the game keeps itself, because it can be changed while it runs: a preference of the app, true when the
+    /// switch is off. It is not in options.txt, so that there is one choice, not two.
+    let offPreference: String?
 
     private enum CodingKeys: String, CodingKey {
         case id, type, variables, min, max, unlimited, advanced, label, help, warning
-        case defaultValue = "default", warnBelow = "warn_below"
+        case defaultValue = "default", warnBelow = "warn_below", offPreference = "off_preference"
     }
 
     /// The number of processors is passed by the decoder, so that a test can choose it.
@@ -32,6 +35,7 @@ struct GameOption: Decodable, Identifiable, Equatable {
         label = try values.decode(LocalizedText.self, forKey: .label)
         help = try values.decode(LocalizedText.self, forKey: .help)
         warning = try values.decodeIfPresent(LocalizedText.self, forKey: .warning)
+        offPreference = try values.decodeIfPresent(String.self, forKey: .offPreference)
         guard try values.decode(String.self, forKey: .type) == "integer" else {
             kind = .toggle
             defaultValue = try values.decode(Bool.self, forKey: .defaultValue) ? .on : .off

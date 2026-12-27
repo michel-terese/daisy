@@ -56,4 +56,6 @@ if __name__ == '__main__':
         open(f, 'w').write('cores=1\nfps=60\nlog=on\nloading=off\n'); v = variables(game()); r = subprocess.run([w + '/logic', s + '/game.json', '--read', f, str(n)], capture_output=True, text=True).stdout
         ok(v['told'] == '1' and v['PE2_MAX_FPS'] == '60' and all(v[x] == '1' for x in log) and v['U4_CHARGE'] == '-' and r == 'cores=1\nfps=60\nlog=on\n', f'{bits}-bit: the choices, read alike', f'{v} {r}')
         ok(subprocess.run([w + '/logic', s + '/game.json', '--general'], env=env).returncode == 0, f'{bits}-bit: the launcher without saves')
+    open(w + '/game/any.exe', 'wb').write(games.sample(b'd3d9.dll', 32)); open(w + '/full.json', 'w').write(games.app_json(games.find(w + '/game', 'any.exe')))
+    r = subprocess.run([w + '/logic', w + '/full.json', '--preference', w + '/preference'], env=env, capture_output=True, text=True); ok(r.returncode == 0, 'full screen: the game and the launcher share one choice', r.stdout + r.stderr)
     print(f'{bad} failed'); sys.exit(bool(bad))

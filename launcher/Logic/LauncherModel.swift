@@ -9,14 +9,18 @@ final class LauncherModel {
     let folder: GameFolder
     let language: Language
     private let environment: [String: String]
+    private let preferences: UserDefaults
     private let startGame: @MainActor (String) -> Int32
     private var file: OptionsFile
     var problem: String?
     var notice: String?
 
-    /// - Parameter name: the app's name, which is the title: an app can hold several games, each with a title of its own.
+    /// - Parameters:
+    ///   - name: the app's name, which is the title: an app can hold several games, each with a title of its own.
+    ///   - preferences: the app's, which the launcher and the game share.
     init(game: GameDescription, name: String, folder: GameFolder, language: Language = .preferred(),
          environment: [String: String] = ProcessInfo.processInfo.environment,
+         preferences: UserDefaults = .standard,
          startGame: @escaping @MainActor (String) -> Int32 = GameStarter.start) {
         self.game = game
         title = name
@@ -24,7 +28,12 @@ final class LauncherModel {
         self.language = language
         self.environment = environment
         self.startGame = startGame
+        self.preferences = preferences
         file = folder.readOptions(game.options)
+        for option in game.options {
+            guard let key = option.offPreference, preferences.object(forKey: key) != nil else { continue }
+            file.values[option.id] = preferences.bool(forKey: key) ? .off : .on
+        }
     }
 
     var texts: Texts { Texts(language: language) }
@@ -69,6 +78,11 @@ final class LauncherModel {
     func save() -> Bool {
         do {
             try folder.write(file, options: game.options)
+            for option in game.options {
+                guard let key = option.offPreference else { continue }
+                preferences.set(value(of: option) == .off, forKey: key)
+            }
+            preferences.synchronize()   // this process becomes the game at once
             return true
         } catch {
             problem = texts.notWritten(error.localizedDescription)

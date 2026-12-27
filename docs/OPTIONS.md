@@ -23,6 +23,9 @@ routes, which have entry points of their own.
    brings numbers within bounds, uses the default for what is not a value, sets the environment variables the runtime
    reads, and only then starts the C files of the options (`<name>_start()`). The log says what was chosen, and from where.
 
+"Full screen" (32-bit programs with Direct3D 9) is not in this file: the game changes it too, with Control-Command-F, and
+keeps it as a preference of the app, `DAISYWindowed`. The launcher reads and writes that one (`off_preference`).
+
 A variable that is already in the environment wins over the file, so a run from the Terminal is not changed by it.
 
 ## One app, one process

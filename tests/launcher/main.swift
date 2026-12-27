@@ -24,6 +24,38 @@ if arguments.count == 3, arguments[2] == "--general" {
     exit(passed ? 0 : 1)
 }
 
+// main <daisy-game.json> --preference <work folder>       the switch the game keeps itself (full screen)
+if arguments.count == 4, arguments[2] == "--preference" {
+    let game = try GameDescription.load(from: description, processorCount: 10)
+    let work = URL(filePath: arguments[3], directoryHint: .isDirectory), key = "DAISYWindowed", suite = "daisy.launcher.test"
+    try? FileManager.default.removeItem(at: work)
+    try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+    let place = GameFolder(app: work.appending(path: "x.app"), executableName: "x", home: work, containerHome: work)
+    let kept = UserDefaults(suiteName: suite)!
+    kept.removePersistentDomain(forName: suite)
+    func model(_ environment: [String: String] = [:]) -> LauncherModel {
+        LauncherModel(game: game, name: "x", folder: place, environment: environment, preferences: kept) { _ in 0 }
+    }
+    let option = game.options.first { $0.id == "fullscreen" }!
+    var results: [Bool] = []
+    let first = model()
+    results.append(first.value(of: option) == .on && first.hasDefaults && first.mainOptions.map(\.id) == ["cores", "fps", "fullscreen"])
+    first.set(.off, for: option); first.play()
+    results.append(kept.bool(forKey: key) && first.problem == nil)
+    results.append(try !String(contentsOf: place.optionsFile, encoding: .utf8).contains("fullscreen"))
+    results.append(model().value(of: option) == .off)
+    kept.set(false, forKey: key)                                        // as the shortcut does in the game
+    try Data("fullscreen=off\n".utf8).write(to: place.optionsFile)      // not read there
+    results.append(model().value(of: option) == .on)
+    kept.set(true, forKey: key)
+    let last = model(); last.restoreDefaults(); last.play()
+    results.append(!kept.bool(forKey: key))
+    results.append(model(["PE2_WINDOWED": "1"]).deciding(option) == "PE2_WINDOWED")
+    kept.removePersistentDomain(forName: suite)
+    print("preference: \(results)")
+    exit(results.allSatisfy { $0 } ? 0 : 1)
+}
+
 var failed = 0
 func check(_ condition: Bool, _ what: String) {
     print(condition ? "ok  " : "FAIL", what)

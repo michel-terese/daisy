@@ -105,8 +105,8 @@ that embed Chromium (CEF) get the Mac's own Chromium of the same version.
 - A game takes the mouse while it's in front. Press Command-Tab, or hold Command, to get the pointer back. Click in the
   game to go back to it.
 - A full-screen 32-bit Direct3D 9 game that uses the full window layer switches between full screen and a window with
-  Control-Command-F (or the window's green button), and starts the way you left it.
-- To start a full-screen 32-bit game in a window, start it from Terminal with `PE2_WINDOWED=1`, for example
+  Control-Command-F (or the window's green button), and starts the way you left it. The launcher's **Full screen** box is the same choice.
+- To start a full-screen 32-bit game in a window, clear that box, or start it from Terminal with `PE2_WINDOWED=1`, for example
   `PE2_WINDOWED=1 open -a "My Game"`.
 
 ## When something goes wrong

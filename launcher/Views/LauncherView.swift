@@ -50,7 +50,7 @@ struct LauncherView: View {
             .controlSize(.large)
             .padding()
         }
-        .frame(width: 560, height: model.saves == nil ? 520 : 680)
+        .frame(width: 560, height: (model.saves == nil ? 520 : 680) + (model.mainOptions.count > 2 ? 80 : 0))
         .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder], onCompletion: model.importSaves)
         .alert(texts.problem, isPresented: Binding { model.problem != nil } set: { if !$0 { model.problem = nil } }) {
         } message: {

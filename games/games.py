@@ -13,6 +13,9 @@ An option:
   default     an integer, "cpus", "game" (no variable: the program does as it would alone), or true/false
   unlimited   an integer option that also takes 0, for no limit
   variables   the environment variables it sets; on/off are a switch's values, null leaves the variable out
+  off_preference  a switch without on/off: the program keeps the choice itself, as this Boolean preference of the app, true when
+              the switch is off. The launcher reads and writes it there, options.txt has nothing of it, and a variable
+              that is set only tells that the choice was made elsewhere
   source      a C file, beside the description, built into the program; <name>_start() is called once the options are read
   bits        64 or 32: only for programs of that kind
   needs       only for a program that names this library, itself or in a DLL beside it
@@ -77,6 +80,7 @@ def table(g):
     s = lambda v: 'NULL' if v is None else '"%s"' % v
     rows = ''
     for o in g['options']:
+        if 'off_preference' in o: continue
         v = '{%s}' % ', '.join([s(x) for x in o['variables']] + ['NULL'])
         if o['type'] == 'switch': rows += f'    {{"{o["id"]}", {v}, .on = {s(o["on"])}, .off = {s(o["off"])}, .is_switch = 1, .def = {int(o["default"])}}},\n'
         else:
@@ -112,7 +116,9 @@ def wrong_options(opts):
         v = o.get('variables') or []
         if not 1 <= len(v) <= 4 or any(not re.fullmatch('[A-Z][A-Z0-9_]*', x) for x in v): bad.append(f'{i}: one to four variables')
         if 'source' in o and not (os.path.isfile(o['source']) and f'void {os.path.splitext(os.path.basename(o["source"]))[0]}_start(void)' in open(o['source'], encoding='utf-8').read()): bad.append(f'{i}: no {o["source"]} with its _start function')
-        if o.get('type') == 'switch':
+        if 'off_preference' in o:
+            if o.get('type') != 'switch' or type(o.get('default')) is not bool or {'on', 'off', 'source'} & set(o) or not re.fullmatch('[A-Za-z]+', o['off_preference']): bad.append(f'{i}: a switch kept as a preference has a default, no on, off or source')
+        elif o.get('type') == 'switch':
             if type(o.get('default')) is not bool or 'on' not in o or 'off' not in o or o['on'] == o['off']: bad.append(f'{i}: a switch has default, on and off')
         elif o.get('type') == 'integer':
             lo, hi, de = o.get('min'), o.get('max'), o.get('default')
@@ -169,6 +175,9 @@ def selftest():
         ok(ids(sample(b''))[0] == ['cores', 'fps', 'log'] and ids(sample(b'', 32))[0] == ['cores', 'fps', 'log'], 'any program with a window has the general options, 64 and 32-bit')
         v = [next(o['variables'] for o in find(t, 'any.exe')['options'] if o['id'] == 'log')]; ids(sample(b'')); v.append(next(o['variables'] for o in find(t, 'any.exe')['options'] if o['id'] == 'log'))
         ok('PE2_TRACE' in v[0] and 'W64_EXC' in v[1], 'each kind has its own log variables')
+        ok(ids(sample(b'D3D9.dll', 32))[0] == ['cores', 'fps', 'fullscreen', 'log'] and 'fullscreen' not in ids(sample(b'd3d9.dll'))[0], 'full screen: a 32-bit program with Direct3D 9')
+        ids(sample(b'd3d9.dll', 32)); r = find(t, 'any.exe'); ok('fullscreen' not in table(r) and '"off_preference": "DAISYWindowed"' in app_json(r), 'the launcher knows of it, options.c does not')
+        ok(wrong_options([dict(o, on='1') if 'off_preference' in o else o for o in general()]), 'a preference with a value for a variable is seen')
         ok('gpu' in ids(sample(b'D3D12.dll'))[0] and 'gpu' in ids(sample(b''), dll=b'x d3d12.dll')[0] and 'gpu' not in ids(sample(b'd3d12.dll', 32))[0], 'the GPU option: with Direct3D 12 only')
         ok(ids(sample(b'', console=True)) is None and ids(sample(b'SDL2.dll', console=True)), 'none for a console program, unless it opens windows')
         ok(ids(b'MZ') is None, 'nor for what is not a program')

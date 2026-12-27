@@ -15,6 +15,13 @@
                 "fr": "Pour les programmes qui dessinent avec Direct3D 9, 11 ou 12. « Réglage du jeu » laisse le choix au jeu." }
     },
     {
+      "id": "fullscreen", "type": "switch", "bits": 32, "needs": "d3d9.dll", "variables": ["PE2_WINDOWED"],
+      "off_preference": "DAISYWindowed", "default": true,
+      "label": { "en": "Full screen (⌃⌘F)", "fr": "Plein écran (⌃⌘F)" },
+      "help": { "en": "Control-Command-F switches between full screen and a window while you play, and the choice is kept here. For a game set to full screen in its own settings.",
+                "fr": "Contrôle-Commande-F passe du plein écran à une fenêtre pendant le jeu, et ce choix est retenu ici. Pour un jeu réglé en plein écran dans ses propres options." }
+    },
+    {
       "id": "gpu", "type": "switch", "advanced": true, "bits": 64, "needs": "d3d12.dll", "variables": ["W64_GPUSERIAL"],
       "on": null, "off": "1", "default": true,
       "label": { "en": "Simultaneous GPU computations", "fr": "Calculs GPU simultanés" },
