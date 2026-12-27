@@ -1,15 +1,14 @@
 import Foundation
 
-/// Contents/Resources/daisy-game.json: the options of a program and, for a game DAISY knows, its title and where it keeps
-/// its saves (below its data folder). `saveFiles` tells where the files are in there: `folder/folder/*.extension`.
+/// Contents/Resources/daisy-game.json: the options of a program and, for a game DAISY knows, where it keeps its saves
+/// (below its data folder). `saveFiles` tells where the files are in there: `folder/folder/*.extension`.
 struct GameDescription: Decodable, Equatable {
-    let title: String?
     let saves: String?
     let saveFiles: String?
     let options: [GameOption]
 
     enum CodingKeys: String, CodingKey {
-        case title, saves, options
+        case saves, options
         case saveFiles = "save_files"
     }
 

@@ -13,7 +13,7 @@ if arguments.count == 5, arguments[2] == "--read" {
     exit(0)
 }
 
-// main <daisy-game.json> --general                        the general options, which name no title and no saves
+// main <daisy-game.json> --general                        the general options, which name no saves
 if arguments.count == 3, arguments[2] == "--general" {
     let game = try GameDescription.load(from: description, processorCount: 10)
     let place = GameFolder(app: URL(filePath: "/nowhere/x.app"), executableName: "x", home: URL(filePath: "/a"), containerHome: URL(filePath: "/c"))
@@ -62,6 +62,7 @@ func model(_ environment: [String: String] = [:], in place: GameFolder = beside,
     LauncherModel(game: game, name: "Essai", folder: place, language: .french, environment: environment) { started.append($0); return result }
 }
 let first = model()
+check(first.title == "Essai", "the title is the app's name, not the one of its first game")
 check(first.hasDefaults && !first.hidesLauncher && !first.hasSaves, "the first time: defaults")
 first.set(.number(10), for: option("cores")); first.set(.number(90), for: option("fps")); first.set(.off, for: option("gpu")); first.set(.number(3), for: option("loading"))
 first.hidesLauncher = true

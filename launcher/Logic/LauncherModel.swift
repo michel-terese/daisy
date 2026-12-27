@@ -14,12 +14,12 @@ final class LauncherModel {
     var problem: String?
     var notice: String?
 
-    /// - Parameter name: the app's name, the title of a program that is not known.
+    /// - Parameter name: the app's name, which is the title: an app can hold several games, each with a title of its own.
     init(game: GameDescription, name: String, folder: GameFolder, language: Language = .preferred(),
          environment: [String: String] = ProcessInfo.processInfo.environment,
          startGame: @escaping @MainActor (String) -> Int32 = GameStarter.start) {
         self.game = game
-        title = game.title ?? name
+        title = name
         self.folder = folder
         self.language = language
         self.environment = environment

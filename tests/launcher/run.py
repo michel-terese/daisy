@@ -55,5 +55,5 @@ if __name__ == '__main__':
         v = variables(game()); ok(v['told'] == str(n) and v['PE2_MAX_FPS'] == '-' and all(v[x] == '-' for x in log), f'{bits}-bit, without a file: as alone', v)
         open(f, 'w').write('cores=1\nfps=60\nlog=on\nloading=off\n'); v = variables(game()); r = subprocess.run([w + '/logic', s + '/game.json', '--read', f, str(n)], capture_output=True, text=True).stdout
         ok(v['told'] == '1' and v['PE2_MAX_FPS'] == '60' and all(v[x] == '1' for x in log) and v['U4_CHARGE'] == '-' and r == 'cores=1\nfps=60\nlog=on\n', f'{bits}-bit: the choices, read alike', f'{v} {r}')
-        ok(subprocess.run([w + '/logic', s + '/game.json', '--general'], env=env).returncode == 0, f'{bits}-bit: the launcher without a title or saves')
+        ok(subprocess.run([w + '/logic', s + '/game.json', '--general'], env=env).returncode == 0, f'{bits}-bit: the launcher without saves')
     print(f'{bad} failed'); sys.exit(bool(bad))
