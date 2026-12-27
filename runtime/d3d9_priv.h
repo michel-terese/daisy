@@ -24,6 +24,11 @@ struct res {
     uint32_t fmt, usage, pool, w, h, d, levels, faces;
     const fmtinfo *fi;
     id<MTLTexture> tex, view;
+    /* An antialiased surface: ms holds `samples` colours (or depths) per pixel and is what is drawn to, tex the picture
+       made of them, which is what anything else reads. ms_new: ms has drawing that tex lacks (ms_resolve brings it over);
+       tex_new: tex was written by a copy or drawn to by itself, and ms is stale until it is cleared; st_new: so is its
+       stencil, which programs often leave out of a clear although they never use it. */
+    id<MTLTexture> ms; uint32_t samples; uint8_t ms_new, tex_new, st_new;
     uint32_t *sub_obj;
     uint8_t **shadow; uint32_t *pitch, *slice;
     uint8_t gpu_dirty;
@@ -82,6 +87,7 @@ typedef struct {
     float light[32][26]; uint8_t light_set[32], light_on[32];   /* D3DLIGHT9s as the program gave them (not part of the state blocks here) */
     uint32_t pp[14]; gp hwnd;
     res *bb, *ds_auto, *rt[4], *ds;
+    uint32_t pass_samples;   /* of the open pass; 1: not antialiased */
     float clear_color[4]; float clear_z; uint32_t clear_stencil; int clear_flags;
     int in_scene;
     NSMutableDictionary *libs, *pipes, *dss, *samplers, *fvfdecls;
@@ -97,6 +103,8 @@ void cmd_begin(device *d);
 void enc_end(device *d);
 void cmd_commit(device *d, int wait);
 void begin_pass(device *d);
+void ms_resolve(device *d, res *t);
+uint32_t d9_samples(id<MTLDevice> dev, uint32_t fmt, uint32_t type);
 res *res_new(int kind);
 float f_of(uint32_t u);
 uint32_t u_of(float f);

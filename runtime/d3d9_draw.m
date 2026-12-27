@@ -79,7 +79,7 @@ typedef struct {
     uint32_t strides[16], stepfn[16];
     shader_key vk, pk;
     ff_key ff;
-    uint32_t rtfmt[4], dsfmt, stfmt;
+    uint32_t rtfmt[4], dsfmt, stfmt, samples;
     uint32_t blend[10];                    /* enable, src, dst, op, sep, srcA, dstA, opA, masks(4x4 bits), prim class */
 } pkey;
 
@@ -225,7 +225,7 @@ static id<MTLRenderPipelineState> pipeline(device *d, pkey *k, const elem *el, i
     }
     if (!vf || !pf) { [vf release]; [pf release]; d->pipes[key] = [NSNull null]; return nil; }
     MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
-    pd.vertexFunction = vf; pd.fragmentFunction = pf; [vf release]; [pf release];
+    pd.rasterSampleCount = k->samples; pd.vertexFunction = vf; pd.fragmentFunction = pf; [vf release]; [pf release];
     /* elements go to the fixed slots the shaders read (attr_slot_for); inputs the layout lacks read (0,0,0,1) */
     MTLVertexDescriptor *vd = [MTLVertexDescriptor vertexDescriptor];
     uint32_t used_streams = 0, slots = 0;
@@ -471,7 +471,7 @@ uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint
     k.blend[8] = (rs[168] & 0xf) | (rs[190] & 0xf) << 4 | (rs[191] & 0xf) << 8 | (rs[192] & 0xf) << 12;
     k.blend[9] = points;
     @autoreleasepool {
-        begin_pass(d);
+        begin_pass(d); k.samples = d->pass_samples; if (dsr && k.samples == 1 && dsr->parent->ms && s->rs[52]) dsr->parent->st_new = 1;
         id<MTLRenderPipelineState> p = pipeline(d, &k, el, nel, vs, ps);
         if (trd) fprintf(stderr, "d3d: draw prim %u count %u fvf %#x vs %u ps %u pipeline %s rt %ux%u\n", prim, count, s->fvf, k.vs, k.ps, p ? "ok" : "NONE", d->rt[0] ? d->rt[0]->w : 0, d->rt[0] ? d->rt[0]->h : 0);
         if (!p) return D3D_OK;

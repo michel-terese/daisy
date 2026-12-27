@@ -178,6 +178,47 @@ static res *tex_create(device *d, int kind, uint32_t w, uint32_t h, uint32_t dep
     }
     return t;
 }
+/* ---------------- antialiasing (multisampling) ----------------
+   The samples per pixel a surface of this format gets for a D3DMULTISAMPLE_TYPE (2..16 samples; 0 none; 1, "as the driver
+   likes", is not offered): what was asked if the Mac's GPU can, else 1. Formats a GPU of those years could not
+   antialias but Metal can (16-bit float) are offered: games ask before they use them. 32-bit float colours cannot be
+   averaged by every GPU and are not. PE2_NO_MSAA offers none. */
+uint32_t d9_samples(id<MTLDevice> dev, uint32_t fmt, uint32_t type) {
+    static int off = -1; if (off < 0) off = getenv("PE2_NO_MSAA") != 0;
+    if (off || type < 2 || type > 16) return 1;
+    switch (fmt) {
+    case 21: case 22: case 23: case 31: case 32: case 34: case 36: case 111: case 112: case 113:
+    case 70: case 71: case 75: case 77: case 80: return [dev supportsTextureSampleCount:type] ? type : 1;
+    default: return 1;
+    }
+}
+static void ms_attach(MTLRenderPassDescriptor *rp, res *t, id<MTLTexture> tx, MTLLoadAction la, MTLStoreAction sa) {
+    if (t->fi->depth) {
+        rp.depthAttachment.texture = tx; rp.depthAttachment.loadAction = la; rp.depthAttachment.storeAction = sa; rp.depthAttachment.clearDepth = 1.0;
+        if (t->fi->stencil) { rp.stencilAttachment.texture = tx; rp.stencilAttachment.loadAction = la; rp.stencilAttachment.storeAction = sa; }
+    } else { rp.colorAttachments[0].texture = tx; rp.colorAttachments[0].loadAction = la; rp.colorAttachments[0].storeAction = sa; rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1); }
+}
+static void ms_create(device *d, res *t, uint32_t type) {
+    uint32_t n = d9_samples(d->dev, t->fmt, type); if (n < 2) return;
+    MTLTextureDescriptor *td = [MTLTextureDescriptor new];
+    td.textureType = MTLTextureType2DMultisample; td.sampleCount = n; td.pixelFormat = t->fi->mtl; td.width = t->w; td.height = t->h;
+    td.usage = MTLTextureUsageRenderTarget; td.storageMode = MTLStorageModePrivate;
+    t->ms = [d->dev newTextureWithDescriptor:td]; [td release];
+    if (!t->ms) { fprintf(stderr, "d3d: no %ux antialiased %ux%u fmt %#x\n", n, t->w, t->h, t->fmt); return; }
+    t->samples = n;
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; ms_attach(rp, t, t->ms, MTLLoadActionClear, MTLStoreActionStore);   /* defined from the start, as tex is */
+    enc_end(d); cmd_begin(d); [[d->cmd renderCommandEncoderWithDescriptor:rp] endEncoding];
+    static int said; if (said++ < 8) fprintf(stderr, "d3d: %ux antialiasing for a %s %ux%u fmt %#x\n", n, t->fi->depth ? "depth buffer" : "target", t->w, t->h, t->fmt);
+}
+/* what was drawn antialiased, into the picture anything else reads; depth and stencil take the first sample's */
+void ms_resolve(device *d, res *t) {
+    if (!t || !t->ms || !t->ms_new) return;
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; ms_attach(rp, t, t->ms, MTLLoadActionLoad, MTLStoreActionStoreAndMultisampleResolve);
+    if (t->fi->depth) { rp.depthAttachment.resolveTexture = t->tex; if (t->fi->stencil) rp.stencilAttachment.resolveTexture = t->tex; } else rp.colorAttachments[0].resolveTexture = t->tex;
+    enc_end(d); cmd_begin(d); [[d->cmd renderCommandEncoderWithDescriptor:rp] endEncoding];
+    t->ms_new = 0;
+}
+static void ms_drop(res *t) { [t->ms release]; t->ms = nil; t->samples = 0; t->ms_new = t->tex_new = t->st_new = 0; }   /* the commands that use it hold it */
 static res *surface_for(res *t, uint32_t level, uint32_t face) {
     uint32_t i = face * t->levels + level;
     if (!t->sub_obj[i]) {
@@ -189,9 +230,10 @@ static res *surface_for(res *t, uint32_t level, uint32_t face) {
     }
     return R(t->sub_obj[i]);
 }
-static res *surf_create(device *d, uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage) {
+static res *surf_create(device *d, uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage, uint32_t mstype) {
     res *t = tex_create(d, K_TEX, w, h, 1, 1, usage, fmt, 0);
     if (!t) return 0;
+    if (mstype) ms_create(d, t, mstype);
     res *s = surface_for(t, 0, 0); s->ref = 1;
     return s;
 }
@@ -199,6 +241,7 @@ static void readback(device *d, res *t, uint32_t l, uint32_t face) {
     uint32_t i = face * t->levels + l, pitch, rows; level_pitch(t, l, &pitch, &rows);
     uint32_t w, h, dd; level_dims(t, l, &w, &h, &dd);
     if (t->fi->cv || t->fi->depth) return;
+    ms_resolve(d, t);
     id<MTLBuffer> b = [d->dev newBufferWithLength:pitch * rows * dd options:MTLResourceStorageModeShared];
     enc_end(d); cmd_begin(d);
     id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
@@ -247,6 +290,7 @@ static void upload_sub(device *d, res *t, uint32_t l, uint32_t face) {
     if ((t->usage & 0x400) && l == 0 && t->levels > 1) [be generateMipmapsForTexture:t->tex];
     [be endEncoding];
     [b release];
+    t->ms_new = 0; t->tex_new = t->ms != nil;
 }
 
 /* ---------------- buffers ---------------- */
@@ -326,8 +370,8 @@ static void make_backbuffer(device *d) {
     uint32_t w = d->pp[0], h = d->pp[1];
     if (!w || !h) { int cw, ch; pe2_window_size(d->hwnd, &cw, &ch); w = cw; h = ch; d->pp[0] = w; d->pp[1] = h; }
     uint32_t f = d->pp[2] == 22 || d->pp[2] == 0 ? 21 : d->pp[2];
-    d->bb = surf_create(d, w, h, f, 1);
-    d->ds_auto = d->pp[9] ? surf_create(d, w, h, d->pp[10], 2) : 0;
+    d->bb = surf_create(d, w, h, f, 1, d->pp[4]);
+    d->ds_auto = d->pp[9] ? surf_create(d, w, h, d->pp[10], 2, d->pp[4]) : 0;
     d->rt[0] = d->bb; d->ds = d->ds_auto;
     d->layer.drawableSize = CGSizeMake(w, h); [CATransaction flush];   /* this thread never sleeps in a run loop: send the change now */
     extern void pe2_set_mode(gp, int, int);
@@ -475,7 +519,7 @@ static void frame_cap(device *d) {
    needs and presents the whole at its own size. The drawable takes the size of the part shown, the layer stretches it. */
 static uint32_t present(device *d, const int32_t *src, const int32_t *dst) {
     @autoreleasepool {
-        enc_end(d); cmd_begin(d);
+        enc_end(d); cmd_begin(d); ms_resolve(d, d->bb->parent);
         g_total_frames++;
         if (g_total_frames % 600 == 2 && getenv("PE2_LAYER_TRACE") && pe2_layer_trace) pe2_layer_trace(d->layer);   /* where the game's layer is */
         if (getenv("PE2_SHOT_DIR")) { int every = getenv("PE2_SHOT_EVERY") ? atoi(getenv("PE2_SHOT_EVERY")) : 300; if (every > 0 && g_total_frames % every == 0) dump_frame(d, g_total_frames); }
@@ -534,6 +578,7 @@ COM(IDirect3DDevice9, Reset, 2) {
     d->layer.displaySyncEnabled = pp[13] != 0x80000000u && !getenv("PE2_NO_VSYNC");
     cmd_commit(d, 1);
     memcpy(d->pp, pp, 56);
+    if (d->bb) ms_drop(d->bb->parent); if (d->ds_auto) ms_drop(d->ds_auto->parent);   /* large, and the program has given them back */
     cmd_begin(d);
     for (int i = 1; i < 4; i++) d->rt[i] = 0;
     make_backbuffer(d);
@@ -547,9 +592,9 @@ static uint32_t out_obj(gp pp, res *r) { if (!r) return D3DERR_INVALIDCALL; PUTO
 COM(IDirect3DDevice9, CreateTexture, 9) { @autoreleasepool { DEV; TR("d3d: CreateTexture %ux%u lv %u usage %#x fmt %#x pool %u\n", a[1], a[2], a[3], a[4], a[5], a[6]); return out_obj(a[7], tex_create(d, K_TEX, a[1], a[2], 1, a[3], a[4], a[5], a[6])); } }
 COM(IDirect3DDevice9, CreateVolumeTexture, 10) { @autoreleasepool { DEV; return out_obj(a[8], tex_create(d, K_VOL, a[1], a[2], a[3], a[4], a[5], a[6], a[7])); } }
 COM(IDirect3DDevice9, CreateCubeTexture, 8) { @autoreleasepool { DEV; return out_obj(a[6], tex_create(d, K_CUBE, a[1], a[1], 1, a[2], a[3], a[4], a[5])); } }
-COM(IDirect3DDevice9, CreateRenderTarget, 9) { @autoreleasepool { DEV; return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 1)); } }
-COM(IDirect3DDevice9, CreateDepthStencilSurface, 9) { @autoreleasepool { DEV; return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 2)); } }
-COM(IDirect3DDevice9, CreateOffscreenPlainSurface, 7) { @autoreleasepool { DEV; return out_obj(a[5], surf_create(d, a[1], a[2], a[3], 0)); } }
+COM(IDirect3DDevice9, CreateRenderTarget, 9) { @autoreleasepool { DEV; return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 1, a[4])); } }
+COM(IDirect3DDevice9, CreateDepthStencilSurface, 9) { @autoreleasepool { DEV; return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 2, a[4])); } }
+COM(IDirect3DDevice9, CreateOffscreenPlainSurface, 7) { @autoreleasepool { DEV; return out_obj(a[5], surf_create(d, a[1], a[2], a[3], 0, 0)); } }
 static res *buf_create(device *d, int kind, uint32_t len, uint32_t usage, uint32_t fmt_or_fvf, uint32_t pool) {
     res *b = res_new(kind);
     b->size = len ? len : 4; b->usage = usage; b->fvf = fmt_or_fvf; b->fmt = fmt_or_fvf; b->pool = pool;
@@ -559,10 +604,12 @@ static res *buf_create(device *d, int kind, uint32_t len, uint32_t usage, uint32
 COM(IDirect3DDevice9, CreateVertexBuffer, 7) { @autoreleasepool { DEV; return out_obj(a[5], buf_create(d, K_VB, a[1], a[2], a[3], a[4])); } }
 COM(IDirect3DDevice9, CreateIndexBuffer, 7) { @autoreleasepool { DEV; return out_obj(a[5], buf_create(d, K_IB, a[1], a[2], a[3], a[4])); } }
 
+/* the last reference to an antialiased surface is gone: its samples, up to 16 times a picture, go unless it is still bound */
+static void ms_unused(res *s) { device *d = g_dev; for (int i = 0; i < 4; i++) if (d->rt[i] == s) return; if (d->ds == s || d->bb == s || d->ds_auto == s) return; ms_drop(s->parent); }
 #define RESCOMMON(I) \
     COM(I, QueryInterface, 3) { PUTOBJ(a[2], a[0]); R(a[0])->ref++; return 0; } \
     COM(I, AddRef, 1) { return ++R(a[0])->ref; } \
-    COM(I, Release, 1) { res *r = R(a[0]); if (r->ref) r->ref--; return r->ref; } \
+    COM(I, Release, 1) { res *r = R(a[0]); if (r->ref) r->ref--; if (!r->ref && r->kind == K_SURF && r->parent->ms) ms_unused(r); return r->ref; } \
     COM(I, GetDevice, 2) { PUTOBJ(a[1], g_dev->obj); return D3D_OK; } \
     COM(I, SetPrivateData, 5) { return D3D_OK; } \
     COM(I, GetPrivateData, 4) { return 0x88760866u; } \
@@ -629,7 +676,7 @@ COM(D3DSurface, GetContainer, 3) {
     if (s->parent && s->parent->levels > 1) { PUTOBJ(a[2], s->parent->obj); return 0; }
     PUTOBJ(a[2], g_dev->obj); return 0;
 }
-COM(D3DSurface, GetDesc, 2) { res *s = R(a[0]); uint32_t *o = P(a[1]); o[0] = s->fmt; o[1] = 1; o[2] = s->usage; o[3] = s->pool; o[4] = 0; o[5] = 0; o[6] = s->w; o[7] = s->h; return 0; }
+COM(D3DSurface, GetDesc, 2) { res *s = R(a[0]); uint32_t *o = P(a[1]); o[0] = s->fmt; o[1] = 1; o[2] = s->usage; o[3] = s->pool; o[4] = s->parent->samples; o[5] = 0; o[6] = s->w; o[7] = s->h; return 0; }
 COM(D3DSurface, LockRect, 4) { res *s = R(a[0]); s->locked_off = a[3]; return lock_rect(s->parent, s->level, s->face, a[1], a[2]); }
 COM(D3DSurface, UnlockRect, 1) { @autoreleasepool { res *s = R(a[0]); if (!(s->locked_off & 0x10)) upload_sub(g_dev, s->parent, s->level, s->face); return 0; } }
 COM(D3DSurface, GetDC, 2) { *(uint32_t *)P(a[1]) = 0x00060001; return 0; }
@@ -666,12 +713,13 @@ static void blit_copy(device *d, res *src, const int32_t *sr, res *dst, const in
     if (st->fi->mtl != dt->fi->mtl) { static int warned2; if (!warned2++) fprintf(stderr, "d3d: copy between formats %#x -> %#x skipped\n", st->fmt, dt->fmt); return; }
     if (sx + w > src->w) w = src->w - sx; if (sy + h > src->h) h = src->h - sy;
     if (dx + w > dst->w) w = dst->w - dx; if (dy + h > dst->h) h = dst->h - dy;
+    ms_resolve(d, st); if (dt->ms_new && (dx || dy || w < dst->w || h < dst->h)) ms_resolve(d, dt);   /* a part of dt stays */
     enc_end(d); cmd_begin(d);
     id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
     [be copyFromTexture:st->tex sourceSlice:src->face sourceLevel:src->level sourceOrigin:MTLOriginMake(sx, sy, 0) sourceSize:MTLSizeMake(w, h, 1)
               toTexture:dt->tex destinationSlice:dst->face destinationLevel:dst->level destinationOrigin:MTLOriginMake(dx, dy, 0)];
     [be endEncoding];
-    dt->gpu_dirty = 1;
+    dt->gpu_dirty = 1; dt->ms_new = 0; dt->tex_new = dt->ms != nil;
 }
 COM(IDirect3DDevice9, StretchRect, 6) { @autoreleasepool { DEV; blit_copy(d, R(a[1]), a[2] ? P(a[2]) : 0, R(a[3]), a[4] ? P(a[4]) : 0); return 0; } }
 COM(IDirect3DDevice9, UpdateSurface, 5) {
@@ -704,6 +752,7 @@ COM(IDirect3DDevice9, ColorFill, 4) {
     rp.colorAttachments[0].clearColor = MTLClearColorMake(((c >> 16) & 255) / 255.0, ((c >> 8) & 255) / 255.0, (c & 255) / 255.0, (c >> 24) / 255.0);
     enc_end(d); cmd_begin(d);
     id<MTLRenderCommandEncoder> e = [d->cmd renderCommandEncoderWithDescriptor:rp]; [e endEncoding];
+    if (s->parent->ms) { rp.colorAttachments[0].texture = s->parent->ms; e = [d->cmd renderCommandEncoderWithDescriptor:rp]; [e endEncoding]; s->parent->ms_new = s->parent->tex_new = 0; }
     s->parent->gpu_dirty = 1; return 0; }
 }
 
@@ -723,23 +772,34 @@ COM(IDirect3DDevice9, SetDepthStencilSurface, 2) { DEV; res *s = R(a[1]); if (d-
 COM(IDirect3DDevice9, GetDepthStencilSurface, 2) { DEV; if (!d->ds) { *(uint32_t *)P(a[1]) = 0; return 0x8876086Cu; } d->ds->ref++; PUTOBJ(a[1], d->ds->obj); return 0; }
 void begin_pass(device *d) {
     if (d->enc) return;
+    res *ds = d->ds; if (ds && (ds->w < d->rt[0]->w || ds->h < d->rt[0]->h)) ds = 0;
+    /* antialiased when every target and the depth buffer have the same samples and none was last written as a plain
+       picture (a copy into it), unless this pass clears it; else all are drawn to as plain pictures */
+    uint32_t n = d->rt[0]->parent->samples; int ms = n > 1;
+    for (int i = 0; i < 4 && ms; i++) if (d->rt[i]) ms = d->rt[i]->parent->samples == n && (!d->rt[i]->parent->tex_new || (d->clear_flags & 1));
+    int dsall = ds && (d->clear_flags & 2) && (!ds->fi->stencil || (d->clear_flags & 4));
+    if (ds && ms) ms = ds->parent->samples == n && (!ds->parent->tex_new || dsall || ((d->clear_flags & 2) && !ds->parent->st_new));
+    d->pass_samples = ms ? n : 1;
+    if (!ms) { for (int i = 0; i < 4; i++) if (d->rt[i] && !(d->clear_flags & 1)) ms_resolve(d, d->rt[i]->parent); if (ds && !dsall) ms_resolve(d, ds->parent); }
+    #define DRAWN(t) do { (t)->ms_new = ms; (t)->tex_new = !ms && (t)->ms; } while (0)
     cmd_begin(d);
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     for (int i = 0; i < 4; i++) {
         res *s = d->rt[i]; if (!s) continue;
-        rp.colorAttachments[i].texture = s->parent->tex; rp.colorAttachments[i].level = s->level; rp.colorAttachments[i].slice = s->face;
+        DRAWN(s->parent);
+        rp.colorAttachments[i].texture = ms ? s->parent->ms : s->parent->tex; rp.colorAttachments[i].level = s->level; rp.colorAttachments[i].slice = s->face;
         rp.colorAttachments[i].storeAction = MTLStoreActionStore;
         if (d->clear_flags & 1) { rp.colorAttachments[i].loadAction = MTLLoadActionClear; rp.colorAttachments[i].clearColor = MTLClearColorMake(d->clear_color[0], d->clear_color[1], d->clear_color[2], d->clear_color[3]); }
         else rp.colorAttachments[i].loadAction = MTLLoadActionLoad;
         s->parent->gpu_dirty = 1;
     }
-    res *ds = d->ds;
-    if (ds && ds->w >= d->rt[0]->w && ds->h >= d->rt[0]->h) {
-        rp.depthAttachment.texture = ds->parent->tex; rp.depthAttachment.storeAction = MTLStoreActionStore;
+    if (ds) {
+        DRAWN(ds->parent); ds->parent->st_new = !ms && (ds->parent->st_new || (d->clear_flags & 4)); id<MTLTexture> dtx = ms ? ds->parent->ms : ds->parent->tex;
+        rp.depthAttachment.texture = dtx; rp.depthAttachment.storeAction = MTLStoreActionStore;
         if (d->clear_flags & 2) { rp.depthAttachment.loadAction = MTLLoadActionClear; rp.depthAttachment.clearDepth = d->clear_z; }
         else rp.depthAttachment.loadAction = MTLLoadActionLoad;
         if (ds->fi->stencil) {
-            rp.stencilAttachment.texture = ds->parent->tex; rp.stencilAttachment.storeAction = MTLStoreActionStore;
+            rp.stencilAttachment.texture = dtx; rp.stencilAttachment.storeAction = MTLStoreActionStore;
             if (d->clear_flags & 4) { rp.stencilAttachment.loadAction = MTLLoadActionClear; rp.stencilAttachment.clearStencil = d->clear_stencil; }
             else rp.stencilAttachment.loadAction = MTLLoadActionLoad;
         }

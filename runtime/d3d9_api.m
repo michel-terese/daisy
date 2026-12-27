@@ -10,6 +10,7 @@
 #define D3D_OK 0
 #define D3DERR_NOTAVAILABLE 0x8876086Au
 #define D3DERR_INVALIDCALL 0x8876086Cu
+uint32_t d9_samples(id<MTLDevice> dev, uint32_t fmt, uint32_t type);   /* d3d9_device.m */
 static int tr(void) { static int t = -1; if (t < 0) t = getenv("PE2_TRACE_D3D") != 0; return t; }
 
 static const char *D3D9_M[] = {"QueryInterface", "AddRef", "Release", "RegisterSoftwareDevice", "GetAdapterCount",
@@ -71,8 +72,11 @@ COM(IDirect3D9, CheckDeviceFormat, 7) {
 }
 /* (this, adapter, devtype, format, windowed, type, pQualityLevels) */
 COM(IDirect3D9, CheckDeviceMultiSampleType, 7) {
-    if (a[6]) *(uint32_t *)P(a[6]) = 1;
-    return a[5] == 0 ? D3D_OK : D3DERR_NOTAVAILABLE;      /* no MSAA yet: offer none */
+    static id<MTLDevice> dev; if (!dev) dev = MTLCreateSystemDefaultDevice();
+    uint32_t n = a[5] ? d9_samples(dev, a[3], a[5]) : 1, r = n == (a[5] ? a[5] : 1) ? D3D_OK : D3DERR_NOTAVAILABLE;
+    if (a[6]) *(uint32_t *)P(a[6]) = r ? 0 : 1;
+    if (tr()) fprintf(stderr, "d3d: CheckDeviceMultiSampleType fmt %#x type %u -> %s\n", a[3], a[5], r ? "no" : "ok");
+    return r;
 }
 COM(IDirect3D9, CheckDepthStencilMatch, 6) { return D3D_OK; }
 COM(IDirect3D9, CheckDeviceFormatConversion, 5) { return D3D_OK; }

@@ -1,0 +1,88 @@
+/* Antialiasing (multisampling) in the Direct3D 9 runtime, checked on this Mac with no Windows program: the runtime's own
+   sources, built as for a 64-bit program, are called method by method, with a layer that is on no screen.
+   sh tests/d3d9/msaa.sh   prints "msaa: N checks, 0 failed" */
+#import <Cocoa/Cocoa.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
+#include <mach-o/getsect.h>
+#include <mach-o/ldsyms.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/mman.h>
+#include "d9compat.h"
+/* ---- what w64/d9glue.m gives the shared code, without windows ---- */
+uint64_t d9_lobase; static uint32_t lop = 0x10000;
+void *lo_alloc(uint32_t n, int z) {
+    if (!d9_lobase) { uint8_t *r = mmap(0, 2ull << 32, PROT_NONE, MAP_ANON | MAP_PRIVATE, -1, 0); d9_lobase = ((uint64_t)r + 0xffffffffull) & ~0xffffffffull; mprotect((void *)(d9_lobase + 0x10000), 64 << 20, PROT_READ | PROT_WRITE); }
+    void *p = (void *)(d9_lobase + lop); lop += (n + 15) & ~15u; return p; }
+uint32_t d9_lo32(const void *p) { if (p && (uint64_t)p - d9_lobase >= 0x100000000ull) abort(); return (uint32_t)(uint64_t)p; }
+gp pages_alloc(uint32_t n) { return (gp)mmap(0, n, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0); }
+void pages_free(gp a, uint32_t n) { munmap((void *)a, n); }
+static pe2_fn find(const char *dll, const char *m) { unsigned long n; const d9_body *r = (void *)getsectiondata((void *)&_mh_execute_header, "__DATA", "d9body", &n);
+    for (unsigned long i = 0; i < n / sizeof *r; i++) if (!strcmp(r[i].dll, dll) && !strcmp(r[i].name, m)) return r[i].fn; return 0; }
+uint32_t com_vtable(const char *f, const char *const *m, uint32_t n) { char d[96]; snprintf(d, 96, "%s.dll", f); uint64_t *v = lo_alloc(8 * n, 1); for (uint32_t i = 0; i < n; i++) v[i] = (uint64_t)find(d, m[i]); return d9_lo32(v); }
+void *com_new(uint32_t v, uint32_t n) { uint32_t *o = lo_alloc(n + 24, 1); o[0] = v; o[CO_REF] = 1; o[1] = (uint32_t)(d9_p(v) >> 32); return o; }
+CAMetalLayer *pe2_window_layer(gp h) { return [CAMetalLayer layer]; }
+void pe2_window_size(gp h, int *w, int *hh) { *w = *hh = 128; }
+void pe2_set_mode(gp h, int w, int hh) {} void pe2_pump_events(void) {} void pe2_autoclick_frame(uint64_t f) {}
+int d9_callback4(gp f, gp a, gp b, gp c, gp d) { return 0; }
+/* ---- the program ---- */
+#define N 128
+#define CALL(i, m, ...) ({ static pe2_fn f_; if (!f_ && !(f_ = find(i ".dll", m))) { printf("no %s %s\n", i, m); exit(1); } uint64_t a_[] = {__VA_ARGS__}; (uint32_t)f_(a_); })
+#define DEV(m, ...) CALL("IDirect3DDevice9", m, dev, ##__VA_ARGS__)
+#define PV(x) (uint64_t)(uintptr_t)(x)
+static uint64_t d3, dev, sys; static int checks, failed; static uint32_t px[N * N];
+static void check(const char *n, int ok, uint32_t got) { checks++; failed += !ok; printf("%s %s (%#x)\n", ok ? "ok  " : "FAIL", n, got); }
+static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static void grab(uint64_t s) { struct { int32_t pitch, pad; uint64_t p; } l; DEV("GetRenderTargetData", s, sys); CALL("D3DSurface", "LockRect", sys, PV(&l), 0, 16);
+    for (int y = 0; y < N; y++) for (int x = 0; x < N; x++) px[y * N + x] = *(uint32_t *)(l.p + y * l.pitch + 4 * x) & 0xffffff; CALL("D3DSurface", "UnlockRect", sys); }
+static int mixed(uint32_t a, uint32_t b) { int n = 0; for (int i = 0; i < N * N; i++) n += px[i] != a && px[i] != b; return n; }   /* pixels that are neither colour: a smoothed edge */
+static void tri(uint32_t c, float z, float x0) { struct { float x, y, z, w; uint32_t c; } v[3] = {{x0 + 7, 4, z, 1, c}, {x0 + 60, 120, z, 1, c}, {x0, 120, z, 1, c}}; DEV("DrawPrimitiveUP", 4, 1, PV(v), 20); }
+static void clear(uint32_t fl, uint32_t c) { DEV("Clear", 0, 0, fl, c, f2u(1), 0); }
+static void present_params(uint32_t *p, uint32_t ms) { memset(p, 0, 64); p[0] = p[1] = N; p[2] = 22; p[3] = 1; p[4] = ms; p[6] = 1; *(uint64_t *)(p + 8) = 1; p[10] = 1; p[11] = 1; p[12] = 75; p[15] = 0x80000000u; }
+static uint64_t hash(void) { uint64_t h = 0xcbf29ce484222325ull; for (int i = 0; i < N * N; i++) h = (h ^ px[i]) * 0x100000001b3ull; return h; }
+static void states(void) { DEV("SetRenderState", 137, 0); DEV("SetRenderState", 22, 1); DEV("SetFVF", 0x44); }
+int main(int argc, char **argv) { @autoreleasepool {
+    setvbuf(stdout, 0, _IONBF, 0);
+    int off = argc > 1 && !strcmp(argv[1], "off"); uint32_t want = argc > 1 && !strcmp(argv[1], "none") ? 0 : 4;   /* off: with PE2_NO_MSAA; none: the program asks for none */
+    d3 = find("d3d9.dll", "Direct3DCreate9")((uint64_t[]){32}); uint32_t q = 9;
+    #define CAN(f, t) CALL("IDirect3D9", "CheckDeviceMultiSampleType", d3, 0, 1, f, 1, t, PV(&q))
+    if (want) {
+        check("4 samples are offered, unless turned off", (CAN(21, 4) == 0) == !off, q); check("for depth too", (CAN(75, 4) == 0) == !off, q);
+        check("3 samples, which no Mac has, are not", CAN(21, 3) != 0, q); check("nor 32-bit float colours", CAN(116, 4) != 0, q); check("no antialiasing always is", CAN(21, 0) == 0 && q == 1, q);
+    }
+    uint32_t pp[16]; present_params(pp, want); uint32_t r = CALL("IDirect3D9", "CreateDevice", d3, 0, 1, 1, 0x40, PV(pp), PV(&dev)); if (r || !dev) { printf("FAIL no device\n"); return 1; }
+    uint64_t bb, tex, ts, ds; DEV("GetRenderTarget", 0, PV(&bb)); DEV("GetDepthStencilSurface", PV(&ds)); DEV("CreateOffscreenPlainSurface", N, N, 21, 2, PV(&sys), 0);
+    DEV("CreateTexture", N, N, 1, 1, 21, 0, PV(&tex), 0); CALL("D3DTexture", "GetSurfaceLevel", tex, 0, PV(&ts)); states();
+    int aa = want && !off;
+    clear(3, 0x0000ff); tri(0xffff0000, .5, 10); grab(bb); int m = mixed(0x0000ff, 0xff0000); check(aa ? "a slanted edge is smoothed" : "a slanted edge has two colours only", aa ? m > 100 : m == 0, m);
+    printf("picture %016llx\n", hash()); if (!aa) { DEV("Present", 0, 0, 0, 0); printf("msaa: %d checks, %d failed\n", checks, failed); return failed != 0; }
+    uint32_t desc[8]; CALL("D3DSurface", "GetDesc", bb, PV(desc)); check("the surface says it has 4 samples", desc[4] == 4, desc[4]);
+    uint32_t mid = px[100 * N + 30]; uint64_t h = hash();
+    DEV("StretchRect", bb, 0, ts, 0, 0); grab(ts); check("copied to a texture it is the same smoothed picture", hash() == h && mid == 0xff0000, mid);
+    tri(0xff00ff00, .8, 40); grab(bb); check("drawing goes on after a copy; what is behind stays hidden", px[100 * N + 30] == 0xff0000 && px[100 * N + 90] == 0x00ff00, px[100 * N + 90]);
+    /* a picture made elsewhere is copied in, and the program goes on drawing over it: the depth buffer still counts */
+    DEV("SetRenderTarget", 0, ts); DEV("SetDepthStencilSurface", 0); clear(1, 0x808080); DEV("SetRenderTarget", 0, bb); DEV("SetDepthStencilSurface", ds);
+    DEV("StretchRect", ts, 0, bb, 0, 0); tri(0xffffffff, .6, 25); grab(bb);
+    check("a picture copied in is there", px[5 * N + 2] == 0x808080, px[5 * N + 2]); check("what is drawn over it too", px[110 * N + 76] == 0xffffff, px[110 * N + 76]); check("behind the depth drawn before the copy it is hidden", px[110 * N + 40] == 0x808080, px[110 * N + 40]);
+    clear(3, 0x0000ff); tri(0xffff0000, .5, 10); grab(bb); check("after the next clear edges are smoothed again, the same picture", hash() == h, mixed(0x0000ff, 0xff0000));
+    /* the same with the stencil used in between: it is kept (drawing where it is 1), smoothed or not */
+    DEV("StretchRect", ts, 0, bb, 0, 0); DEV("SetRenderState", 52, 1); DEV("SetRenderState", 57, 1); DEV("SetRenderState", 55, 3); tri(0xff00ff00, .1, 10); DEV("SetRenderState", 55, 1);
+    clear(3, 0x0000ff); DEV("SetRenderState", 56, 3); tri(0xffffffff, .5, 25); DEV("SetRenderState", 56, 8); DEV("SetRenderState", 52, 0); grab(bb);
+    check("a stencil drawn after a copy outlives a clear that leaves it out", px[110 * N + 40] == 0xffffff && px[110 * N + 78] == 0x0000ff, px[110 * N + 40]);
+    DEV("Clear", 0, 0, 7, 0x0000ff, f2u(1), 0); tri(0xffff0000, .5, 10); grab(bb); check("and a clear of all three smooths again", hash() == h, mixed(0x0000ff, 0xff0000));
+    /* a part copied in leaves the rest as drawn */
+    int32_t part[4] = {0, 0, 16, 16}; DEV("StretchRect", ts, PV(part), bb, PV(part), 0); grab(bb); check("a part copied in leaves the rest", px[0] == 0x808080 && px[100 * N + 30] == 0xff0000 && mixed(0x0000ff, 0xff0000) > 300, mixed(0x0000ff, 0xff0000));
+    DEV("ColorFill", bb, 0, 0xff00ffff); grab(bb); check("ColorFill fills it", px[5] == 0x00ffff && !mixed(0x00ffff, 0x00ffff), px[5]);
+    tri(0xff000000, 0, 10); grab(bb); check("and drawing on it is smoothed", mixed(0x00ffff, 0) > 100, mixed(0x00ffff, 0));
+    /* a target of its own with the back buffer's depth, and one without samples with an antialiased depth buffer */
+    uint64_t own; DEV("CreateRenderTarget", N, N, 113, 4, 0, 0, PV(&own), 0); DEV("SetRenderTarget", 0, own); clear(3, 0); tri(0xffffffff, .5, 10);
+    uint64_t t16, s16; DEV("CreateTexture", N, N, 1, 1, 113, 0, PV(&t16), 0); CALL("D3DTexture", "GetSurfaceLevel", t16, 0, PV(&s16)); DEV("StretchRect", own, 0, s16, 0, 0);
+    DEV("SetRenderTarget", 0, ts); clear(1, 0x0000ff); tri(0xff00ff00, .8, 10); grab(ts); check("a plain target with that depth: hidden where the other drew", px[100 * N + 30] == 0x0000ff && !mixed(0x0000ff, 0x00ff00), px[100 * N + 30]);
+    clear(3, 0); DEV("SetTexture", 0, t16); struct { float x, y, z, w; uint32_t c; float u, v; } qd[4] = {{-.5, -.5, 0, 1, ~0u, 0, 0}, {N - .5, -.5, 0, 1, ~0u, 1, 0}, {-.5, N - .5, 0, 1, ~0u, 0, 1}, {N - .5, N - .5, 0, 1, ~0u, 1, 1}};
+    DEV("SetFVF", 0x144); DEV("DrawPrimitiveUP", 5, 2, PV(qd), 28); grab(ts); check("a 16-bit float target, resolved and drawn as a texture, is smoothed", mixed(0, 0xffffff) > 100 && px[100 * N + 30] == 0xffffff, mixed(0, 0xffffff)); DEV("SetTexture", 0, 0);
+    check("its last reference given back", CALL("D3DSurface", "Release", own) == 0, 0);
+    present_params(pp, 0); r = DEV("Reset", PV(pp)); states(); DEV("GetRenderTarget", 0, PV(&bb)); clear(3, 0x0000ff); tri(0xffff0000, .5, 10); grab(bb); check("Reset without antialiasing", !r && !mixed(0x0000ff, 0xff0000), r);
+    present_params(pp, 4); r = DEV("Reset", PV(pp)); states(); DEV("GetRenderTarget", 0, PV(&bb)); clear(3, 0x0000ff); tri(0xffff0000, .5, 10); grab(bb); check("and with it again: the first picture", !r && hash() == h, r);
+    check("Present", DEV("Present", 0, 0, 0, 0) == 0, 0);
+    printf("msaa: %d checks, %d failed\n", checks, failed); } return failed != 0; }
