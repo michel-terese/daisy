@@ -21,7 +21,14 @@ uint8_t *pe2_mem;
 static sigjmp_buf g_jb;
 static __thread int g_fault;
 /* the lifted case ends with a transfer to the next guest address, which comes here; it returns to the harness */
+#ifdef A64_INREGS
+A64_BLK void a64_go(A64_P) { A64_KEEP if (a64to) c->eip = a64to; }
+static void call(A64_BLK void (*fn)(A64_P), cpu_t *c) {
+    fn(c, c->r[0], c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7], c->r[8], c->r[9], c->r[10], c->r[11], c->r[12], c->r[13], c->r[14], c->r[15], 0); }
+#else
 void a64_go(cpu_t *c) { (void)c; }
+static void call(void (*fn)(cpu_t *), cpu_t *c) { fn(c); }
+#endif
 void a64_unimpl(cpu_t *c, greg_t a, const char *what) { (void)c; (void)a; (void)what; g_fault = F_UNLIFTED; siglongjmp(g_jb, 1); }
 void a64_trap(cpu_t *c, greg_t a, int kind) { (void)c; (void)a; g_fault = kind == 3 ? F_DIV : F_TRAP + kind; siglongjmp(g_jb, 1); }
 void a64_fx(cpu_t *c, int op) { (void)op; a64_unimpl(c, 0, "x87"); }
@@ -53,7 +60,7 @@ int main(int argc, char **argv) {
         uint32_t m = h[0];
         if (m != mode) { fseek(f, (long)(sizeof(state) * nst), SEEK_CUR); continue; }
         if (j >= CERT_N) { fprintf(stderr, "cert_a64: more cases than were lifted\n"); return 2; }
-        void (*fn)(cpu_t *) = cert_fn[j]; uint64_t next = cert_next[j], taken = cert_taken[j]; j++;
+        __typeof__(cert_fn[0]) fn = cert_fn[j]; uint64_t next = cert_next[j], taken = cert_taken[j]; j++;
         for (uint32_t s = 0; s < nst; s++) {
             state in; result r = {0}; static cpu_t c;
             if (fread(&in, sizeof in, 1, f) != 1) { fprintf(stderr, "cert_a64: short cases file\n"); return 2; }
@@ -65,7 +72,7 @@ int main(int argc, char **argv) {
             memcpy(mem, in.mem, MEM);
             g_fault = 0;
             if (!sigsetjmp(g_jb, 1)) {
-                fn(&c);
+                call(fn, &c);
                 r.s = in;   /* registers this guest width does not have keep their input values */
                 for (int i = 0; i < NGREG; i++) r.s.r[i] = c.r[i];
                 r.s.fl = f_all(c.fop, c.fres, c.fa, c.fb, c.fcf) | 0x202u | c.df << 10;

@@ -40,7 +40,7 @@ plok() { /usr/bin/plutil -lint -s "$1" >/dev/null 2>&1; }
 # the converted program's files the user or the program made since the last conversion (saves, settings, files in
 # its data folder) carry over to the new one: a reconversion rebuilt the DAISY folder from scratch and lost them.
 # What is newer in the old folder wins; the game's own files come fresh from the new copy.
-keep_data() { [ -d "$D/data" ] && [ -d "$B/data" ] && rsync -a --update "$D/data/" "$B/data/" 2>/dev/null; [ -f "$D/.daisy-registry" ] && [ ! -f "$B/.daisy-registry" ] && cp -p "$D/.daisy-registry" "$B/" 2>/dev/null; return 0; }
+keep_data() { [ -d "$D/data" ] && [ -d "$B/data" ] && rsync -a --update "$D/data/" "$B/data/" 2>/dev/null; [ -f "$D/.daisy-registry" ] && [ ! -f "$B/.daisy-registry" ] && cp -p "$D/.daisy-registry" "$B/" 2>/dev/null; [ -f "$D/options.txt" ] && cp -p "$D/options.txt" "$B/" 2>/dev/null; return 0; }
 uses_net() {   # uses_net <folder>...: a program or library there names a network library or call
     [ $# -gt 0 ] || return 1
     find "$@" -type f \( -iname '*.exe' -o -iname '*.dll' -o -iname '*.so' -o -iname '*.so.*' -o -perm -u+x \) -size -400M 2>/dev/null \
@@ -183,6 +183,15 @@ open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS
             codesign -s - -f --entitlements "$hent" "$h" >/dev/null 2>&1 || { echo "FAILED: $(basename "$h") in $1 could not be signed"; exit 1; }
             hn=$((hn + 1))
         done
+        # the launcher takes the app's place in its process, which is in the sandbox already and stays there. macOS ends a
+        # program that asks for a sandbox again there without "inherit", and shows no panel to choose a folder to one that
+        # has "inherit" alone: the launcher asks for the files the user chooses, and for nothing else
+        local la="$APPS/$1.app/Contents/MacOS/launcher" lent="$es/.launcher-entitlements.plist"
+        if [ -f "$la" ] && [ -f "$APPS/$1.app/Contents/Resources/daisy-game.json" ]; then
+            "$PY" -I -c 'import plistlib, sys; open(sys.argv[1], "wb").write(plistlib.dumps({"com.apple.security.files.user-selected.read-write": True}))' "$lent" && plok "$lent" \
+                && codesign -s - -f --entitlements "$lent" "$la" >/dev/null 2>&1 || { echo "FAILED: the launcher in $1 could not be signed"; exit 1; }
+            hn=$((hn + 1))
+        fi
         # the app is sealed again over its re-signed tools (without --deep: that would undo them)
         [ $hn -gt 0 ] && { se=$(codesign -s - -f --entitlements "$ent" "$APPS/$1.app" 2>&1) \
             || { echo "FAILED: $1 could not be signed (macOS will not open it): $(printf '%s' "$se" | tail -1)"; exit 1; }; }
@@ -884,6 +893,14 @@ MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAIS
                     print "PROGRESS " int(lo[$2] + (hi[$2] - lo[$2]) * $3); fflush(); next }
        { print > lf; fflush(lf) }'
     rc=${PIPESTATUS[0]}; if [ "$rc" -gt 128 ]; then echo "the converter was stopped by signal $((rc - 128)) (out of memory, or a crash)" >> "$B/build.log"; elif [ "$rc" -ne 0 ]; then echo "the converter stopped with error code $rc" >> "$B/build.log"; fi
+    # the other programs it starts (the second game of a collection) are converted too and go beside it, where the
+    # runtime looks for them (w64/process.c). One that does not convert is left out, and the program is told it is not there
+    [ "$rc" = 0 ] && [ -z "$plug" ] && [ ${#ua[@]} -eq 0 ] && while IFS= read -r c; do
+        [ -n "$c" ] || continue; echo "STAGE Rewriting $c, which $exe starts"; mkdir -p "$B/with"
+        MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAISY_OUT="$B/with" DAISY_SYS="$K/kit/sys" "$PY" -I -B "$K/kit/tools/daisy64.py" "$f" "$c" "$n" --top "$top" --arch "$A64" --companion >> "$B/build.log" 2>&1 \
+            && cp "$B/with/bin" "$B/$n.app/Contents/MacOS/$c" || echo "NOTE $c, which $exe starts, could not be converted: what needs it will not work"
+        rm -rf "$B/with"
+    done < <("$PY" -I -B "$K/kit/tools/daisy64.py" --companions "$f" "$exe" 2>/dev/null)
 else   # 32-bit: the program and its libraries are rewritten and linked with the 32-bit runtime; its folder stays whole beside the app
     # the rewritten modules are kept per program (build.py reuses each one whose file and rewriter are unchanged), so
     # converting the same game again after a DAISY update rewrites only what changed; the 12 newest are kept
@@ -941,6 +958,7 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
         mkdir -p "$B/$n.app/Contents/MacOS"; cp "$O32/$x" "$B/$n.app/Contents/MacOS/$n"
         printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><false/></dict></plist>' "$(xesc "$n")" "$(xesc "$n")" "$(xesc "$n")" > "$B/$n.app/Contents/Info.plist"
         mkdir -p "$B/$n.app/Contents/Resources"
+        [ -f "$O32/options/daisy-game.json" ] && { cp "$O32/options/daisy-game.json" "$B/$n.app/Contents/Resources/" || { echo "FAILED: could not add the program's options"; exit 1; }; }
         # the other programs it starts (Chessmaster's chess engine, TheKing350.exe) are converted too, with only the
         # libraries they use themselves, and go beside it: the runtime looks for them there (runtime/k32_core.c
         # start_process). One that does not convert is left out, and the program is told it could not be started.
@@ -982,13 +1000,15 @@ if [ "$bits" = 32 ]; then
     rm -f "$B"/learn/d3d9/*.metal; find "$B/learn" -type f | grep -q . && cp -R "$B/learn" "$A32/learn"
 fi
 # Direct3D 11: the same idea. Its shader rewriter is a Python tool, so a program that uses Direct3D 11 also gets the
-# interpreter (the Intel one: the converted program is Intel code) and the tool; "dxshader" runs them.
-if [ "$bits" = 64 ] && grep -qail 'd3d11\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][lL][lL] 2>/dev/null; then
+# interpreter (for the processors the app is built for) and the tool; "dxshader" runs them. A Direct3D 12 program gets
+# them too: its shaders of model 5 are of the same kind, and Apple's converter below does not read them.
+if [ "$bits" = 64 ] && grep -qail -e 'd3d11\.dll' -e 'd3d12\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][lL][lL] 2>/dev/null; then
     # Python and the tool go in Resources: under Helpers the system signing tool takes the Python folder for nested code
     # and refuses to sign the app
     H11="$B/$n.app/Contents/Helpers"; X11="$B/$n.app/Contents/Resources/dx"; mkdir -p "$H11" "$X11/tools" "$X11/pe2mac"
-    cp -R "$R/py/x86_64" "$X11/py" && cp "$K/kit/tools/dxone.py" "$X11/tools/" && cp "$K/kit/pe2mac/dxbc.py" "$X11/pe2mac/" || { echo "FAILED: could not add the Direct3D 11 shader tool"; exit 1; }
-    printf '#!/bin/sh\nPATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH\nd="${0%%/*}/../Resources/dx"\nPYTHONDONTWRITEBYTECODE=1 exec "$d/py/bin/python3" -I -B "$d/tools/dxone.py" "$@"\n' > "$H11/dxshader"; chmod 755 "$H11/dxshader"    # a program that compiles HLSL while it runs (D3DCompile; OBS builds every effect this way) gets the vkd3d-shader
+    mkdir -p "$X11/py"; for pa in arm64 x86_64; do case "$A64" in $pa|universal) cp -R "$R/py/$pa" "$X11/py/$pa" || { echo "FAILED: could not add the shader tool's Python"; exit 1; };; esac; done
+    cp "$K/kit/tools/dxone.py" "$X11/tools/" && cp "$K/kit/pe2mac/dxbc.py" "$X11/pe2mac/" || { echo "FAILED: could not add the Direct3D 11 shader tool"; exit 1; }
+    printf '#!/bin/sh\nPATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH\nd="${0%%/*}/../Resources/dx"\nfor a in arm64 x86_64; do p="$d/py/$a/bin/python3"; "$p" -I -c "" 2>/dev/null && PYTHONDONTWRITEBYTECODE=1 exec "$p" -I -B "$d/tools/dxone.py" "$@"; done; exit 1\n' > "$H11/dxshader"; chmod 755 "$H11/dxshader"    # a program that compiles HLSL while it runs (D3DCompile; OBS builds every effect this way) gets the vkd3d-shader
     # compiler (LGPL-2.1, from the Wine project, unmodified; its licence goes with it)
     if grep -qail 'd3dcompiler' "$f"/*.[eE][xX][eE] "$f"/*.[dD][lL][lL] 2>/dev/null; then
         cp "$R/bin/hlslc" "$H11/hlslc" && chmod 755 "$H11/hlslc" && cp "$R/bin/hlslc-LICENSE.txt" "$X11/hlslc-LICENSE.txt" \
@@ -1003,6 +1023,17 @@ if [ "$bits" = 64 ] && grep -qail 'd3d12\.dll' "$f"/*.[eE][xX][eE] "$f"/*.[dD][l
         && install_name_tool -add_rpath @executable_path/../Frameworks "$H12/conv12" 2>/dev/null \
         && codesign -s - -f "$H12/conv12" >/dev/null 2>&1 && codesign -s - -f "$F12/libmetalirconverter.dylib" >/dev/null 2>&1 \
         || { echo "FAILED: could not add the Direct3D 12 shader converter"; exit 1; }
+fi
+# a Windows program with a window has options (games/): the launcher that shows them, built with DAISY.
+# The app still starts as the program, which gives its place to the launcher first (games/options.c). Its panels follow
+# the user's language, although the app has no translations of its own
+if [ -f "$B/$n.app/Contents/Resources/daisy-game.json" ]; then
+    cp "$K/kit/launcher/launcher" "$B/$n.app/Contents/MacOS/launcher" && chmod 755 "$B/$n.app/Contents/MacOS/launcher" \
+        && plset "$B/$n.app/Contents/Info.plist" CFBundleAllowMixedLocalizations bool true || { echo "FAILED: could not add the launcher"; exit 1; }
+    # DAISY's launcher is built for one processor (launcher/build.sh): on another the program starts without it
+    for a in $(lipo -archs "$B/$n.app/Contents/MacOS/$n"); do
+        case " $(lipo -archs "$B/$n.app/Contents/MacOS/launcher") " in *" $a "*) ;; *) echo "NOTE This DAISY has no launcher for $a: there the program starts without its options window";; esac
+    done
 fi
 # the program's own icon, from the .exe's resources, read now: an archive's or installer's unpacked copy ($W) is
 # removed below, and reading it after that gave every such app DAISY's icon

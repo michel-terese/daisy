@@ -117,6 +117,7 @@ def passgs(vs, n, d, vh):
 def dxbc11(d):
     """Shaders learned from a Direct3D 11 game are DXBC: converted to DXIL in place, each stage's registers moved to its own space,
     because the stages are merged into one shader and every stage has its own b0, t0 and s0."""
+    if not os.path.exists(D2D): return   # without that converter they stay as they are (tools/daisy64.py rewrites them to Metal), and the rest is still merged
     n = bad = 0
     for f in sorted(glob.glob(d + '/*.dxc')):
         b = open(f, 'rb').read()

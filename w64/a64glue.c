@@ -12,6 +12,7 @@
      the program's pages, which are not executable: the fault handler turns the jump into the same level.
    - Exceptions: seh.c's dispatcher and unwinder (plain C over the Windows CONTEXT) are used as they are; the parts
      seh.s does in x86 assembly are done here on the register file. */
+#define A64_INREGS 1
 #include "w64.h"
 #include <pthread.h>
 #include <setjmp.h>
@@ -47,8 +48,20 @@ extern const a64_reg app_a64[] __attribute__((weak));   /* tools/daisy64.py writ
 __thread char *a64_va;
 
 /* ---------------------------------------------------------------- images */
+/* For each module, where the entries of each 64 bytes of it start in the sorted map of its blocks: a large program has more
+   than a million, and a search over all of them reads a dozen cache lines from memory. */
+static uint32_t **g_ix;
+static void index_blocks(void) {
+    unsigned n = 0; while (app_a64[n].m) n++;
+    if (!(g_ix = calloc(n + 1, sizeof *g_ix))) abort();
+    for (unsigned k = 0; k < n; k++) {
+        const a64_reg *r = &app_a64[k]; if (!r->code) continue;
+        uint64_t z = (r->m->size >> 6) + 2; if (!(g_ix[k] = malloc(z * 4))) abort();
+        uint32_t i = 0, c = r->code->count;
+        for (uint64_t j = 0; j < z; j++) { while (i < c && r->code->map[i].orig < r->m->base + (j << 6)) i++; g_ix[k][j] = i; } } }
 __attribute__((constructor(101))) static void map_images(void) {
     if (!app_a64) return;
+    index_blocks();
     for (const a64_reg *r = app_a64; r->m; r++) {
         /* a hint, never MAP_FIXED: a fixed mapping would silently replace whatever is there already */
         uint64_t n = (r->m->size + 0x3fff) & ~0x3fffull;
@@ -64,24 +77,28 @@ static const a64_reg *reg_at(uint64_t a) {
 }
 
 /* ---------------------------------------------------------------- the dispatcher's tables */
-typedef void (*blk_t)(cpu_t *);
+typedef A64_BLK void (*blk_t)(A64_P);
+#define A64_LOAD(c) c, c->r[0], c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7], c->r[8], c->r[9], c->r[10], c->r[11], c->r[12], c->r[13], c->r[14], c->r[15], c->eip
 #define A64_CBN 4096                             /* native entry slots (w64/a64entry.h) */
 __attribute__((visibility("hidden"))) uint64_t a64_cbtgt[A64_CBN];
 void a64_cbslots(void);
-static blk_t block_at(uint64_t a) {
+/* What a thread looked up last, in front of the searches: blocks by address, and our own functions. It lies right
+   behind the thread's register file, so that the dispatcher reaches it without a thread-local variable (a call on macOS):
+   every return and every indirect call of the program goes through here. */
+enum { NBC = 16384, NTC = 1024 };
+typedef struct { uint64_t a; blk_t f; } bc_t; typedef struct { uint64_t a; const a64_thunk *t; } tc_t;
+typedef struct { cpu_t c; bc_t b[NBC]; tc_t t[NTC]; } hcpu;
+static A64_BLK void call_native(A64_P);
+static inline bc_t *bc_at(cpu_t *c, uint64_t a) { return &((hcpu *)c)->b[((a >> 1) ^ (a >> 15)) & (NBC - 1)]; }
+static blk_t block_at(cpu_t *c, uint64_t a) {
     /* one of the callback entry points below, handed back to the program (the previous filter or handler a Set...
        function returns): it stands for the program's own function */
     if (a - (uint64_t)(uintptr_t)a64_cbslots < 8 * A64_CBN) a = a64_cbtgt[(a - (uint64_t)(uintptr_t)a64_cbslots) / 8];
-    /* a small per-thread cache in front of the binary search: most transfers are returns to a few call sites */
-    static __thread struct { uint64_t a; blk_t f; } cache[4096];
-    unsigned h = (unsigned)((a >> 1) ^ (a >> 13)) & 4095;
-    if (cache[h].a == a && cache[h].f) return cache[h].f;
-    const a64_reg *r = reg_at(a); if (!r) return 0;
-    const a64_entry64 *m = r->code->map; uint32_t lo = 0, hi = r->code->count;
-    while (lo < hi) { uint32_t mid = (lo + hi) / 2; if (m[mid].orig < a) lo = mid + 1; else hi = mid; }
-    if (lo == r->code->count || m[lo].orig != a) return 0;
-    cache[h].a = a; cache[h].f = m[lo].fn;
-    return m[lo].fn;
+    bc_t *h = bc_at(c, a); if (h->a == a && h->f) return h->f == call_native ? 0 : h->f;
+    const a64_reg *r = reg_at(a); if (!r || !r->code) return 0;
+    const a64_entry64 *m = r->code->map; const uint32_t *x = g_ix[r - app_a64] + ((a - r->m->base) >> 6);
+    for (uint32_t i = x[0]; i < x[1]; i++) if (m[i].orig == a) { h->a = a; h->f = m[i].fn; return h->f; }
+    return 0;
 }
 static const a64_thunk *g_thk; static unsigned long g_nthk;
 static int thk_cmp(const void *a, const void *b) { uintptr_t x = (uintptr_t)((const a64_thunk *)a)->fn, y = (uintptr_t)((const a64_thunk *)b)->fn; return x < y ? -1 : x > y; }
@@ -90,11 +107,15 @@ static void thk_init(void) {
     a64_thunk *s = malloc(n ? n : 1); if (n) memcpy(s, t, n); g_nthk = n / sizeof *t;
     qsort(s, g_nthk, sizeof *s, thk_cmp); g_thk = s;
 }
-static const a64_thunk *thunk_at(uint64_t a) {
+static inline tc_t *tc_at(cpu_t *c, uint64_t a) { return &((hcpu *)c)->t[((a >> 2) ^ (a >> 12)) & (NTC - 1)]; }
+static const a64_thunk *thunk_at(cpu_t *c, uint64_t a) {
+    tc_t *h = tc_at(c, a); if (h->a == a && h->t) return h->t;
     static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, thk_init);
     unsigned long lo = 0, hi = g_nthk;
     while (lo < hi) { unsigned long mid = (lo + hi) / 2; if ((uint64_t)(uintptr_t)g_thk[mid].fn < a) lo = mid + 1; else hi = mid; }
-    return lo < g_nthk && (uint64_t)(uintptr_t)g_thk[lo].fn == a ? &g_thk[lo] : 0;
+    if (lo == g_nthk || (uint64_t)(uintptr_t)g_thk[lo].fn != a) return 0;
+    h->a = a; h->t = &g_thk[lo];
+    return h->t;
 }
 
 uint8_t w64_missing_tab[16 * 4096];              /* missing imports: addresses only, never run */
@@ -110,7 +131,8 @@ static __thread cpu_t *t_cpu; static __thread level *t_lv; static __thread xmm_t
 cpu_t *a64_cpu(void) {
     if (t_cpu) return t_cpu;
     w64_thread_attach();
-    cpu_t *c; if (posix_memalign((void **)&c, 64, sizeof *c)) abort(); memset(c, 0, sizeof *c);
+    cpu_t *c = mmap(0, sizeof(hcpu), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);   /* zero, and made on first use */
+    if ((void *)c == MAP_FAILED) { fprintf(stderr, "w64: no memory for a thread\n"); _exit(1); }
     /* the program's own stack: Windows' default reserve is 1 MB; 64 MB is reserved (pages are made on first use) */
     uint64_t n = 64ull << 20; uint8_t *s = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (s == MAP_FAILED) { fprintf(stderr, "w64: no memory for a thread stack\n"); _exit(1); }
@@ -123,14 +145,14 @@ cpu_t *a64_cpu(void) {
     return c;
 }
 
-void a64_go(cpu_t *c);
+static void enter(cpu_t *c) { a64_go(A64_LOAD(c)); }   /* the registers are in cpu_t again when it returns (go_far) */
 /* one level: a call from here into the program (or to a function of ours by its address) */
 static uint64_t run(uint64_t fn, int n, const uint64_t *args, const uint8_t *marker) {
     cpu_t *c = a64_cpu(); cpu_t save = *c;
     uint64_t sp = a64_frame(c, fn, n, args, (uint64_t)(uintptr_t)marker); c->depth++;
     level lv; lv.up = t_lv; lv.entry_rsp = sp; t_lv = &lv;
     _setjmp(lv.jb);                              /* (no signal mask: a system call per callback) a resume (exception, longjmp) into this level comes back here */
-    a64_go(t_cpu);
+    enter(t_cpu);
     t_lv = lv.up;
     uint64_t rax = t_cpu->r[0]; t_x0 = t_cpu->x[0];
     *t_cpu = save;
@@ -143,11 +165,14 @@ void *a64_level_mark(void) { return t_lv; }
 /* xmm0 as the last call into the program left it: a callback that returns floating point (tools/cef_bridge.c) */
 uint64_t a64_last_x0(void) { return t_x0.q[0]; }
 void a64_level_restore(void *mark, const cpu_t *save) { t_lv = mark; if (t_cpu && save) *t_cpu = *save; }
-/* continue the program at the state in the register file, on whichever level holds that stack frame */
+/* continue the program at the state in the register file, on whichever level holds that stack frame. Levels entered
+   below the frame on its own stack are over. One entered on another stack is not, whatever its address: it is the one
+   that switched to this fiber and runs it, and a fiber's stack can lie on either side of the thread's */
 static __attribute__((noreturn)) void resume(cpu_t *c) {
-    level *l = t_lv;
-    while (l && c->r[4] >= l->entry_rsp) l = l->up;
-    if (!l) { fprintf(stderr, "w64: resume at %#llx: no call level holds stack %#llx\n", (unsigned long long)c->eip, (unsigned long long)c->r[4]); _exit(71); }
+    level *l = t_lv; const uint8_t *teb = w64_teb(); uint64_t sp = c->r[4], hi = *(const uint64_t *)(teb + 0x08), lo = *(const uint64_t *)(teb + 0x10);
+    int known = sp > lo && sp <= hi;             /* else a stack the program switched to by itself: only the addresses are left to go by */
+    while (l && sp >= l->entry_rsp && !(known && (l->entry_rsp <= lo || l->entry_rsp > hi))) l = l->up;
+    if (!l) { fprintf(stderr, "w64: resume at %#llx: no call level holds stack %#llx\n", (unsigned long long)c->eip, (unsigned long long)sp); _exit(71); }
     t_lv = l; _longjmp(l->jb, 1);
 }
 
@@ -156,18 +181,31 @@ static __attribute__((noreturn)) void no_code(cpu_t *c, uint64_t a) {
     fprintf(stderr, "w64: no code at %#llx (rsp %#llx, return address %#llx)\n", (unsigned long long)a, (unsigned long long)c->r[4], (unsigned long long)LD64(0, c->r[4]));
     fflush(0); _exit(73);
 }
-void a64_go(cpu_t *c) {
+/* A function of ours that was called before is among the blocks as this one, so that a64_go comes straight here: a program
+   calls Windows as often as a million times a second, and go_far has a lot to put aside first. */
+static A64_BLK void call_native(A64_P) {
+    A64_KEEP c->eip = a64to;
+    uint64_t a = a64to; const tc_t *k = tc_at(c, a); const a64_thunk *t = k->a == a ? k->t : thunk_at(c, a);
+    t->thunk(c);
+    A64_BACK a64to = LD64(0, rsp); rsp += 8;
+    MUSTTAIL return a64_go(A64_PASS(a64to));
+}
+static __attribute__((noinline)) A64_BLK void go_far(A64_P) {
+    A64_KEEP c->eip = a64to;
     for (;;) {
         uint64_t a = c->eip;
-        blk_t f = block_at(a);
-        if (f) MUSTTAIL return f(c);
-        if (a == (uintptr_t)a64_end || a == (uintptr_t)w64_tramp_ret) return;
-        const a64_thunk *t = thunk_at(a);
+        const tc_t *k = tc_at(c, a); const a64_thunk *t = k->a == a ? k->t : 0;   /* ours, called before: not the program's */
+        if (!t) {
+            blk_t f = block_at(c, a);
+            if (f) MUSTTAIL return f(A64_LOAD(c));
+            if (a == (uintptr_t)a64_end || a == (uintptr_t)w64_tramp_ret) return;
+            t = thunk_at(c, a);
+        }
         if (t) {
             static int tr = -1; if (tr < 0) tr = getenv("W64_ITRACE") != 0;   /* debugging aid: every Windows call, its first arguments and result */
             if (tr) { uint64_t a1 = c->r[1], a2 = c->r[2]; t->thunk(c); fprintf(stderr, "w64: call %s(%#llx, %#llx) = %#llx from %#llx\n", t->name ? t->name : "?",
                 (unsigned long long)a1, (unsigned long long)a2, (unsigned long long)c->r[0], (unsigned long long)LD64(0, c->r[4])); }
-            else t->thunk(c);
+            else { bc_t *h = bc_at(c, a); h->a = a; h->f = call_native; t->thunk(c); }
             c->eip = LD64(0, c->r[4]); c->r[4] += 8; continue; }
         if (a - (uintptr_t)w64_missing_tab < sizeof w64_missing_tab) {
             c->r[0] = w64_missing((uint32_t)((a - (uintptr_t)w64_missing_tab) / 16));
@@ -176,6 +214,12 @@ void a64_go(cpu_t *c) {
         if (a == (uintptr_t)a64_fiber_end) { w64_tend(0); pthread_exit(0); }
         no_code(c, a);
     }
+}
+/* c is the register file of the thread it runs on (a64_cpu) */
+A64_BLK void a64_go(A64_P) {
+    const bc_t *h = bc_at(c, a64to);
+    if (h->a == a64to && h->f) MUSTTAIL return h->f(A64_PASS(a64to));
+    MUSTTAIL return go_far(A64_PASS(a64to));
 }
 
 /* ---------------------------------------------------------------- the Windows CONTEXT */
@@ -286,12 +330,12 @@ void a64_cpuid(cpu_t *c) {
     uint32_t leaf = (uint32_t)c->r[0], a = 0, b = 0, cx = 0, d = 0;
     int avx = a64_avx();
     if (leaf == 0) { a = avx ? 7 : 1; b = 0x756e6547; d = 0x49656e69; cx = 0x6c65746e; }
-    /* edx: fpu tsc cx8 cmov fxsr sse sse2. NOT mmx (bit 23): the lifter has no MMX registers, and SDL2 picks its MMX
-       blitters when the bit is set (NXEngine on arm64 stopped at the first emms) */
+    /* edx: fpu tsc cx8 cmov mmx fxsr sse sse2. MMX is part of x86-64 itself, and some programs refuse a processor
+       without it */
     /* ecx: sse3 (0), ssse3 (9), cx16 (13), sse4.1 (19), sse4.2 (20: crc32, pcmpgtq and the string compares), popcnt (23).
        tests/arm64/certify.py proves every one of these against x86 */
-    else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23; d = 0x00008111 | 1u << 24 | 1u << 25 | 1u << 26;
-        if (avx) cx |= 1u << 12 | 1u << 26 | 1u << 27 | 1u << 28; }   /* fma xsave osxsave avx (xgetbv answers 7) */
+    else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | 1u << 23; d = 0x00008111 | 1u << 23 | 1u << 24 | 1u << 25 | 1u << 26;
+        if (avx) cx |= 1u << 12 | 1u << 26 | 1u << 27 | 1u << 28 | 1u << 29; }   /* fma xsave osxsave avx f16c (xgetbv answers 7) */
     else if (leaf == 7 && avx && (uint32_t)c->r[1] == 0) b = 1u << 3 | 1u << 5 | 1u << 8;   /* bmi1 avx2 bmi2 */
     else if (leaf == 0x80000000) a = 0x80000001;
     else if (leaf == 0x80000001) { cx = 1u << 5; d = 1u << 20 | 1u << 29; }
@@ -313,15 +357,18 @@ void *a64_fiber_new(uint64_t top, uint64_t fn, uint64_t arg) {
 void a64_fiber_switch(void **save, void *to) {
     cpu_t *c = a64_cpu();
     if (!*save && posix_memalign(save, 64, sizeof *c)) abort();
-    memcpy(*save, c, sizeof *c); memcpy(c, to, sizeof *c);
+    /* gs: is the thread's, not the fiber's: a fiber runs on whichever thread switches to it (a job system makes its
+       fibers on one thread and runs them on others), and reads that thread's block and thread storage */
+    greg_t teb = c->fsbase;
+    memcpy(*save, c, sizeof *c); memcpy(c, to, sizeof *c); c->fsbase = teb;
 }
 
 /* ---------------------------------------------------------------- calls into the program from native code */
 static int a64_prog(uint64_t a) { return reg_at(a) != 0; }
 static const a64_mod64 *a64_code_at(uint64_t a) { const a64_reg *r = reg_at(a); return r ? r->code : 0; }
 #include "a64entry.h"
-/* a memory fault in lifted code: the lifter stored the registers and the instruction's address in cpu_t before the
-   access (lift_a64.py, precise state), so this is the context Windows gives the handler for an access violation */
+#include "a64place.h"
+/* a memory fault in lifted code: cpu_t (placed) is the context Windows gives the handler for an access violation */
 static __thread uint64_t t_av[2];
 static __attribute__((noreturn)) void a64_fault_av(cpu_t *c) {
     uint64_t info[2] = {t_av[0], t_av[1]};
@@ -329,9 +376,9 @@ static __attribute__((noreturn)) void a64_fault_av(cpu_t *c) {
     uint8_t *x = aligned_alloc(16, 0x500); to_ctx(c, x, c->eip, c->r[4]);
     w64_raise(x, 0xc0000005, 0, 2, info);
 }
+extern void a64lift_begin(void) __attribute__((weak_import)), a64lift_end(void) __attribute__((weak_import));
 static int in_lifted(uint64_t pc) {
     static uint64_t lo, hi;
-    extern void a64lift_begin(void) __attribute__((weak_import)), a64lift_end(void) __attribute__((weak_import));
     if (!hi && a64lift_begin && a64lift_end) { lo = (uint64_t)(uintptr_t)a64lift_begin; hi = (uint64_t)(uintptr_t)a64lift_end; }   /* the run tools/daisy64.py links */
     if (!hi) { unsigned long n = 0; uint8_t *t = getsectiondata(&_mh_execute_header, "__TEXT", "__a64lift", &n); lo = (uint64_t)(uintptr_t)t; hi = lo + n; }
     return pc >= lo && pc < hi;
@@ -343,6 +390,7 @@ static void on_fault(int s, siginfo_t *si, void *uc_) {
     if (t_cpu && t_lv && in_lifted(pc)) {
         /* ESR's WnR bit (ISS bit 6) says a write; Windows' first parameter is 0 for a read, 1 for a write */
         t_av[0] = (uc->uc_mcontext->__es.__esr >> 6) & 1; t_av[1] = (uint64_t)(uintptr_t)si->si_addr;
+        placed(t_cpu, &uc->uc_mcontext->__ss, a64lift_end ? (uint64_t)(uintptr_t)a64lift_end : ~0ull);
         uc->uc_mcontext->__ss.__x[0] = (uint64_t)(uintptr_t)t_cpu; uc->uc_mcontext->__ss.__pc = (uint64_t)(uintptr_t)a64_fault_av;
         return;
     }

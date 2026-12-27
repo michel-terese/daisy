@@ -14,8 +14,64 @@
 
 #define MUSTTAIL __attribute__((musttail))
 
-typedef union { uint8_t b[16]; uint16_t w[8]; uint32_t d[4]; uint64_t q[2]; float f[4]; double g[2];
+/* q comes first: {0} sets the first member lane by lane. With the bytes there the compiler cut every variable that is
+   ever zeroed into its first byte and the other 15, which it kept on the stack and copied from there. */
+typedef union { uint64_t q[2]; uint8_t b[16]; uint16_t w[8]; uint32_t d[4]; float f[4]; double g[2];
                 int8_t sb[16]; int16_t sw[8]; int32_t sd[4]; int64_t sq[2]; } xmm_t;
+
+/* An xmm_t as a vector, for the packed instructions, one operation each: written lane by lane, inside a longer piece of
+   code, the integers went through general registers and every lane, of floats too, cost several instructions. */
+#define XV(t, n) typedef t n __attribute__((vector_size(16), aligned(8), may_alias));
+XV(uint8_t, xv_b) XV(uint16_t, xv_w) XV(uint32_t, xv_d) XV(uint64_t, xv_q) XV(int8_t, xv_sb) XV(int16_t, xv_sw) XV(int32_t, xv_sd) XV(int64_t, xv_sq) XV(float, xv_f) XV(double, xv_g)
+#undef XV
+typedef int32_t xv_sd8 __attribute__((vector_size(32)));
+typedef uint32_t xv_d8 __attribute__((vector_size(32)));
+#define VEC(t, x) (*(xv_##t *)&(x))
+
+/* F16C (vcvtph2ps, vcvtps2ph): four half precision values packed in 64 bits, to and from single precision. rc is
+   MXCSR.RC: 0 nearest even, 1 down, 2 up, 3 toward zero. A signalling NaN comes out quiet with the top of its payload.
+   tests/arm64/f16c.py checks both versions over every input. */
+#ifdef __aarch64__
+#include <arm_neon.h>
+static inline xmm_t f16_to_f32(uint64_t q) { xmm_t r; vst1q_f32(r.f, vcvt_f32_f16(vreinterpret_f16_u64(vcreate_u64(q)))); return r; }
+static inline uint64_t f32_to_f16(xmm_t v, uint32_t rc) {
+    float32x4_t s = vld1q_f32(v.f);
+    if (rc == 0) return vget_lane_u64(vreinterpret_u64_f16(vcvt_f16_f32(s)), 0);
+    /* FPCR.RMode numbers up and down the other way round. One asm, so the compiler moves no other floating point
+       operation between the two writes */
+    uint64_t old, set; float16x4_t h; uint64_t rm = (uint64_t)(rc == 3 ? 3 : 3 - rc) << 22;
+    __asm__ volatile("mrs %0, fpcr\n\tbic %1, %0, #0xc00000\n\torr %1, %1, %4\n\tmsr fpcr, %1\n\tfcvtn %2.4h, %3.4s\n\tmsr fpcr, %0"
+                     : "=&r"(old), "=&r"(set), "=&w"(h) : "w"(s), "r"(rm));
+    return vget_lane_u64(vreinterpret_u64_f16(h), 0);
+}
+#else   /* the Linux route also compiles lifted code for x86_64 (docs/LINUX.md), where F16C itself may be missing */
+static inline uint32_t f16_to_f32_1(uint32_t h) {
+    uint32_t s = (h & 0x8000) << 16, e = h >> 10 & 31, m = h & 0x3ff;
+    if (e == 31) return s | 0x7f800000 | m << 13 | (m ? 0x400000 : 0);
+    if (e == 0) {
+        if (!m) return s;
+        int k = __builtin_clz(m) - 21;   /* a denormal: move its top bit to bit 10 */
+        m = m << k & 0x3ff; e = (uint32_t)(1 - k);
+    }
+    return s | (e + 112) << 23 | m << 13;
+}
+static inline uint32_t f32_to_f16_1(uint32_t x, uint32_t rc) {
+    uint32_t s = x >> 16 & 0x8000, a = x & 0x7fffffff, h, rest, half;
+    if (a > 0x7f800000) return s | 0x7e00 | (a >> 13 & 0x3ff);
+    if (a == 0x7f800000) return s | 0x7c00;
+    if (a >= 0x38800000) { h = (a - 0x38000000) >> 13; rest = a & 0x1fff; half = 0x1000; }
+    else {   /* under 2^-14 the result counts units of 2^-24 */
+        uint32_t e = a >> 23, m = e ? (a & 0x7fffff) | 0x800000 : a, k = 126 - (e ? e : 1);
+        if (k > 26) k = 26;   /* all of it is below half a unit */
+        h = m >> k; rest = m & ((1u << k) - 1); half = 1u << (k - 1);
+    }
+    h += rc == 0 ? rest > half || (rest == half && (h & 1)) : rc == 1 ? s && rest : rc == 2 ? !s && rest : 0;
+    if (h >= 0x7c00) h = rc == 0 || (rc == 1 && s) || (rc == 2 && !s) ? 0x7c00 : 0x7bff;
+    return s | h;
+}
+static inline xmm_t f16_to_f32(uint64_t q) { xmm_t r; for (int k = 0; k < 4; k++) r.d[k] = f16_to_f32_1((uint32_t)(q >> 16 * k) & 0xffff); return r; }
+static inline uint64_t f32_to_f16(xmm_t v, uint32_t rc) { uint64_t q = 0; for (int k = 0; k < 4; k++) q |= (uint64_t)f32_to_f16_1(v.d[k], rc) << 16 * k; return q; }
+#endif
 
 #ifdef GUEST64
 /* a 64-bit program: its addresses are host addresses (no window), 16 registers of 64 bits */
@@ -52,13 +108,35 @@ typedef struct cpu {
 enum { EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI };
 
 extern uint8_t *pe2_mem;
+#ifdef A64_INREGS
+/* Lifted code of a 64-bit Windows program (lift_a64.py Lifter.inregs): the sixteen general registers go from block to
+   block as arguments, which stay in the Mac's registers. preserve_none has 24 of them, and nothing to put back at the
+   end of a block. The last argument is the target of an indirect transfer; a block does not look at it. What cpu_t holds
+   of them is old, except while the program calls out (A64_KEEP) */
+#define A64_BLK __attribute__((preserve_none))
+#define A64_P cpu_t *restrict c, uint64_t rax, uint64_t rcx, uint64_t rdx, uint64_t rbx, uint64_t rsp, uint64_t rbp, uint64_t rsi, uint64_t rdi, \
+    uint64_t r8, uint64_t r9, uint64_t r10, uint64_t r11, uint64_t r12, uint64_t r13, uint64_t r14, uint64_t r15, uint64_t a64to
+#define A64_PASS(to) c, rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15, to
+#define A64_NONE ({ uint64_t a64n__; a64n__; })
+#define A64_EACH(f) f(0, rax) f(1, rcx) f(2, rdx) f(3, rbx) f(4, rsp) f(5, rbp) f(6, rsi) f(7, rdi) f(8, r8) f(9, r9) f(10, r10) f(11, r11) f(12, r12) f(13, r13) f(14, r14) f(15, r15)
+#define A64_KEEP1(k, n) c->r[k] = n;
+#define A64_BACK1(k, n) n = c->r[k];
+#define A64_KEEP A64_EACH(A64_KEEP1)
+#define A64_BACK A64_EACH(A64_BACK1)
+A64_BLK void a64_go(A64_P);                               /* dispatch to a64to */
+#else
 void a64_go(cpu_t *c);                                   /* dispatch to c->eip */
+#endif
 void a64_safepoint(cpu_t *c);                            /* registers stored: park while a stop is asked */
 void a64_unimpl(cpu_t *c, greg_t addr, const char *what) __attribute__((noreturn));
 void a64_trap(cpu_t *c, greg_t addr, int kind) __attribute__((noreturn));
 #ifdef GUEST64
 /* the block map of a lifted 64-bit module: guest addresses are full 64-bit (the image's own base) */
+#ifdef A64_INREGS
+typedef struct { uint64_t orig; A64_BLK void (*fn)(A64_P); } a64_entry64;
+#else
 typedef struct { uint64_t orig; void (*fn)(cpu_t *); } a64_entry64;
+#endif
 /* a function's argument kinds as the lifter read them (lift_a64.py arg_kinds), for entries from native code (w64/a64entry.h):
    bits 0-7 = argument k is floating point, bits 8-15 = argument k's kind was seen. Only functions with a floating point
    argument are listed, sorted by address */
@@ -308,6 +386,30 @@ static inline double sse_nan(double a, double b) {
     u |= 0x0008000000000000ull; double r; memcpy(&r, &u, 8); return r;
 }
 static inline float  sse_fixf(float r, float a, float b)    { return __builtin_expect(r != r, 0) ? sse_nanf(a, b) : r; }
+/* The same for packed floats (f) and doubles (g): one test for all the lanes, and the lanes that are NaN mended together */
+#define PICK(u, m, a, b) ((xv_##u)(((xv_##u)(m) & (xv_##u)(a)) | (~(xv_##u)(m) & (xv_##u)(b))))
+#define PACKED(f, u, bad, quiet) \
+    static inline xv_##f sse_fixv##f(xv_##f r, xv_##f a, xv_##f b) { \
+        if (__builtin_expect(__builtin_reduce_min((xv_##u)(r == r)) == 0, 0)) { \
+            xv_##u n = PICK(u, a != a, a, PICK(u, b != b, b, (xv_##u){0} + bad)) | quiet; r = (xv_##f)PICK(u, r == r, r, n); } \
+        return r; } \
+    static inline xv_##f sse_minv##f(xv_##f a, xv_##f b) { return (xv_##f)PICK(u, a < b, a, b); } \
+    static inline xv_##f sse_maxv##f(xv_##f a, xv_##f b) { return (xv_##f)PICK(u, a > b, a, b); } \
+    static inline xv_##u sse_cmpv##f(int pred, xv_##f a, xv_##f b) {   /* sse_cmp */ \
+        xv_##u un = (xv_##u)(a != a) | (xv_##u)(b != b), r; \
+        switch (pred & 7) { \
+        case 0: r = (xv_##u)(a == b); if (pred & 8) r |= un; break; \
+        case 1: r = (xv_##u)(a < b); if (pred & 8) r |= un; break; \
+        case 2: r = (xv_##u)(a <= b); if (pred & 8) r |= un; break; \
+        case 3: r = pred & 8 ? (xv_##u){0} : un; break; \
+        case 4: r = pred & 8 ? (xv_##u)(a < b) | (xv_##u)(a > b) : ~(xv_##u)(a == b); break; \
+        case 5: r = pred & 8 ? (xv_##u)(a >= b) : ~(xv_##u)(a < b); break; \
+        case 6: r = pred & 8 ? (xv_##u)(a > b) : ~(xv_##u)(a <= b); break; \
+        default: r = pred & 8 ? ~(xv_##u){0} : ~un; } \
+        return r; }
+PACKED(f, d, 0xff800000u, 0x00400000u)
+PACKED(g, q, 0xfff0000000000000ull, 0x0008000000000000ull)
+#undef PACKED
 /* FMA: a NaN result takes the first NaN operand in instruction order, else the negative default NaN */
 static inline float  fma_fixf(float r, float a, float b, float c) { return __builtin_expect(r != r, 0) ? (a != a ? sse_nanf(a, b) : sse_nanf(b, c)) : r; }
 static inline double fma_fixg(double r, double a, double b, double c) { return __builtin_expect(r != r, 0) ? (a != a ? sse_nan(a, b) : sse_nan(b, c)) : r; }

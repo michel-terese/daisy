@@ -1,0 +1,39 @@
+{
+  "options": [
+    {
+      "id": "cores", "type": "integer", "source": "cores.c", "variables": ["DAISY_CPUS"],
+      "min": 1, "max": "cpus", "default": "cpus",
+      "label": { "en": "Processor cores", "fr": "Cœurs du processeur" },
+      "help": { "en": "How many cores the program believes the Mac has. Fewer can use less power, or help an old game.",
+                "fr": "Nombre de cœurs que le programme croit avoir. En baisser le nombre peut réduire la consommation, ou aider un jeu ancien." }
+    },
+    {
+      "id": "fps", "type": "integer", "variables": ["PE2_MAX_FPS"],
+      "min": 30, "max": 120, "default": "game", "unlimited": true,
+      "label": { "en": "Frames per second", "fr": "Images par seconde" },
+      "help": { "en": "For programs that draw with Direct3D 9, 11 or 12. “Game’s setting” leaves the choice to the game.",
+                "fr": "Pour les programmes qui dessinent avec Direct3D 9, 11 ou 12. « Réglage du jeu » laisse le choix au jeu." }
+    },
+    {
+      "id": "gpu", "type": "switch", "advanced": true, "bits": 64, "needs": "d3d12.dll", "variables": ["W64_GPUSERIAL"],
+      "on": null, "off": "1", "default": true,
+      "label": { "en": "Simultaneous GPU computations", "fr": "Calculs GPU simultanés" },
+      "help": { "en": "Turn this off only if the picture shows defects.",
+                "fr": "À décocher seulement si l’image présente des défauts." }
+    },
+    {
+      "id": "log", "type": "switch", "advanced": true, "bits": 64, "variables": ["W64_MISSING", "W64_EXC", "W64_TRACE"],
+      "on": "1", "off": null, "default": false,
+      "label": { "en": "Diagnostic log", "fr": "Journaux de diagnostic" },
+      "help": { "en": "Writes more details in the log, to look into a problem.",
+                "fr": "Écrit plus de détails dans le journal, pour étudier un problème." }
+    },
+    {
+      "id": "log", "type": "switch", "advanced": true, "bits": 32, "variables": ["PE2_TRACE", "W64_TRACE"],
+      "on": "1", "off": null, "default": false,
+      "label": { "en": "Diagnostic log", "fr": "Journaux de diagnostic" },
+      "help": { "en": "Writes more details in the log, to look into a problem.",
+                "fr": "Écrit plus de détails dans le journal, pour étudier un problème." }
+    }
+  ]
+}

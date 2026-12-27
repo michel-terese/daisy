@@ -12,6 +12,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/sysctl.h>
 
 extern uint32_t pe2_exe_base;
 static void wput(const char *s, uint32_t out, uint32_t cap, uint32_t *n) { uint32_t k = u2w(s, P(out), cap); if (n) *n = k; }
@@ -554,7 +555,7 @@ NATIVE(kernel32, IsWow64Process, 2) { if (a[1]) *(uint32_t *)P(a[1]) = 0; return
 NATIVE(kernel32, ProcessIdToSessionId, 2) { if (a[1]) *(uint32_t *)P(a[1]) = 1; return 1; }
 NATIVE(kernel32, GetLogicalProcessorInformation, 2) {
     /* one entry per logical processor: RelationProcessorCore, {ProcessorMask, Relationship, 16 bytes} */
-    long n = sysconf(_SC_NPROCESSORS_ONLN); if (n < 1) n = 1; if (n > 32) n = 32;
+    int n = 1; size_t z = sizeof n; sysctlbyname("hw.logicalcpu", &n, &z, 0, 0); if (n < 1) n = 1; if (n > 32) n = 32;
     uint32_t need = (uint32_t)n * 24, *len = P(a[1]);
     if (!a[0] || *len < need) { *len = need; set_last_error(122); return 0; }
     uint8_t *o = P(a[0]); memset(o, 0, need);

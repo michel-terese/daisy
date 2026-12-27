@@ -14,7 +14,7 @@
 typedef pe2_fn d9_fn;
 void *w64_native_fn(const char *dll, const char *name);
 void *w64_proc_or_missing(const char *dll, const char *name);
-NSView *w64_view(void *h);
+NSView *w64_view(void *h); void w64_realize(void *h);
 void w64_client_size(void *p, int *a, int *b);
 
 static uint64_t no_body(const uint64_t *a) { (void)a; return 0x80004001u; /* E_NOTIMPL */ }
@@ -87,6 +87,7 @@ void *com_new(uint32_t vtbl, uint32_t size) {
 }
 
 CAMetalLayer *pe2_window_layer(gp h) {
+    w64_realize((void *)(uintptr_t)h);   /* a window still hidden may have no view yet */
     NSView *v = w64_view((void *)(uintptr_t)h); if (!v) return nil;
     CAMetalLayer *ly = [CAMetalLayer layer];
     void (^at)(void) = ^{ ly.frame = v.bounds; ly.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
@@ -101,26 +102,32 @@ CAMetalLayer *pe2_window_layer(gp h) {
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
-@interface PE2Ring : NSObject { @public IOSurfaceRef s[3]; id<MTLTexture> t[3]; int n, w, h; MTLPixelFormat f; } @end
+@interface PE2Ring : NSObject { @public IOSurfaceRef s[3]; id<MTLTexture> t[3]; int n, w, h, pq; MTLPixelFormat f; } @end
 @implementation PE2Ring - (void)dealloc { for (int i = 0; i < 3; i++) { if (s[i]) CFRelease(s[i]); [t[i] release]; } [super dealloc]; } @end
 id<MTLFence> pe2_present_fence;   /* set by a caller whose frame is finished behind a fence (Direct3D 12) */
+/* The peak, in nits, of a frame that holds PQ values with BT.2020 primaries (HDR10), set by the caller; 0 for any other frame. It is then
+   shown through 10-bit surfaces that say so, on a layer that asks for the screen's extended range. The layer has to say how far above
+   white (203 nits in PQ) its contents go as well: without contentsHeadroom, macOS keeps the screen at its ordinary range. */
+int pe2_present_pq;
 int pe2_present_surface(CAMetalLayer *ly, id<MTLTexture> src, id<MTLCommandBuffer> cb, void (*draw)(id<MTLTexture>, id<MTLTexture>)) {   /* draw: converts other formats */
     static char key; PE2Ring *r = objc_getAssociatedObject(ly, &key);
-    int w = (int)src.width, h = (int)src.height; MTLPixelFormat f = src.pixelFormat;
-    int copy = f == MTLPixelFormatBGRA8Unorm || f == MTLPixelFormatBGRA8Unorm_sRGB; if (!copy && !draw) { static int said; if (!said++) fprintf(stderr, "d3d: frames in format %lu cannot be shown through IOSurfaces\n", (unsigned long)f); return 0; }   /* other formats need a drawing pass */
-    if (!copy) f = MTLPixelFormatBGRA8Unorm;
-    if (!r || r->w != w || r->h != h || r->f != f) {
-        r = [[PE2Ring new] autorelease]; r->w = w; r->h = h; r->f = f;
+    int w = (int)src.width, h = (int)src.height; MTLPixelFormat f = src.pixelFormat; int pq = draw ? pe2_present_pq : 0;
+    int copy = pq ? 0 : f == MTLPixelFormatBGRA8Unorm || f == MTLPixelFormatBGRA8Unorm_sRGB; if (!copy && !draw) { static int said; if (!said++) fprintf(stderr, "d3d: frames in format %lu cannot be shown through IOSurfaces\n", (unsigned long)f); return 0; }   /* other formats need a drawing pass */
+    if (!copy) f = pq ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm;
+    if (!r || r->w != w || r->h != h || r->f != f || r->pq != pq) {
+        r = [[PE2Ring new] autorelease]; r->w = w; r->h = h; r->f = f; r->pq = pq;
+        CGColorSpaceRef cs = pq ? CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ) : 0; CFTypeRef cp = cs ? CGColorSpaceCopyPropertyList(cs) : 0; if (cs) CGColorSpaceRelease(cs); if (cp) CFAutorelease(cp);
         for (int i = 0; i < 3; i++) {
-            NSDictionary *pr = @{(id)kIOSurfaceWidth: @(w), (id)kIOSurfaceHeight: @(h), (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')};
+            NSDictionary *pr = @{(id)kIOSurfaceWidth: @(w), (id)kIOSurfaceHeight: @(h), (id)kIOSurfaceBytesPerElement: @4, (id)kIOSurfacePixelFormat: @((uint32_t)(pq ? 'l10r' : 'BGRA'))};
             r->s[i] = IOSurfaceCreate((__bridge CFDictionaryRef)pr); if (!r->s[i]) { fprintf(stderr, "d3d: IOSurface %dx%d not made\n", w, h); return 0; }
+            if (cp) IOSurfaceSetValue(r->s[i], kIOSurfaceColorSpace, cp);
             MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:w height:h mipmapped:NO]; d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
             d.storageMode = cb.device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged;
             r->t[i] = [cb.device newTextureWithDescriptor:d iosurface:r->s[i] plane:0]; if (!r->t[i]) { fprintf(stderr, "d3d: no texture on IOSurface %dx%d format %lu\n", w, h, (unsigned long)f); return 0; }
         }
         objc_setAssociatedObject(ly, &key, r, OBJC_ASSOCIATION_RETAIN);
-        dispatch_async(dispatch_get_main_queue(), ^{ ly.contentsGravity = kCAGravityResize; });
-        fprintf(stderr, "d3d: frames shown through IOSurfaces %dx%d\n", w, h);
+        dispatch_async(dispatch_get_main_queue(), ^{ if ([ly respondsToSelector:@selector(setPreferredDynamicRange:)]) { [ly setValue:@(pq / 203.0) forKey:@"contentsHeadroom"]; [ly setValue:pq ? @"high" : @"standard" forKey:@"preferredDynamicRange"]; } ly.contentsGravity = kCAGravityResize; ly.backgroundColor = CGColorGetConstantColor(kCGColorBlack); });   /* black behind: Windows ignores a frame's alpha, a layer adds what is behind */
+        fprintf(stderr, "d3d: frames shown through IOSurfaces %dx%d%s\n", w, h, pq ? ", HDR" : "");
     }
     int i = r->n++ % 3; if (!copy) draw(src, r->t[i]);
     id<MTLBlitCommandEncoder> e = [cb blitCommandEncoder]; if (pe2_present_fence) [e waitForFence:pe2_present_fence];

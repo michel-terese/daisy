@@ -7,11 +7,48 @@
 #include <unistd.h>
 #include <time.h>
 #include <errno.h>
-typedef struct { pthread_mutex_t *m; } cs64;
-W64(KERNEL32, InitializeCriticalSection, void, cs64 *c) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); c->m = malloc(sizeof *c->m); pthread_mutex_init(c->m, &a); }
-W64(KERNEL32, DeleteCriticalSection, void, cs64 *c) { if (c->m) { pthread_mutex_destroy(c->m); free(c->m); c->m = 0; } }
-W64(KERNEL32, EnterCriticalSection, void, cs64 *c) { pthread_mutex_lock(c->m); }
-W64(KERNEL32, LeaveCriticalSection, void, cs64 *c) { pthread_mutex_unlock(c->m); }
+/* A critical section is 40 bytes of the program's, laid out as Windows does: how often its owner took it, the owner's thread
+   id and the spin count are where a program may look for them. The lock itself is the Mac's small one, which costs a quarter
+   of a recursive pthread mutex; the owner and the count beside it make it recursive.
+   A thread that finds it taken turns for the spin count before it sleeps. Sections are mostly held for less than the time it
+   takes to put a thread to sleep and wake it, and engines that share small jobs between a dozen threads take one tens of
+   thousands of times a second. Windows gives 2000 turns to a program that asks for none; a program that asks for fewer gets
+   that too. */
+#include <os/lock.h>
+typedef struct { uint64_t debug; os_unfair_lock l; uint32_t count; uint64_t owner, sem, spin; } cs64;
+_Static_assert(sizeof(cs64) == 40, "CRITICAL_SECTION");
+static uint32_t cs_spin(uint32_t n) { n &= 0xffffff; return n < 2000 ? 2000 : n; }
+void w64_cs_init(cs64 *c, uint32_t spin) { memset(c, 0, sizeof *c); c->debug = ~0ull; c->spin = cs_spin(spin); }   /* Windows' own mark of a section without debug information */
+uint32_t w64_cs_spin(cs64 *c, uint32_t spin) { uint32_t was = (uint32_t)c->spin; c->spin = cs_spin(spin); return was; }
+#define CS_ME (*(uint32_t *)(w64_teb() + 0x48))
+static inline int cs_try(cs64 *c) { if (!os_unfair_lock_trylock(&c->l)) return 0; __atomic_store_n(&c->owner, CS_ME, __ATOMIC_RELAXED); c->count = 1; return 1; }
+static inline int cs_again(cs64 *c) { if (__atomic_load_n(&c->owner, __ATOMIC_RELAXED) != CS_ME) return 0; c->count++; return 1; }   /* only its owner ever reads its own id there */
+W64(KERNEL32, InitializeCriticalSection, void, cs64 *c) { w64_cs_init(c, 0); }
+W64(KERNEL32, DeleteCriticalSection, void, cs64 *c) { memset(c, 0, sizeof *c); }
+W64(KERNEL32, TryEnterCriticalSection, int, cs64 *c) { return cs_try(c) || cs_again(c); }
+void w64_cs_enter(cs64 *c) {
+    if (cs_try(c) || cs_again(c)) return;
+    /* fewer looks at the lock as the wait goes on: each one takes its cache line from the thread that holds it */
+    for (uint32_t left = (uint32_t)c->spin, k = 4; left; ) {
+        if (k > left) k = left;
+        left -= k;
+        for (uint32_t i = 0; i < k; i++)
+#ifdef __aarch64__
+            __asm__ volatile("isb");             /* a few nanoseconds; yield does nothing on Apple's processors */
+#else
+            __builtin_ia32_pause();
+#endif
+        if (cs_try(c)) return;
+        if (k < 64) k *= 2;
+    }
+    os_unfair_lock_lock(&c->l); __atomic_store_n(&c->owner, CS_ME, __ATOMIC_RELAXED); c->count = 1;
+}
+/* a thread that does not own the section leaves it as it is */
+void w64_cs_leave(cs64 *c) {
+    if (__atomic_load_n(&c->owner, __ATOMIC_RELAXED) != CS_ME || --c->count) return;
+    __atomic_store_n(&c->owner, 0, __ATOMIC_RELAXED); os_unfair_lock_unlock(&c->l); }
+W64(KERNEL32, EnterCriticalSection, void, cs64 *c) { w64_cs_enter(c); }
+W64(KERNEL32, LeaveCriticalSection, void, cs64 *c) { w64_cs_leave(c); }
 W64(KERNEL32, GetLastError, uint32_t, void) { return *(uint32_t *)(w64_teb() + 0x68); }
 /* 64-bit microseconds: ms * 1000 in 32 bits wrapped above 71 minutes, and INFINITE sleeps for good */
 #include <CoreFoundation/CoreFoundation.h>
@@ -67,7 +104,7 @@ W64(KERNEL32, GetProcAddress, void *, void *h, const char *n) { return w64_proc(
    lacks what Wine lacks there; a standalone program is not shown it, since some refuse to run under Wine. */
 W64(KERNEL32, wine_get_version, const char *, void) { return "9.0"; }   /* ntdll's lookups land in KERNEL32 (find_native) */
 W64(KERNEL32, LoadLibraryW, void *, const uint16_t *n) { char b[1024]; int i = 0; for (; n[i] && i < 1023; i++) b[i] = (char)n[i]; b[i] = 0; return w64_module(b); }
-W64(KERNEL32, IsProcessorFeaturePresent, int, uint32_t f) { return f == 6 || f == 10 || f == 13 || f == 17; }   /* SSE, SSE2, SSE3, XSAVE */
+W64(KERNEL32, IsProcessorFeaturePresent, int, uint32_t f) { return f == 3 || f == 6 || f == 10 || f == 13 || f == 17; }   /* MMX, SSE, SSE2, SSE3, XSAVE */
 W64(KERNEL32, IsDBCSLeadByteEx, int, uint32_t cp, uint8_t c) { return 0; }
 W64(KERNEL32, GetCurrentProcess, void *, void) { return (void *)-1; }
 #include <mach/mach.h>

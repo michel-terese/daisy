@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <signal.h>
 #include <time.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
@@ -22,15 +23,15 @@ void *w64_module(const char *), *w64_proc(void *, const char *);
 #define K(nm, ret, ...) W64(KERNEL32, nm, ret, __VA_ARGS__)
 static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
 /* handles: 0x100+fd = file; pointers below are objects */
-typedef struct { int kind; pthread_t t; int done; uint32_t code; int susp, nsusp; uint32_t tid; pthread_mutex_t m; pthread_cond_t c; void *f, *arg; int fd; uint64_t size; } obj;
+typedef struct { int kind; pthread_t t; int done; uint32_t code; int susp, nsusp; uint32_t tid; pthread_mutex_t m; pthread_cond_t c; void *f, *arg; int fd; uint64_t size; int prio; } obj;
 void w64_wake(void);
-static __thread obj *g_self;
-void w64_tend(uint32_t r) { obj *o = g_self; if (!o) return; pthread_mutex_lock(&o->m); o->done = 1; o->code = r; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); w64_wake(); }
+static __thread obj *g_self; static void apc_drop(obj *o); static int apc_run(void);
+void w64_tend(uint32_t r) { obj *o = g_self; if (!o) return; pthread_mutex_lock(&o->m); o->done = 1; o->code = r; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); apc_drop(o); w64_wake(); }
 K(ExitThread, void, uint32_t r) { w64_tend(r); pthread_exit(0); }
 K(FreeLibraryAndExitThread, void, void *h, uint32_t r) { w64_tend(r); pthread_exit(0); }
 static obj *g_th[1024]; static pthread_mutex_t g_thm = PTHREAD_MUTEX_INITIALIZER;
 static void reg(obj *o) { uint64_t t; pthread_threadid_np(0, &t); o->tid = (uint32_t)t; pthread_mutex_lock(&g_thm); for (int i = 0; i < 1024; i++) if (!g_th[i] || g_th[i]->done) { g_th[i] = o; break; } pthread_mutex_unlock(&g_thm); }
-static void *trun(void *p) { obj *o = p; g_self = o; w64_thread_attach(); reg(o); pthread_mutex_lock(&o->m); while (o->susp) pthread_cond_wait(&o->c, &o->m); pthread_mutex_unlock(&o->m); uint32_t r = ((WINAPI64 uint32_t (*)(void *))A64_FN(o->f))(o->arg); pthread_mutex_lock(&o->m); o->done = 1; o->code = r; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); w64_wake(); return 0; }
+static void *trun(void *p) { obj *o = p; g_self = o; w64_thread_attach(); reg(o); pthread_mutex_lock(&o->m); while (o->susp) pthread_cond_wait(&o->c, &o->m); pthread_mutex_unlock(&o->m); apc_run(); uint32_t r = ((WINAPI64 uint32_t (*)(void *))A64_FN(o->f))(o->arg); pthread_mutex_lock(&o->m); o->done = 1; o->code = r; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); apc_drop(o); w64_wake(); return 0; }
 static uint64_t thr(void *f, void *arg, uint32_t *id, uint64_t stk, int susp) {
     obj *o = calloc(1, sizeof *o); o->susp = susp; o->kind = 1; o->f = f; o->arg = arg; pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0);
     pthread_attr_t a; pthread_attr_init(&a); pthread_attr_setstacksize(&a, stk < (1 << 20) ? 1 << 20 : (stk + 0xffff) & ~0xffffull); pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
@@ -55,18 +56,24 @@ K(CloseHandle, int, uint64_t h) { if (h > 0x10000) w64_unname(h); w64_timer_clos
     if (h >= 0x100 && h < 0x10000) { pipe_close((int)h - 0x100); share_close((int)h - 0x100); void w64_iocp_forget(uint64_t); w64_iocp_forget(h); int r = !close((int)h - 0x100); char *d = g_doc[h - 0x100]; if (d) { g_doc[h - 0x100] = 0; unlink(d); free(d); } return r; }
     return 1; }
 /* condition variables live in the program's 8-byte slot as a pointer */
-/* each has a wake count: a sleeper with a slim lock reads it under g_cvm before it lets the lock go, so a wake that
-   comes between the two is never lost (the slim-lock form used to re-check every 2 ms and never time out) */
-typedef struct { pthread_cond_t c; uint64_t gen; } cvobj;
-static pthread_mutex_t g_cvm = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t *cvp(void **v) { static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; if (!__atomic_load_n(v, __ATOMIC_ACQUIRE)) { pthread_mutex_lock(&m); if (!*v) { cvobj *c = calloc(1, sizeof *c); pthread_cond_init(&c->c, 0); __atomic_store_n(v, c, __ATOMIC_RELEASE); } pthread_mutex_unlock(&m); } return *v; }
+/* each has a wake count: a sleeper reads it under the variable's own lock before it lets the program's lock go, so a wake
+   that comes between the two is never lost (the slim-lock form used to re-check every 2 ms and never time out) */
+typedef struct { pthread_cond_t c; pthread_mutex_t m; uint64_t gen; } cvobj;
+static cvobj *cvp(void **v) { static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; if (!__atomic_load_n(v, __ATOMIC_ACQUIRE)) { pthread_mutex_lock(&m); if (!*v) { cvobj *c = calloc(1, sizeof *c); pthread_cond_init(&c->c, 0); pthread_mutex_init(&c->m, 0); __atomic_store_n(v, c, __ATOMIC_RELEASE); } pthread_mutex_unlock(&m); } return *v; }
+/* c->m is held, and let go at the end; 0: no wake came in time */
+static int cvsleep(cvobj *c, uint64_t g, uint32_t ms) { int r = 1;
+    if (ms == ~0u) { while (c->gen == g) pthread_cond_wait(&c->c, &c->m); }
+    else { uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; while (c->gen == g) { uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { r = 0; break; } uint64_t d = end - now; struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)}; pthread_cond_timedwait_relative_np(&c->c, &c->m, &ts); } }
+    pthread_mutex_unlock(&c->m); return r; }
 K(InitializeConditionVariable, void, void **v) { *v = 0; }
-K(WakeConditionVariable, void, void **v) { cvobj *c = (cvobj *)cvp(v); pthread_mutex_lock(&g_cvm); c->gen++; pthread_cond_signal(&c->c); pthread_mutex_unlock(&g_cvm); }
-K(WakeAllConditionVariable, void, void **v) { cvobj *c = (cvobj *)cvp(v); pthread_mutex_lock(&g_cvm); c->gen++; pthread_cond_broadcast(&c->c); pthread_mutex_unlock(&g_cvm); }
-K(SleepConditionVariableCS, int, void **v, pthread_mutex_t **cs, uint32_t ms) {
-    if (ms == 0xffffffff) return !pthread_cond_wait(cvp(v), *cs);
-    struct timespec ts = {ms / 1000, ms % 1000 * 1000000}; if (pthread_cond_timedwait_relative_np(cvp(v), *cs, &ts)) { err(1460); return 0; } return 1; }
-K(InitializeCriticalSectionAndSpinCount, int, pthread_mutex_t **c, uint32_t n) { pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE); *c = malloc(sizeof **c); pthread_mutex_init(*c, &a); return 1; }
+K(WakeConditionVariable, void, void **v) { cvobj *c = cvp(v); pthread_mutex_lock(&c->m); c->gen++; pthread_cond_signal(&c->c); pthread_mutex_unlock(&c->m); }
+K(WakeAllConditionVariable, void, void **v) { cvobj *c = cvp(v); pthread_mutex_lock(&c->m); c->gen++; pthread_cond_broadcast(&c->c); pthread_mutex_unlock(&c->m); }
+void w64_cs_enter(void *), w64_cs_leave(void *);   /* natives.c */
+K(SleepConditionVariableCS, int, void **v, void *cs, uint32_t ms) {
+    cvobj *c = cvp(v); pthread_mutex_lock(&c->m); uint64_t g = c->gen; w64_cs_leave(cs);
+    int r = cvsleep(c, g, ms); w64_cs_enter(cs); if (!r) err(1460); return r; }
+void w64_cs_init(void *c, uint32_t spin);        /* natives.c */
+K(InitializeCriticalSectionAndSpinCount, int, void *c, uint32_t n) { w64_cs_init(c, n); return 1; }
 static uint8_t g_tlsu[1088];   /* 64 slots in the thread block, the rest behind its expansion pointer */
 static uint64_t *tlsp(uint32_t i, int make) { uint8_t *t = w64_teb(); if (i < 64) return (uint64_t *)(t + 0x1480) + i; uint64_t **x = (uint64_t **)(t + 0x1780); if (!*x && make) *x = calloc(1024, 8); return *x ? *x + (i - 64) : 0; }
 /* A new slot reads 0 on EVERY thread, as on Windows, not just on the one that allocated it: each slot has a generation,
@@ -90,7 +97,12 @@ K(QueryPerformanceCounter, int, int64_t *v) { *v = clock_gettime_nsec_np(CLOCK_U
 K(QueryPerformanceFrequency, int, int64_t *v) { *v = 10000000; return 1; }
 K(GetTickCount, uint32_t, void) { return (uint32_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); }
 K(GetTickCount64, uint64_t, void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000; }
-K(TerminateProcess, int, void *p, uint32_t c) { fprintf(stderr, "w64: TerminateProcess(%u) from %p\n", c, __builtin_return_address(0)); fflush(0); _exit(c); }
+/* a program this one started (process.c): waited for like a thread, by its handle; size holds its number */
+void *w64_started_new(int pid) { obj *o = calloc(1, sizeof *o); o->kind = 1; o->size = (uint64_t)pid; o->tid = (uint32_t)pid; pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0); return o; }
+void w64_started_end(void *h, uint32_t r) { obj *o = h; pthread_mutex_lock(&o->m); o->done = 1; o->code = r; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); w64_wake(); }
+int w64_started(void *h, uint32_t *code) { obj *o = h; if ((uint64_t)h <= 0x10000 || (int64_t)h < 0 || o->kind != 1 || !o->size) return 0; if (code) *code = o->done ? o->code : 259; return (int)o->size; }
+K(TerminateProcess, int, void *p, uint32_t c) { int pid = w64_started(p, 0); if (pid) return ((obj *)p)->done || !kill(pid, SIGKILL);
+    fprintf(stderr, "w64: TerminateProcess(%u) from %p\n", c, __builtin_return_address(0)); fflush(0); _exit(c); }
 /* lock-free list: one lock is enough for correctness */
 static pthread_mutex_t g_sl = PTHREAD_MUTEX_INITIALIZER;
 K(InterlockedPushEntrySList, void *, void **h, void **e) { pthread_mutex_lock(&g_sl); void *o = h[1]; *e = o; h[1] = e; pthread_mutex_unlock(&g_sl); return o; }
@@ -321,7 +333,7 @@ K(MapViewOfFile, void *, mapobj *o, uint32_t acc, uint32_t hi, uint32_t lo, uint
 K(MapViewOfFileEx, void *, mapobj *o, uint32_t acc, uint32_t hi, uint32_t lo, uint64_t n, void *at) { return mview(o, acc, (uint64_t)hi << 32 | lo, n); }
 K(UnmapViewOfFile, int, void *p) { int ok = 0; pthread_mutex_lock(&g_mvm); for (int i = 0; i < 1024; i++) if (g_mv[i].p == p) { munmap(p, g_mv[i].n); g_mv[i].p = 0; ok = 1; break; } pthread_mutex_unlock(&g_mvm); return ok; }
 K(FlushViewOfFile, int, void *p, uint64_t n) { return !msync(p, n, MS_SYNC); }
-/* events, semaphores, mutexes and waiting on any mix of them: one lock, one condition */
+/* events, semaphores, mutexes and waiting on any mix of them: one lock, and a condition for each thread that waits */
 typedef struct sobj { int kind, manual, sig, max; pthread_t owner; int depth, abandoned; struct sobj *nextm; } sobj;
 /* named objects: one name is one object inside this program; the second creation says ERROR_ALREADY_EXISTS */
 static struct { char n[260]; int kind, refs; uint64_t h; } g_nm[256]; static pthread_mutex_t g_nmm = PTHREAD_MUTEX_INITIALIZER;
@@ -336,23 +348,59 @@ static uint64_t mkev(int man, int init) { sobj *o = calloc(1, sizeof *o); o->kin
 static int known(void *h) { uint64_t v = (uint64_t)h; return v > 0x10000 && v != ~0ull; }
 static int tryw(void *h) { sobj *s = h; if (s->kind == 1) return ((obj *)h)->done; if (s->kind == EV) { if (!s->sig) return 0; if (!s->manual) s->sig = 0; return 1; } if (s->kind == EV + 1) { if (!s->sig) return 0; s->sig--; return 1; } if (s->kind == EV + 2) { if (s->depth && !pthread_equal(s->owner, pthread_self())) return 0; s->owner = pthread_self(); s->depth++; if (s->abandoned) { s->abandoned = 0; return 2; } return 1; } return 0; }
 static int peekw(void *h) { sobj *s = h; if (s->kind == 1) return ((obj *)h)->done; if (s->kind == EV + 2) return !s->depth || pthread_equal(s->owner, pthread_self()); return s->sig > 0; }
-static uint32_t waitn(uint32_t n, void **h, int all, uint32_t ms) {
+/* calls queued to a thread (QueueUserAPC). They run on it, oldest first, when it starts, or in an alertable wait: SleepEx,
+   WaitFor...ObjectsEx, SignalObjectAndWait and WSAWaitForMultipleEvents, which then end with WAIT_IO_COMPLETION. asio's
+   threads end that way: each sleeps for good, alertable, until the thread that joins it queues it a call. */
+typedef struct apc { struct apc *next; obj *to; void *f; uint64_t d, n, ov; } apc;   /* n and ov: what a file operation's callback gets besides the error */
+static apc *g_apc;   /* under g_sm */
+/* The threads that wait, oldest first, under g_sm. To signal an object wakes the ones that wait for it and no other: with
+   sixty threads asleep, each on its own event, to wake them all for each signal costs far more than what is signalled.
+   What one thread alone can have (n of them for a semaphore) goes to the oldest thread that waits for nothing else; told
+   says that one has its turn already. A thread that waits for several objects, or that also serves the Mac's run loop, may
+   end with another one or later, so it is always woken and never counted. */
+typedef struct waiter { struct waiter *next, *prev; uint32_t n; void **h; int lone, told; pthread_cond_t c; } waiter;
+static waiter *g_w0, *g_w1;
+static void wait_in(waiter *w) { w->prev = g_w1; *(g_w1 ? &g_w1->next : &g_w0) = w; g_w1 = w; }
+static void wait_out(waiter *w) { *(w->prev ? &w->prev->next : &g_w0) = w->next; *(w->next ? &w->next->prev : &g_w1) = w->prev; pthread_cond_destroy(&w->c); }
+static void wake_for_obj(void *o, int n) {
+    for (waiter *w = g_w0; w; w = w->next) {
+        uint32_t i = 0; while (i < w->n && w->h[i] != o) i++;
+        if (i == w->n || (w->lone && (w->told || n <= 0))) continue;
+        if (w->lone) { w->told = 1; n--; }
+        pthread_cond_signal(&w->c); } }
+static void wake_all(void) { for (waiter *w = g_w0; w; w = w->next) pthread_cond_signal(&w->c); pthread_cond_broadcast(&g_sc); }
+static apc **apc_of(obj *o) { apc **q = &g_apc; while (*q && (*q)->to != o) q = &(*q)->next; return q; }
+static int apc_run(void) { obj *me = g_self; if (!me) return 0;
+    for (int n = 0;; n++) { pthread_mutex_lock(&g_sm); apc **q = apc_of(me), *a = *q; if (a) *q = a->next; pthread_mutex_unlock(&g_sm); if (!a) return n;
+        void *f = a->f; apc c = *a; free(a); ((WINAPI64 void (*)(uint64_t, uint64_t, uint64_t))A64_FN(f))(c.d, c.n, c.ov); } }
+static void apc_add(apc *a) { pthread_mutex_lock(&g_sm); apc **q = &g_apc; while (*q) q = &(*q)->next; *q = a; wake_all(); pthread_mutex_unlock(&g_sm); }
+static void apc_drop(obj *o) { pthread_mutex_lock(&g_sm); apc **q; while (*(q = apc_of(o))) { apc *a = *q; *q = a->next; free(a); } pthread_mutex_unlock(&g_sm); }
+static uint32_t waitn(uint32_t n, void **h, int all, uint32_t ms, int al) {   /* al: alertable */
     for (uint32_t i = 0; i < n; i++) if (!known(h[i])) { err(6); return ~0u; }
     uint64_t end = ms == ~0u ? ~0ull : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; pthread_mutex_lock(&g_sm);
     /* the Mac main thread also runs its run loop while it waits (2 ms at a time): a program thread asking Cocoa for
        something (dispatch_sync to the main queue) while the main thread waits on that thread would otherwise wait
        forever. A mutex whose owner ended without releasing it is WAIT_ABANDONED (0x80 + index) for its next owner. */
-    int main_ = pthread_main_np() == 1;
-    for (;;) { if (all) { uint32_t i = 0; while (i < n && peekw(h[i])) i++; if (i == n) { int ab = 0; for (i = 0; i < n; i++) ab |= tryw(h[i]) == 2; pthread_mutex_unlock(&g_sm); return ab ? 0x80 : 0; } } else for (uint32_t i = 0; i < n; i++) { int t = tryw(h[i]); if (t) { pthread_mutex_unlock(&g_sm); return t == 2 ? 0x80 + i : i; } }
-        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { pthread_mutex_unlock(&g_sm); return 258; } uint64_t d = end - now; if (d > 100000000) d = 100000000; if (main_ && d > 2000000) d = 2000000; struct timespec ts = {0, (long)d}; pthread_cond_timedwait_relative_np(&g_sc, &g_sm, &ts);
-        if (main_) { int w64_main_service(void); pthread_mutex_unlock(&g_sm); w64_main_service(); pthread_mutex_lock(&g_sm); } } }
-void w64_wake(void) { pthread_mutex_lock(&g_sm); pthread_cond_broadcast(&g_sc); pthread_mutex_unlock(&g_sm); }
-uint32_t w64_wait1(void *h, uint32_t ms) { return waitn(1, &h, 0, ms); }
-K(WaitForMultipleObjects, uint32_t, uint32_t n, void **h, int all, uint32_t ms) { return waitn(n, h, all, ms); }
-K(WaitForSingleObjectEx, uint32_t, void *h, uint32_t ms, int al) { return waitn(1, &h, 0, ms); }
+    int main_ = pthread_main_np() == 1; uint32_t r;
+    waiter w = {.n = n, .h = h, .lone = n == 1 && !main_, .c = PTHREAD_COND_INITIALIZER}; wait_in(&w);
+    for (;;) {
+        if (all) { uint32_t i = 0; while (i < n && peekw(h[i])) i++; if (i == n) { int ab = 0; for (i = 0; i < n; i++) ab |= tryw(h[i]) == 2; r = ab ? 0x80 : 0; break; } }
+        else { uint32_t i = 0; int t = 0; while (i < n && !(t = tryw(h[i]))) i++; if (t) { r = t == 2 ? 0x80 + i : i; break; } }
+        if (al && g_self && *apc_of(g_self)) { r = 0xc0; break; }
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { r = 258; break; }
+        uint64_t d = end - now; if (d > 100000000) d = 100000000; if (main_ && d > 2000000) d = 2000000; struct timespec ts = {0, (long)d};
+        w.told = 0; pthread_cond_timedwait_relative_np(&w.c, &g_sm, &ts);
+        if (main_) { int w64_main_service(void); pthread_mutex_unlock(&g_sm); w64_main_service(); pthread_mutex_lock(&g_sm); } }
+    wait_out(&w); pthread_mutex_unlock(&g_sm); if (r == 0xc0) apc_run();
+    return r; }
+void w64_wake(void) { pthread_mutex_lock(&g_sm); wake_all(); pthread_mutex_unlock(&g_sm); }
+uint32_t w64_wait1(void *h, uint32_t ms) { return waitn(1, &h, 0, ms, 0); }
+uint32_t w64_waitx(uint32_t n, void **h, int all, uint32_t ms, int al) { return waitn(n, h, all, ms, al); }
+K(WaitForMultipleObjects, uint32_t, uint32_t n, void **h, int all, uint32_t ms) { return waitn(n, h, all, ms, 0); }
+K(WaitForSingleObjectEx, uint32_t, void *h, uint32_t ms, int al) { return waitn(1, &h, 0, ms, al); }
 K(CreateEventA, uint64_t, void *s, int m, int i, const void *n) { return named(1, n, 0, ^{ return mkev(m, i); }); }
 K(CreateEventW, uint64_t, void *s, int m, int i, const void *n) { return named(1, n, 1, ^{ return mkev(m, i); }); }
-K(SetEvent, int, sobj *o) { pthread_mutex_lock(&g_sm); o->sig = 1; pthread_cond_broadcast(&g_sc); pthread_mutex_unlock(&g_sm); return 1; }
+K(SetEvent, int, sobj *o) { pthread_mutex_lock(&g_sm); o->sig = 1; wake_for_obj(o, o->manual ? INT32_MAX : 1); pthread_mutex_unlock(&g_sm); return 1; }
 K(ResetEvent, int, sobj *o) { pthread_mutex_lock(&g_sm); o->sig = 0; pthread_mutex_unlock(&g_sm); return 1; }
 /* ---- named pipes. \\.\pipe\<name> is a Unix socket in /tmp named by a hash of the (case-blind) pipe name, so
    separate processes find each other. A server instance's handle starts on /dev/null and the accepted connection is
@@ -502,16 +550,15 @@ K(CancelIo, int, uint64_t h) { return w_KERNEL32_CancelIoEx(h, 0); }
 static uint64_t mksem(int i, int m) { sobj *o = calloc(1, sizeof *o); o->kind = EV + 1; o->sig = i; o->max = m; err(0); return (uint64_t)o; }
 K(CreateSemaphoreA, uint64_t, void *s, int i, int m, const void *n) { return named(2, n, 0, ^{ return mksem(i, m); }); }
 K(CreateSemaphoreW, uint64_t, void *s, int i, int m, const void *n) { return named(2, n, 1, ^{ return mksem(i, m); }); }
-K(ReleaseSemaphore, int, sobj *o, int n, int32_t *p) { pthread_mutex_lock(&g_sm); int ok = o->sig + n <= o->max; if (p) *p = o->sig; if (ok) { o->sig += n; pthread_cond_broadcast(&g_sc); } pthread_mutex_unlock(&g_sm); if (!ok) err(298); return ok; }
+K(ReleaseSemaphore, int, sobj *o, int n, int32_t *p) { pthread_mutex_lock(&g_sm); int ok = o->sig + n <= o->max; if (p) *p = o->sig; if (ok) { o->sig += n; wake_for_obj(o, n); } pthread_mutex_unlock(&g_sm); if (!ok) err(298); return ok; }
 static sobj *g_mtxs;   /* every mutex, for the ones a thread leaves behind when it ends */
 static uint64_t mkmtx(int own) { sobj *o = calloc(1, sizeof *o); o->kind = EV + 2; if (own) { o->owner = pthread_self(); o->depth = 1; } pthread_mutex_lock(&g_sm); o->nextm = g_mtxs; g_mtxs = o; pthread_mutex_unlock(&g_sm); err(0); return (uint64_t)o; }
 /* a thread that ends owning mutexes abandons them: each is free again and says so to its next owner */
-static void mutex_abandon(void) { pthread_t me = pthread_self(); int any = 0; pthread_mutex_lock(&g_sm); for (sobj *o = g_mtxs; o; o = o->nextm) if (o->depth && pthread_equal(o->owner, me)) { o->depth = 0; o->abandoned = 1; any = 1; } if (any) pthread_cond_broadcast(&g_sc); pthread_mutex_unlock(&g_sm); }
+static void mutex_abandon(void) { pthread_t me = pthread_self(); int any = 0; pthread_mutex_lock(&g_sm); for (sobj *o = g_mtxs; o; o = o->nextm) if (o->depth && pthread_equal(o->owner, me)) { o->depth = 0; o->abandoned = 1; any = 1; } if (any) wake_all(); pthread_mutex_unlock(&g_sm); }
 K(CreateMutexA, uint64_t, void *s, int own, const void *n) { return named(3, n, 0, ^{ return mkmtx(own); }); }
 K(CreateMutexW, uint64_t, void *s, int own, const void *n) { return named(3, n, 1, ^{ return mkmtx(own); }); }
-K(ReleaseMutex, int, sobj *o) { pthread_mutex_lock(&g_sm); int ok = o->depth && pthread_equal(o->owner, pthread_self()); if (ok && !--o->depth) pthread_cond_broadcast(&g_sc); pthread_mutex_unlock(&g_sm); if (!ok) err(288); return ok; }
-K(InitializeCriticalSectionEx, int, pthread_mutex_t **c, uint32_t n, uint32_t f) { return w_KERNEL32_InitializeCriticalSectionAndSpinCount(c, n); }
-K(TryEnterCriticalSection, int, pthread_mutex_t **c) { return !pthread_mutex_trylock(*c); }
+K(ReleaseMutex, int, sobj *o) { pthread_mutex_lock(&g_sm); int ok = o->depth && pthread_equal(o->owner, pthread_self()); if (ok && !--o->depth) wake_for_obj(o, 1); pthread_mutex_unlock(&g_sm); if (!ok) err(288); return ok; }
+K(InitializeCriticalSectionEx, int, void *c, uint32_t n, uint32_t f) { return w_KERNEL32_InitializeCriticalSectionAndSpinCount(c, n); }
 /* slim locks: the program's 8 bytes hold a pointer, made on first use */
 static pthread_rwlock_t *srw(void **v) { static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; if (!__atomic_load_n(v, __ATOMIC_ACQUIRE)) { pthread_mutex_lock(&m); if (!*v) { pthread_rwlock_t *r = malloc(sizeof *r); pthread_rwlock_init(r, 0); __atomic_store_n(v, r, __ATOMIC_RELEASE); } pthread_mutex_unlock(&m); } return *v; }
 K(InitializeSRWLock, void, void **v) { *v = 0; }
@@ -520,7 +567,6 @@ K(ReleaseSRWLockExclusive, void, void **v) { pthread_rwlock_unlock(srw(v)); }
 K(AcquireSRWLockShared, void, void **v) { pthread_rwlock_rdlock(srw(v)); }
 K(ReleaseSRWLockShared, void, void **v) { pthread_rwlock_unlock(srw(v)); }
 K(SwitchToThread, int, void) { sched_yield(); return 1; }
-K(SetThreadPriority, int, void *t, int p) { return 1; }
 K(GetCurrentThread, void *, void) { return (void *)-2; }
 K(GetModuleHandleExW, int, uint32_t f, const void *n, void **o) { const w64_mod *w64_mod_at(uint64_t); if (!(f & 4) && n) { char b[1024]; nar(n, b, 1024); *o = w64_module(b); if (!*o) err(126); return *o != 0; } const w64_mod *m = f & 4 ? w64_mod_at((uint64_t)n) : w64_main; *o = m ? (void *)m->base : 0; return m != 0; }
 
@@ -601,7 +647,8 @@ K(GetFullPathNameW, uint32_t, const uint16_t *n, uint32_t c, uint16_t *o, uint16
 K(GetTempPathW, uint32_t, uint32_t n, uint16_t *o) { char t[200]; int k = tmpw(t, sizeof t); if (!o || (uint32_t)k + 1 > n) return k + 1; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, n) - 1; }
 K(GetCurrentDirectoryW, uint32_t, uint32_t n, uint16_t *o) { return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, o, n) - 1; }
 extern int w64_argc; extern char **w64_argv; static uint16_t g_cmdw[4096]; static char g_cmda[4096];
-const char *w64_cmdline(void) { if (!g_cmda[0]) { int k = snprintf(g_cmda, 4096, "\"%s\\%s\"", w64_exedir(), w64_main ? w64_main->name : "app.exe"); for (int i = 1; i < w64_argc && k < 4000; i++) k += snprintf(g_cmda + k, 4096 - k, strchr(w64_argv[i], ' ') ? " \"%s\"" : " %s", w64_argv[i]); for (int i = 0; i <= k; i++) g_cmdw[i] = (uint8_t)g_cmda[i]; } return g_cmda; }
+const char *w64_given_cmdline(void);   /* process.c: another converted program started this one, with this line */
+const char *w64_cmdline(void) { if (!g_cmda[0]) { const char *gl = w64_given_cmdline(); int k = gl ? snprintf(g_cmda, 4096, "%s", gl) : snprintf(g_cmda, 4096, "\"%s\\%s\"", w64_exedir(), w64_main ? w64_main->name : "app.exe"); if (k > 4095) k = 4095; for (int i = 1; !gl && i < w64_argc && k < 4000; i++) k += snprintf(g_cmda + k, 4096 - k, strchr(w64_argv[i], ' ') ? " \"%s\"" : " %s", w64_argv[i]); for (int i = 0; i <= k; i++) g_cmdw[i] = (uint8_t)g_cmda[i]; } return g_cmda; }
 K(GetCommandLineA, const char *, void) { return w64_cmdline(); }
 K(GetCommandLineW, const uint16_t *, void) { w64_cmdline(); return g_cmdw; }
 K(GetStartupInfoA, void, uint8_t *o) { memset(o, 0, 104); o[0] = 104; }
@@ -624,8 +671,8 @@ K(GlobalAlloc, void *, uint32_t f, uint64_t n) { return w64_zslack(f & 0x40 ? ca
 K(GlobalLock, void *, void *p) { return p; }
 K(GlobalUnlock, int, void *p) { return 1; }
 K(GlobalFree, void *, void *p) { free(p); return 0; }
-K(GetExitCodeThread, int, obj *o, uint32_t *c) { *c = o->done ? o->code : 259; return 1; }
-void w64_sleep_ms(uint32_t); K(SleepEx, uint32_t, uint32_t ms, int a) { w64_sleep_ms(ms); return 0; }
+K(GetExitCodeThread, int, obj *o, uint32_t *c) { *c = o != (obj *)-2 && o->done ? o->code : 259; return 1; }   /* -2: GetCurrentThread's handle */
+void w64_sleep_ms(uint32_t); K(SleepEx, uint32_t, uint32_t ms, int a) { if (a) return waitn(0, 0, 0, ms, 1) == 0xc0 ? 0xc0 : 0; w64_sleep_ms(ms); return 0; }
 K(EnumResourceNamesW, int, void *m, void *t, void *f, int64_t l) { err(1813); return 0; }
 K(SetEnvironmentVariableA, int, const char *n, const char *v) { int r = v ? !setenv(n, v, 1) : !unsetenv(n); w64_penv_changed(); return r; }
 K(GetLocaleInfoA, int, uint32_t l, uint32_t t, char *o, int n) { const char *v = (t & 0xffff) == 0x59 ? "en" : (t & 0xffff) == 0x5a ? "US" : "en"; if (n) snprintf(o, n, "%s", v); return (int)strlen(v) + 1; }
@@ -709,7 +756,7 @@ K(UnregisterWait, int, void *h) { return 1; }   /* RegisterWaitForSingleObject r
 K(CompareStringA, int, uint32_t l, uint32_t f, const char *a, int n, const char *b, int m) { int la = n < 0 ? (int)strlen(a) : n, lb = m < 0 ? (int)strlen(b) : m, k = la < lb ? la : lb, r = f & 1 ? strncasecmp(a, b, k) : strncmp(a, b, k); if (!r) r = la - lb; return r < 0 ? 1 : r > 0 ? 3 : 2; }
 
 /* ---- third group */
-/* fiber-local storage: per thread, in a block the thread block points to (FlsData, +0x17c8), so the values are still
+/* fiber-local storage, in a block the thread block points to (FlsData, +0x17c8) and SwitchToFiber changes (gap.c), so the values are still
    there when the thread ends; each slot's callback then runs with its value, as on Windows (a C runtime frees its
    per-thread data there; nothing ran before) */
 static void *g_flsf[128]; static uint8_t g_flsu[128];
@@ -725,7 +772,9 @@ int w64_tid_state(uint32_t tid) { int r = -1; pthread_mutex_lock(&g_thm);
     for (int i = 0; i < 1024 && r < 0; i++) if (g_th[i] && g_th[i]->tid == tid) r = !g_th[i]->done;
     for (int i = 0; i < 256 && r < 0; i++) if (g_deadt[i] && g_deadt[i] == tid) r = 0;
     pthread_mutex_unlock(&g_thm); return r; }
-void w64_k32_thread_end(void) { uint32_t me = *(uint32_t *)(w64_teb() + 0x48); pthread_mutex_lock(&g_thm); g_deadt[g_deadn++ % 256] = me; pthread_mutex_unlock(&g_thm); void **v = flsv(0); if (v) { for (int i = 0; i < 128; i++) if (g_flsu[i] && g_flsf[i] && v[i]) { void *x = v[i]; v[i] = 0; ((WINAPI64 void (*)(void *))A64_FN(g_flsf[i]))(x); } free(v); *(void ***)(w64_teb() + 0x17c8) = 0; } mutex_abandon(); }
+/* a thread or a fiber is over: each of its values goes to the function FlsAlloc was given for it */
+void w64_fls_end(void **v) { if (!v) return; for (int i = 0; i < 128; i++) if (g_flsu[i] && g_flsf[i] && v[i]) { void *x = v[i]; v[i] = 0; ((WINAPI64 void (*)(void *))A64_FN(g_flsf[i]))(x); } free(v); }
+void w64_k32_thread_end(void) { uint32_t me = *(uint32_t *)(w64_teb() + 0x48); pthread_mutex_lock(&g_thm); g_deadt[g_deadn++ % 256] = me; pthread_mutex_unlock(&g_thm); void **v = flsv(0); w64_fls_end(v); if (v) *(void ***)(w64_teb() + 0x17c8) = 0; mutex_abandon(); }
 K(GetACP, uint32_t, void) { return 65001; }
 K(GetOEMCP, uint32_t, void) { return 65001; }
 K(GetConsoleCP, uint32_t, void) { return 65001; }
@@ -785,10 +834,17 @@ K(GetProcessTimes, int, void *p, uint64_t *c, uint64_t *e, uint64_t *k, uint64_t
 K(GetProcessAffinityMask, int, void *p, uint64_t *a, uint64_t *b) { int n = 1; size_t z = 4; sysctlbyname("hw.logicalcpu", &n, &z, 0, 0); *a = *b = n >= 64 ? ~0ull : (1ull << n) - 1; return 1; }
 K(SetProcessAffinityMask, int, void *p, uint64_t m) { return 1; }
 K(SetThreadAffinityMask, uint64_t, void *t, uint64_t m) { return 1; }
-K(GetThreadPriority, int, void *t) { return 0; }
 #include <mach/mach.h>
 static obj *cur(void) { if (!g_self) { obj *o = calloc(1, sizeof *o); o->kind = 1; o->t = pthread_self(); pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0); g_self = o; reg(o); } return g_self; }
 static obj *tobj(obj *o) { return (uint64_t)o == (uint64_t)-2 ? cur() : (uint64_t)o > 0x10000 && (int64_t)o > 0 && o->kind == 1 ? o : 0; }
+/* Windows' seven levels (-15, -2 to 2, 15) become distances from what the Mac gives the program's threads, which it changes
+   itself when the program comes to the front: 31 then, and 47 with the highest level, as its own user interfaces. All of
+   them stay on the fast cores; only a quality-of-service class moves a thread to the slow ones. */
+K(SetThreadPriority, int, void *t, int p) { obj *o = tobj(t); if (!o) { err(6); return 0; } if (p == 0x10000 || p == 0x20000) return 1;   /* background mode: for the disk */
+    if (p != 15 && p != -15 && (p < -2 || p > 2)) { err(87); return 0; } pthread_mutex_lock(&o->m);
+    if (!o->done && p != o->prio) { struct thread_precedence_policy d = {p == 15 ? 16 : p == -15 ? -16 : 4 * p}; thread_policy_set(pthread_mach_thread_np(o->t), THREAD_PRECEDENCE_POLICY, (thread_policy_t)&d, THREAD_PRECEDENCE_POLICY_COUNT); }
+    o->prio = p; pthread_mutex_unlock(&o->m); return 1; }
+K(GetThreadPriority, int, void *t) { obj *o = tobj(t); if (!o) { err(6); return 0x7fffffff; } return o->prio; }
 K(ResumeThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o) { if (getenv("W64_NTRACE")) fprintf(stderr, "w64: ResumeThread(%p): not a thread handle\n", (void *)h); err(6); return ~0u; } pthread_mutex_lock(&o->m); int s = o->susp; if (s) { o->susp = 0; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); return 1; } pthread_mutex_unlock(&o->m); if (o->done) return ~0u; int p = o->nsusp; if (p) { o->nsusp--; thread_resume(pthread_mach_thread_np(o->t)); } return p; }
 K(SuspendThread, uint32_t, obj *h) { obj *o = tobj(h); if (!o || o->done) { err(6); return ~0u; } int p = o->nsusp; if (thread_suspend(pthread_mach_thread_np(o->t))) { err(5); return ~0u; } o->nsusp++; return p; }
 #ifdef __aarch64__
@@ -801,6 +857,14 @@ K(GetThreadContext, int, obj *h, uint8_t *c) { obj *o = tobj(h); if (!o || o->do
 K(SetThreadContext, int, obj *h, const uint8_t *c) { obj *o = tobj(h); if (!o || o->done || o == g_self) { err(6); return 0; } x86_thread_state64_t t; mach_msg_type_number_t n = x86_THREAD_STATE64_COUNT; if (thread_get_state(pthread_mach_thread_np(o->t), x86_THREAD_STATE64, (thread_state_t)&t, &n)) return 0; uint64_t v[17]; memcpy(v, c + 0x78, 136);
     t.__rax = v[0]; t.__rcx = v[1]; t.__rdx = v[2]; t.__rbx = v[3]; t.__rsp = v[4]; t.__rbp = v[5]; t.__rsi = v[6]; t.__rdi = v[7]; t.__r8 = v[8]; t.__r9 = v[9]; t.__r10 = v[10]; t.__r11 = v[11]; t.__r12 = v[12]; t.__r13 = v[13]; t.__r14 = v[14]; t.__r15 = v[15]; t.__rip = v[16]; return !thread_set_state(pthread_mach_thread_np(o->t), x86_THREAD_STATE64, (thread_state_t)&t, n); }
 #endif
+K(QueueUserAPC, uint32_t, void *f, obj *h, uint64_t d) { obj *o = tobj(h); if (!o || !f) { err(6); return 0; } if (o->done) { err(31); return 0; } apc *a = malloc(sizeof *a); if (!a) { err(8); return 0; } *a = (apc){0, o, f, d, 0, 0}; apc_add(a); return 1; }
+/* a file read or written with a callback: done at once, and the callback (error, bytes, OVERLAPPED) runs on this thread in
+   its next alertable wait. The event field is the program's own here: it is not set. */
+static int rw_ex(uint64_t h, void *b, uint32_t n, uint64_t *ov, void *f, int out) { if (!ov) { err(87); return 0; } if (h < 0x100 || h >= 0x10000) { err(6); return 0; } if (pipe_is(FD(h))) { err(50); return 0; }
+    ssize_t r = out ? pwrite(FD(h), b, n, ov[2]) : pread(FD(h), b, n, ov[2]); if (r < 0) { herr(); return 0; } if (!r && n && !out) { ov[0] = 38; ov[1] = 0; err(38); return 0; }
+    ov[0] = 0; ov[1] = (uint64_t)r; if (f) { apc *a = malloc(sizeof *a); if (!a) { err(8); return 0; } *a = (apc){0, cur(), f, 0, (uint64_t)r, (uint64_t)ov}; apc_add(a); } err(0); return 1; }
+K(ReadFileEx, int, uint64_t h, void *b, uint32_t n, uint64_t *ov, void *f) { return rw_ex(h, b, n, ov, f, 0); }
+K(WriteFileEx, int, uint64_t h, const void *b, uint32_t n, uint64_t *ov, void *f) { return rw_ex(h, (void *)b, n, ov, f, 1); }
 K(OpenThread, void *, uint32_t a, int i, uint32_t t) { obj *r = 0; if (t == *(uint32_t *)(w64_teb() + 0x48)) return cur(); pthread_mutex_lock(&g_thm); for (int k = 0; k < 1024; k++) if (g_th[k] && !g_th[k]->done && g_th[k]->tid == t) r = g_th[k]; pthread_mutex_unlock(&g_thm); if (!r) err(87); return r; }
 /* DUPLICATE_CLOSE_SOURCE (1): the source handle is closed, in every case (also when the copy fails, as on Windows).
    An object handle is the object itself: a copy takes one more reference on its name, so closing one of the two
@@ -834,11 +898,8 @@ K(GetUserDefaultLocaleName, int, uint16_t *o, int n) { const char *s = "en-US"; 
 
 K(TryAcquireSRWLockExclusive, int, void **v) { return !pthread_rwlock_trywrlock(srw(v)); }
 K(TryAcquireSRWLockShared, int, void **v) { return !pthread_rwlock_tryrdlock(srw(v)); }
-/* a condition variable with a slim lock: bounded re-checks keep it simple; wake-ups may be spurious, as Windows allows */
-K(SleepConditionVariableSRW, int, void **v, void **l, uint32_t ms, uint32_t f) { cvobj *c = (cvobj *)cvp(v); int to = 0; pthread_mutex_lock(&g_cvm); uint64_t g = c->gen; pthread_rwlock_unlock(srw(l));
-    if (ms == ~0u) { while (c->gen == g) pthread_cond_wait(&c->c, &g_cvm); }
-    else { uint64_t end = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; while (c->gen == g) { uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (now >= end) { to = 1; break; } uint64_t d = end - now; struct timespec ts = {(time_t)(d / 1000000000), (long)(d % 1000000000)}; pthread_cond_timedwait_relative_np(&c->c, &g_cvm, &ts); } }
-    pthread_mutex_unlock(&g_cvm); if (f & 1) pthread_rwlock_rdlock(srw(l)); else pthread_rwlock_wrlock(srw(l)); if (to) { err(1460); return 0; } return 1; }
+K(SleepConditionVariableSRW, int, void **v, void **l, uint32_t ms, uint32_t f) { cvobj *c = cvp(v); pthread_mutex_lock(&c->m); uint64_t g = c->gen; pthread_rwlock_unlock(srw(l));
+    int r = cvsleep(c, g, ms); if (f & 1) pthread_rwlock_rdlock(srw(l)); else pthread_rwlock_wrlock(srw(l)); if (!r) err(1460); return r; }
 K(WaitOnAddress, int, const void *a, const void *c, uint64_t n, uint32_t ms) { uint64_t end = ms == ~0u ? ~0ull : clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + ms * 1000000ull; while (!memcmp(a, c, n)) { if (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) > end) { err(1460); return 0; } pthread_mutex_lock(&g_sm); struct timespec ts = {0, 1000000}; pthread_cond_timedwait_relative_np(&g_sc, &g_sm, &ts); pthread_mutex_unlock(&g_sm); } return 1; }
 K(WakeByAddressSingle, void, void *a) { w64_wake(); }
 K(WakeByAddressAll, void, void *a) { w64_wake(); }
@@ -872,8 +933,8 @@ K(OpenMutexA, uint64_t, uint32_t a, int i, const void *n) { return named(3, n, 0
 K(OpenMutexW, uint64_t, uint32_t a, int i, const void *n) { return named(3, n, 1, 0); }
 K(CreateSemaphoreExW, uint64_t, void *s, int i, int m, const void *n, uint32_t f, uint32_t a) { return named(2, n, 1, ^{ return mksem(i, m); }); }
 K(CreateWaitableTimerExW, uint64_t, void *s, const void *n, uint32_t f, uint32_t a) { return mkev(f & 1, 0); }
-K(SignalObjectAndWait, uint32_t, sobj *a, void *b, uint32_t ms, int al) { w_KERNEL32_SetEvent(a); return waitn(1, &b, 0, ms); }
-K(GetThreadId, uint32_t, obj *o) { uint64_t t = 0; if (o->kind == 1) pthread_threadid_np(o->t, &t); return (uint32_t)t; }
+K(SignalObjectAndWait, uint32_t, sobj *a, void *b, uint32_t ms, int al) { w_KERNEL32_SetEvent(a); return waitn(1, &b, 0, ms, al); }
+K(GetThreadId, uint32_t, obj *o) { uint64_t t = 0; if (o == (obj *)-2) return w_KERNEL32_GetCurrentThreadId();   /* GetCurrentThread's handle */ if (o->kind == 1) pthread_threadid_np(o->t, &t); return (uint32_t)t; }
 K(GetCurrentProcessorNumber, uint32_t, void) { return 0; }
 /* the machine's real topology from sysctl: one entry per physical core (mask = its logical CPUs), caches, one package,
    one NUMA node. Returning no entries made the Final Fantasy XIV benchmark count 0 cores and divide by it. 32 bytes each. */
@@ -953,7 +1014,6 @@ K(PeekNamedPipe, int, void *h, void *b, uint32_t n, uint32_t *r, uint32_t *a, ui
         if (b && n && av) { ssize_t k = recv(fd, b, n, MSG_PEEK | MSG_DONTWAIT); if (k < 0 && S_ISFIFO(st.st_mode)) k = 0; if (r) *r = k > 0 ? (uint32_t)k : 0; }
         if (!av && S_ISSOCK(st.st_mode)) { char c; if (recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) == 0) { if (a) *a = 0; err(109); return 0; } } } }
     if (a) *a = (uint32_t)av; return 1; }
-K(CreateProcessW, int, void *a, void *b, void *c, void *d, int e, uint32_t f, void *g, void *h, void *i, void *j) { err(50); return 0; }
 K(OpenProcess, void *, uint32_t a, int i, uint32_t p) { if (p == (uint32_t)getpid()) return (void *)-1; err(5); return 0; }   /* this process: steam_api.dll checks "Steam" is alive this way */
 K(ReadConsoleW, int, void *h, uint16_t *o, uint32_t n, uint32_t *r, void *c) { char b[512]; if (!fgets(b, n < 512 ? n : 512, stdin)) { *r = 0; return 1; } int k = 0; for (; b[k]; k++) o[k] = (uint8_t)b[k]; *r = k; return 1; }
 

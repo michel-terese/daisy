@@ -22,7 +22,11 @@ which is what the lifter's doubles hold); C0-C3 only where the manual defines th
 only for fxam and fprem. Branches: each one's target is a marker, and the path taken (and, for calls, what was pushed)
 is compared. Not covered: fnstenv/fnsave/fldenv/frstor, cpuid/rdtsc, and the MXCSR and x87 exception flags.
 
-    certify.py <work dir>          (on an Apple silicon Mac with Rosetta and capstone; ~1 minute)
+64-bit code is lifted in two forms: the general registers handed from block to block (Lifter.regs_in_place, Windows
+programs), and kept in cpu_t (the others). Both are run and have to agree; the first is compared with x86. With --forms
+that is all, which needs no Rosetta.
+
+    certify.py <work dir> [--forms]          (on an Apple silicon Mac with Rosetta and capstone; ~1 minute)
 Prints one line per form that differs, then a summary; exit 0 only when nothing differs."""
 import os
 import random
@@ -562,7 +566,7 @@ def states(mode, adj, rnd, taddr=0):
 
 
 def avx_cases(add):
-    """AVX, AVX2, FMA, BMI1/2: every VEX form a64_cpuid offers, at 128 and 256 bits, register and memory, with the
+    """AVX, AVX2, FMA, F16C, BMI1/2: every VEX form a64_cpuid offers, at 128 and 256 bits, register and memory, with the
     destination also a source (the copy into a temporary must not lose it)"""
     y, x = 'ymmword ptr [rbx + 8]', 'xmmword ptr [rbx + 8]'
     q, d = 'qword ptr [rbx + 8]', 'dword ptr [rbx + 8]'
@@ -617,6 +621,12 @@ def avx_cases(add):
               'vcomiss xmm1, xmm2', 'vucomisd xmm1, xmm2', 'vpsrlw xmm1, xmm2, 3', 'vpcmpeqd xmm1, xmm1, xmm1', 'vpxor xmm1, xmm1, xmm1',
               'vpabsw ymm1, ymm2', 'vzeroupper', 'vzeroall', 'vpmovzxbw xmm1, xmm2'):
         add(t)
+    # F16C: the immediate's rounding, or MXCSR's (4); tests/arm64/f16c.py covers every value and MXCSR's other modes
+    for t in ('vcvtph2ps xmm1, xmm2', 'vcvtph2ps ymm1, xmm2', 'vcvtph2ps ymm2, xmm2', 'vcvtph2ps xmm1, ' + q, 'vcvtph2ps ymm1, ' + x):
+        add(t)
+    for im in range(5):
+        for t in ('vcvtps2ph xmm1, xmm2', 'vcvtps2ph xmm1, ymm2', 'vcvtps2ph xmm2, ymm2', f'vcvtps2ph {q}, xmm2', f'vcvtps2ph {x}, ymm2'):
+            add(f'{t}, {im}')
     add('vptest ymm1, ymm2', 0x894); add('vptest xmm1, xmm2', 0x894); add('vptest ymm1, ' + y, 0x894)
     for op in 'psllw pslld psllq psrlw psrld psrlq psraw psrad'.split():
         add(f'v{op} ymm1, ymm2, 3'); add(f'v{op} ymm1, ymm2, 20'); add(f'v{op} ymm1, ymm3, xmm2', 0, 'shcount'); add(f'v{op} xmm1, xmm3, xmm2', 0, 'shcount')
@@ -749,6 +759,26 @@ class _RW:
             self.entries.add(64 * k)
 
 
+def build_form(work, mode, form, lf, rw, inregs, texts, base, takens):
+    out = os.path.join(work, f'a64_{mode}{form}'); blk = ('A64_BLK ', 'A64_P') if inregs else ('', 'cpu_t *c')
+    files = lf.emit(f'c{mode}', out)
+    with open(os.path.join(out, 'cert_cases.h'), 'w') as f:
+        f.write(f'#include "c{mode}.h"\n#define CERT_N {len(texts)}\n')
+        # the shared header declares no blocks (each shard declares the ones it calls): declare the entries here
+        f.write(''.join(f'{blk[0]}void {lf.B(64 * k)}({blk[1]});\n' for k in range(len(texts))))
+        f.write(f'static {blk[0]}void (*const cert_fn[])({blk[1]}) = {{' + ', '.join(lf.B(64 * k) for k in range(len(texts))) + '};\n')
+        f.write('static const uint64_t cert_next[] = {' + ', '.join(
+            f'{base + 64 * k + rw.insns[64 * k].size:#x}ull' for k in range(len(texts))) + '};\n')
+        f.write('static const uint64_t cert_taken[] = {' + ', '.join(f'{t:#x}ull' for t in takens) + '};\n')
+    rt = os.path.join(HERE, 'runtime', 'arm64')
+    cmd = ['clang', '-arch', 'arm64', '-O1', '-w', '-fno-strict-aliasing', '-I', out, '-I', rt,
+           os.path.join(HERE, 'tests', 'arm64', 'cert_a64.c')] + [p for p in files if p.endswith('.c') and not p.endswith('_map.c')] + \
+          ['-o', os.path.join(work, f'cert_a64_{mode}{form}')]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit(r.stderr[-3000:])
+
+
 def main():
     work = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'cert')
     os.makedirs(work, exist_ok=True)
@@ -792,24 +822,10 @@ def main():
         texts = texts + [b[0] for b in brs]
         lift_code = bytes(lift)
         rw = _RW(mode, lift_code, offs, base)
-        lf = Lifter(rw, mode)
-        out = os.path.join(work, f'a64_{mode}')
-        files = lf.emit(f'c{mode}', out)
-        with open(os.path.join(out, 'cert_cases.h'), 'w') as f:
-            f.write(f'#include "c{mode}.h"\n#define CERT_N {len(texts)}\n')
-            # the shared header declares no blocks (each shard declares the ones it calls): declare the entries here
-            f.write(''.join(f'void {lf.B(64 * k)}(cpu_t *c);\n' for k in range(len(texts))))
-            f.write('static void (*const cert_fn[])(cpu_t *) = {' + ', '.join(lf.B(64 * k) for k in range(len(texts))) + '};\n')
-            f.write('static const uint64_t cert_next[] = {' + ', '.join(
-                f'{base + 64 * k + rw.insns[64 * k].size:#x}ull' for k in range(len(texts))) + '};\n')
-            f.write('static const uint64_t cert_taken[] = {' + ', '.join(f'{t:#x}ull' for t in takens) + '};\n')
-        rt = os.path.join(HERE, 'runtime', 'arm64')
-        cmd = ['clang', '-arch', 'arm64', '-O1', '-w', '-fno-strict-aliasing', '-I', out, '-I', rt,
-               os.path.join(HERE, 'tests', 'arm64', 'cert_a64.c')] + [p for p in files if p.endswith('.c') and not p.endswith('_map.c')] + \
-              ['-o', os.path.join(work, f'cert_a64_{mode}')]
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode:
-            raise SystemExit(r.stderr[-3000:])
+        for form in ('',) if mode == 32 else ('m', ''):
+            lf = Lifter(rw, mode); inregs = mode == 64 and not form
+            if inregs: lf.regs_in_place()
+            build_form(work, mode, form, lf, rw, inregs, texts, base, takens)
         print(f'{mode}-bit: {len(texts)} forms lifted' + (f' ({sum(len(v) for v in lf.unimpl.values())} not lifted)' if lf.unimpl else ''))
         if mode == 32:
             n32 = len(all_cases)
@@ -819,11 +835,27 @@ def main():
             f.write(struct.pack('<IIII', mode, len(code), T, 0) + code.ljust(64, b'\xcc'))
             for st in sts:
                 f.write(pack_state(st))
+    cb = os.path.join(work, 'cases.bin')
+    def run(prog, res):
+        r = subprocess.run(['perl', '-e', 'alarm 300; exec @ARGV', prog, cb, os.path.join(work, res)], capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit(f'{os.path.basename(prog)} exited with {r.returncode}: {r.stderr[-1500:]}')
+        return open(os.path.join(work, res), 'rb').read()
+    p, q = run(os.path.join(work, 'cert_a64_64'), 'a64.bin'), run(os.path.join(work, 'cert_a64_64m'), 'a64m.bin')
+    c64, apart = [c for c in all_cases if c[0] == 64], 0
+    assert len(p) == len(q) == RSZ * NST * len(c64)
+    for n in range(len(p) // RSZ):
+        x, y = unpack_result(p[n * RSZ:(n + 1) * RSZ]), unpack_result(q[n * RSZ:(n + 1) * RSZ])
+        d = compare(64, x, y, 0, False) if repr(x) != repr(y) else None
+        if d: apart += 1; print(f'FORMS {c64[n // NST][1]}: state {n % NST}: {d}')
+    y = list(x); y[0] = list(x[0]); y[0][15] ^= 1
+    assert compare(64, x, tuple(y), 0, False), 'the comparison misses a changed register'
+    print(f'64-bit: {len(c64)} forms x {NST} states, registers handed on against registers in cpu_t: {apart} runs differ')
+    if '--forms' in sys.argv: return 1 if apart else 0
     x86 = os.path.join(work, 'cert_x86')
     r = subprocess.run(['clang', '-arch', 'x86_64', '-O1', '-w', '-Wl,-pagezero_size,0x1000', os.path.join(HERE, 'tests', 'arm64', 'cert_x86.c'), '-o', x86], capture_output=True, text=True)
     if r.returncode:
         raise SystemExit(r.stderr[-3000:])
-    cb = os.path.join(work, 'cases.bin')
     for prog, res in ((x86, 'x86.bin'), (os.path.join(work, 'cert_a64_32'), 'a32.bin'), (os.path.join(work, 'cert_a64_64'), 'a64.bin')):
         r = subprocess.run(['perl', '-e', 'alarm 300; exec @ARGV', prog, cb, os.path.join(work, res)], capture_output=True, text=True)
         if r.returncode:
@@ -888,7 +920,7 @@ int main(int argc, char **argv) { static _Alignas(64) uint8_t b[64]; int k = ato
     for k, (_, why) in KNOWN.items():
         print(f'not compared, {k}: {why}')
     print('not compared, the sign of a NaN out of ' + ', '.join(NAN_KNOWN) + ': Rosetta flips it, the manual passes it unchanged')
-    return 1 if bad or unlifted else 0
+    return 1 if bad or unlifted or apart else 0
 
 
 def compare(mode, x, a, undef, approx):

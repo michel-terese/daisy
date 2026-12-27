@@ -5,6 +5,35 @@ DAISY_DATA: the folder of the developer's own build data (system DLLs, shader to
 import sys; sys.dont_write_bytecode = True   # no .pyc cache: it records the folder the tools ran from
 import sys, os, subprocess, shutil
 H = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, H + '/pe2mac'); import pe64
+def companions(folder, exe):
+    """The other 64-bit programs of the folder that this one starts, and the ones those start in turn: named in its
+    bytes, in full or as a pattern whose blanks stay empty ("tll%s.exe"), when it calls CreateProcess. Each is converted on
+    its own (--companion) and put beside the program, where w64/process.c finds it. Setup, removal, update and
+    reporting programs are not a part of running it."""
+    import re, struct
+    idx = {f.lower(): os.path.join(folder, f) for f in os.listdir(folder) if f.lower().endswith('.exe')}
+    skip = re.compile(r'unins|setup|redist|dxweb|crash|report|update|patch|regist|install')
+    def is64(p):
+        with open(p, 'rb') as h: b = h.read(4096)
+        try: return b[:2] == b'MZ' and struct.unpack_from('<H', b, struct.unpack_from('<I', b, 0x3c)[0] + 4)[0] == 0x8664
+        except struct.error: return False
+    first = os.path.basename(exe).lower(); out, q = [], [first]
+    while q:
+        k = q.pop(0)
+        if k not in idx: continue
+        with open(idx[k], 'rb') as h: raw = h.read()
+        if b'CreateProcessA\0' not in raw and b'CreateProcessW\0' not in raw: continue
+        # its version resource holds its own first name, which may be another program's here
+        raw = re.sub(b'O\0r\0i\0g\0i\0n\0a\0l\0F\0i\0l\0e\0n\0a\0m\0e\0.{0,160}', b'', raw, flags=re.S)
+        named = [m.decode('latin1') for m in re.findall(rb'[\w%. -]{1,80}\.exe\0', raw, re.I)] + [m.decode('utf-16le', 'replace') for m in re.findall(rb'(?:[\w%. -]\0){1,80}\.\0[eE]\0[xX]\0[eE]\0\0\0', raw)]
+        named = {n.rstrip('\0').replace('%s', '').strip().lower() for n in named}
+        hit = [d for d in sorted(named) if d in idx and d != first and d not in out and not skip.search(d) and is64(idx[d])]
+        out += hit; q += hit
+    return out[:3]
+if sys.argv[1:2] == ['--companions']:   # daisy64.py --companions <program folder> <exe>: their names, one a line
+    print('\n'.join(companions(*sys.argv[2:4]))); sys.exit(0)
+# --companion: a program another one starts. Its files are the other one's: only the Mac program is made (DAISY_OUT/bin)
+COMPANION = '--companion' in sys.argv
 folder, exe, name = sys.argv[1:4]; opt = lambda k, d='': sys.argv[sys.argv.index(k) + 1] if k in sys.argv else d
 # --arch x86_64 (the default): the program's code is kept byte for byte and runs in place (Rosetta on Apple silicon).
 # --arch arm64: the code is lifted to arm64 (pe2mac/lift_a64.py), the runtime gets arm64 entry points made by
@@ -149,7 +178,7 @@ def a64_module(path, pfx, b):
     """lift one module to C for arm64, and write its relocated image and its w64_mod (the runtime maps the image at
     its base at start-up; the x86-64 build links it there instead)"""
     sys.path.insert(0, H); from pe2mac import lift_a64
-    pe, rw, lf, _ = lift_a64.lift(path, pfx + 'a', f'{B}/src/{pfx}_a64', b)
+    pe, rw, lf, _ = lift_a64.lift(path, pfx + 'a', f'{B}/src/{pfx}_a64', b, inregs=True)
     bad = sum(len(v) for v in lf.unimpl.values())
     print(f'{os.path.basename(path)}: base {pe.base:#x}, lifted {lf.stats["instructions"]} instructions in {lf.stats["blocks"]} blocks' + (f', {bad} not lifted: ' + ', '.join(f'{k} x{len(v)}' for k, v in sorted(lf.unimpl.items(), key=lambda kv: -len(kv[1]))[:8]) if bad else ''))
     open(f'{B}/src/{pfx}.img', 'wb').write(bytes(pe.img[:pe.size]))
@@ -170,6 +199,28 @@ def _need(f):
     for d, _ in pe64.PE64(files[f]).imports():
         if d in files and d not in skip and not d.startswith(NATIVE): _need(d)
 _need(exe.lower())
+# a library the program can do without, which links one that Windows does not have and DAISY does not supply (a Visual
+# C++ or DirectX redistributable missing from the program's folder): Windows refuses to open it, and the program goes on
+# without it. Built, it would start with calls that lead nowhere, and stop the program (tools/needdlls.py names what is
+# missing; a library of which DAISY has some functions does not count)
+import needdlls as _needdlls
+def _absent(f):
+    try: return sorted({d for d, _ in pe64.PE64(files[f]).imports() if d in _left or (d not in files and not d.startswith(NATIVE) and _needdlls.source(d, 'x64') and not _needdlls.has(d, (), 64))})
+    except Exception: return []   # the loop below says why it is not built
+_left = set()
+while _out := {f: a for f in order if f not in _req and (a := _absent(f))}:
+    for f, a in _out.items(): print(f'not built (it needs {", ".join(a)}, not in the program\'s folder): {f} - the program runs without it', flush=True)
+    _left |= set(_out); order = [f for f in order if f not in _left]
+_tot = sum(os.path.getsize(files[f]) for f in order)
+# how far above 4 GB, where macOS puts it, the arm64 app can reach: it holds every image as data, and its code takes 11
+# times the room of the x86-64 code (16 here, to be sure). The rest is the runtime and the random shift of each start
+def _reach():
+    n = 192 << 20
+    for f in order:
+        try: p = pe64.PE64(files[f]); n += p.size + 16 * sum(x[2] for x in p.secs if p.iscode(x))
+        except (SystemExit, Exception): pass   # the loop below says why it is not built
+    return n
+app_end = 0x100000000 + _reach() if ARCH == 'arm64' else 0
 late = []
 for i, f in enumerate(order):
   try:
@@ -178,7 +229,8 @@ for i, f in enumerate(order):
     # in every process: below 4 GB, the shared library cache (0x180000000-0xac0000000: 0x180000000 is the default
     # base of every 64-bit Windows DLL, so a plug-in DLL as the program could not be mapped) and 64 GB-448 GB
     def _reserved(b0, sz): return b0 < 0x100000000 or (b0 + sz > 0x180000000 and b0 < 0xac0000000) or (b0 + sz > 0x1000000000 and b0 < 0x7000000000)
-    if f != exe.lower() or (ARCH == 'arm64' and _reserved(p.base, p.size)): b = base; base += (p.size + 0x2ffffff) & ~0xffffff
+    # ... or where the app itself is: a big program's app is over 1 GB, and covers 0x140000000, every program's default
+    if f != exe.lower() or (ARCH == 'arm64' and (_reserved(p.base, p.size) or p.base < app_end)): b = base; base += (p.size + 0x2ffffff) & ~0xffffff
     if ARCH == 'arm64': a64_module(files[f], pfx, b); regs.append(pfx); _done += os.path.getsize(files[f]); progress('rewrite', _done, _tot); continue
     lt = len(order) > 200 and f not in _req   # 255 sections at most: past 200 libraries the optional ones become data
     pe64.build(files[f], pfx, f'{B}/src/{pfx}', b, tables_ok=True, one_segment=len(order) > 48, late=lt); regs.append(pfx)
@@ -203,7 +255,8 @@ if '--plugin' in sys.argv:   # a VST 2 plug-in DLL: the helper its shim starts (
 else:
     # C string literals: a store's launch arguments carry quotes and backslashes (-conf "..\\game.conf")
     _c = lambda v: (v or '').replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
-    open(B + '/src/exe_main.c', 'w').write(('#define EXE_FRESH "%s"\n#define EXE_SUB "%s"\n#define EXE_ARGS "%s"\nint w64_offline = %d;\n' % (_c(opt('--fresh')), _c(_s), _c(opt('--args')), offline)) + open(H + '/tests/w64/exe_main.c').read().replace('../../w64/w64.h', 'w64/w64.h'))
+    sys.path.insert(0, H + '/games'); import games as _games; _opts = _games.find(folder, exe)   # its options, which a launcher shows; None for a console program
+    open(B + '/src/exe_main.c', 'w').write(('#define EXE_OPTIONS 1\n' if _opts else '') + ('#define EXE_FRESH "%s"\n#define EXE_SUB "%s"\n#define EXE_ARGS "%s"\nint w64_offline = %d;\n' % (_c(opt('--fresh')), _c(_s), _c(opt('--args')), offline)) + open(H + '/tests/w64/exe_main.c').read().replace('../../w64/w64.h', 'w64/w64.h'))
 flags = ' '.join(open(f'{B}/src/{r}.flags').read().replace('\n', ' ') for r in regs); open(B + '/src/flags', 'w').write(flags)
 shutil.copytree(H + '/w64', B + '/src/w64')
 if _cefb:   # the bridge from the pinned CEF's own headers, with the program's imports and its Windows API hash
@@ -252,6 +305,7 @@ if not _steam: os.remove(B + '/src/w64/steam64.m')   # the bridge only for a Ste
 shutil.copytree(H + '/m32/shim', B + '/src/m32/shim')   # the plug-in protocol the window layer's plug-in editor uses (w64/plugwin.h)
 if opt('--post'): shutil.copy(H + '/tests/d3d11/post.m', B + '/src/post.m')
 sh = opt('--shaders'); res = B + '/Resources'; os.makedirs(res)
+if '--plugin' not in sys.argv and _opts: print('options:', *_games.add(_opts, B + '/src/w64', res), flush=True)
 if sh and any(f.endswith('.dxbc') for f in os.listdir(sh)): subprocess.run([sys.executable, '-I', '-B', H + '/tools/build_dx11lib.py', sh, res], check=True)
 d9 = sh and os.path.join(sh, 'd3d9')   # Direct3D 9 shaders the program asked for (recipes) -> their own library
 if d9 and os.path.isdir(d9) and any(f.endswith('.recipe') for f in os.listdir(d9)): subprocess.run([sys.executable, '-I', '-B', H + '/tools/build_shaderlib.py', d9, res + '/shaders9.metallib'], check=True)
@@ -260,12 +314,16 @@ if sc and os.path.isdir(sc):
     # a shader that cannot be built is reported and left out; the program still builds and draws everything else
     g = subprocess.run([sys.executable, '-I', '-B', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gsmerge.py'), sc])
     c = subprocess.run([os.environ.get('DAISY_CONV12', os.path.join(DATA, 'dxilconv/conv12')), sc, sc + '/out'])
+    m5 = [q[:-4] for q in sorted(os.listdir(sc)) if _re.fullmatch('(vs|ps|cs)_[0-9a-f]{16}_[0-9a-f]{16}[.]req', q)]; m5 = [(q, *(f'{sc}/{h}' for h in q.split('_')[1:])) for q in m5]   # shaders of model 5: Metal source, by the Direct3D 11 tool
+    m5 = [f'{s}.dxc\t{sc}/out/{q}\t\t{r}.rts\n' for q, s, r in m5 if os.path.exists(s + '.dxc') and os.path.exists(r + '.rts') and not os.path.exists(f'{sc}/out/{q}.metal') and b'DXIL' not in open(s + '.dxc', 'rb').read()]
+    if m5: print('shaders of model 5:', subprocess.run([sys.executable, '-I', '-B', H + '/tools/dxone.py', '--serve'], input=''.join(m5), capture_output=True, text=True).stdout.count('ok\n'), 'of', len(m5))
     if g.returncode or c.returncode: print(f'shaders: merge rc={g.returncode}, convert rc={c.returncode}; some recorded shaders were not built')
-    if os.path.isdir(sc + '/out'): shutil.copytree(sc + '/out', res + '/sc', dirs_exist_ok=True); print('shaders: %d converted' % len([f for f in os.listdir(sc + '/out') if f.endswith('.metallib')]))
+    if os.path.isdir(sc + '/out'): shutil.copytree(sc + '/out', res + '/sc', dirs_exist_ok=True); print('shaders: %d converted' % len([f for f in os.listdir(sc + '/out') if f.endswith(('.metallib', '.metal'))]))
+_least = f'<key>LSMinimumSystemVersion</key><string>{_opts["macos"]}</string>' if _opts and _opts.get('macos') else ''   # a game that needs a newer macOS (games.py)
 host = os.environ.get('DAISY_HOST', 'local'); R = f'pe2mac-run/app_{name}'
 script = f'''cd {R} && rm -f bin && clang -arch x86_64 -O1 -g -fdebug-prefix-map=$PWD=. -ffile-prefix-map=$PWD=. -Wl,-oso_prefix,$PWD/ -Wno-everything -Wl,-no_pie -Wl,-no_fixup_chains -Wl,-w -Wl,-no_compact_unwind -Wl,-pagezero_size,0x10000 -Wl,-image_base,0x100000000 -framework Cocoa -framework Metal -framework QuartzCore -framework IOSurface -framework OpenGL -framework AudioToolbox -framework CoreAudio -framework GameController -framework Security -I src -o bin src/*.c $(ls src/*.m 2>/dev/null) $(ls src/m*.s) src/w64/*.c src/w64/*.s src/w64/*.m -Wa,-Isrc $(cat src/flags) 2>&1 | grep -E 'error|Undefined|"_' | head -20
 A={name}.app; rm -rf $A; mkdir -p $A/Contents/MacOS $A/Contents/Resources; cp bin $A/Contents/MacOS/{name}; cp -R Resources/* $A/Contents/Resources/ 2>/dev/null
-printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>{name}</string><key>CFBundleIdentifier</key><string>daisy.{name}</string><key>CFBundleName</key><string>{name}</string><key>CFBundlePackageType</key><string>APPL</string><key>NSHighResolutionCapable</key><false/></dict></plist>' > $A/Contents/Info.plist; codesign -s - -f $A 2>/dev/null; ls -la $A/Contents/MacOS | tail -1'''
+printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>{name}</string><key>CFBundleIdentifier</key><string>daisy.{name}</string><key>CFBundleName</key><string>{name}</string><key>CFBundlePackageType</key><string>APPL</string><key>NSHighResolutionCapable</key><false/>{_least}</dict></plist>' > $A/Contents/Info.plist; codesign -s - -f $A 2>/dev/null; ls -la $A/Contents/MacOS | tail -1'''
 top = opt('--top') or folder; sub = os.path.relpath(folder, top); sub = '' if sub == '.' else sub
 if host == 'local':   # build on this Mac: the app and the program's files go to DAISY_OUT (default build/run/app_<name>)
     L = os.path.abspath(os.environ.get('DAISY_OUT') or f'{H}/build/run/app_{name}'); os.makedirs(L + '/data', exist_ok=True)
@@ -280,7 +338,7 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
                     try: n += os.lstat(os.path.join(r, f)).st_size
                     except OSError: pass
         return n
-    tot = tree_bytes(top); cp = subprocess.Popen(['rsync', '-a', '--exclude', '*.exe', *[a for x in cef_out if x.lower() in CEF for a in ('--exclude', x)], top.rstrip('/') + '/', L + '/data/'])
+    tot = 0 if COMPANION else tree_bytes(top); cp = subprocess.Popen(['true'] if COMPANION else ['rsync', '-a', '--exclude', '*.exe', *[a for x in cef_out if x.lower() in CEF for a in ('--exclude', x)], top.rstrip('/') + '/', L + '/data/'])
     while cp.poll() is None: progress('data', tree_bytes(L + '/data'), tot); time.sleep(0.5)
     if cp.returncode: sys.exit('could not copy the program files')
     progress('data', 1, 1)

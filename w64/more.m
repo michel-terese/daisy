@@ -23,8 +23,14 @@ static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
 #endif
 /* kernel32 */
 typedef struct { int kind; pthread_t t; int done; uint32_t code; } thr;
+#ifdef DAISY_W32
 K(GetExitCodeProcess, int, void *p, uint32_t *c) { *c = 259; return 1; }
 K(GetProcessId, uint32_t, void *p) { return getpid(); }
+#else
+int w64_started(void *, uint32_t *);   /* k32.c: a program this one started */
+K(GetExitCodeProcess, int, void *p, uint32_t *c) { if (!w64_started(p, c)) *c = 259; return 1; }
+K(GetProcessId, uint32_t, void *p) { int n = w64_started(p, 0); return n ? n : getpid(); }
+#endif
 K(IsDBCSLeadByte, int, uint8_t c) { return 0; }
 K(IsThreadAFiber, int, void) { return 0; }
 K(HeapCompact, uint64_t, void *h, uint32_t f) { return 1 << 20; }

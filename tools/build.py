@@ -3,7 +3,7 @@
 #   build.py --companions <gamedir> <exe>      the other programs <exe> starts; each is converted with --auto --companion
 #   build.py <gamedir> <outdir> <plugin.dll> --auto --plugin   a VST 2 plug-in DLL: the helper a converted plug-in's
 #                                                              shim starts (runtime/plughost.c), with the window layer
-import os, re, subprocess, sys
+import os, re, shutil, subprocess, sys
 from concurrent.futures import ProcessPoolExecutor
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CC = ['clang', '-target', 'x86_64-apple-macos13']
@@ -371,11 +371,17 @@ def main():
     srcs = [os.path.join(rt, f) for f in sorted(os.listdir(rt)) if f.endswith(('.c', '.s', '.m'))
             and (f not in guifiles if not gui else f != 'user32.m')
             and (f != 'steam32.c' or steam_ok(jobs))]   # the Steam bridge: only for a Steam game
+    # the program's options (games/), which a launcher shows; none for a console program, a plug-in, or a program another one starts
+    od = os.path.join(outdir, 'options'); shutil.rmtree(od, ignore_errors=True); xdefs = []
+    if not plugin and not companion:
+        sys.path.insert(0, os.path.join(HERE, 'games')); import games
+        g = games.find(*os.path.split(find(gamedir, exe)))
+        if g: os.makedirs(od); srcs += [os.path.join(od, n) for n in games.add(g, od, od)]; xdefs = ['-DEXE_OPTIONS']; print('options:', *(o['id'] for o in g['options']))
     exe_out = os.path.join(outdir, os.path.splitext(os.path.basename(exe))[0].lower())
     outs = []
     for a in archs:
         out_a = exe_out if len(archs) == 1 else f'{exe_out}.{a}'
-        r = link(a, gui, plugin, rt, outdir, out_a, srcs, [objpath(j + (a,)) for j in jobs])
+        r = link(a, gui, plugin, rt, outdir, out_a, srcs, [objpath(j + (a,)) for j in jobs], xdefs)
         if r.returncode:
             print('@P compile 1.0', flush=True); print(r.stderr[-4000:]); sys.exit(r.returncode)
         outs.append(out_a)
@@ -385,7 +391,7 @@ def main():
         for o in outs: os.remove(o)
     print('@P compile 1.0', flush=True); print('linked ' + exe_out + (f' ({" + ".join(archs)})' if arch != 'x86_64' else ''))
 
-def link(arch, gui, plugin, rt, outdir, exe_out, srcs, objs):
+def link(arch, gui, plugin, rt, outdir, exe_out, srcs, objs, xdefs=[]):
     if arch == 'arm64':
         # arm64: the x86-64 glue is replaced by runtime/arm64/glue.c, and nothing is linked below 4 GB (arm64 macOS
         # refuses a small page zero); guest memory is a window the glue maps (runtime/pe2.h)
@@ -400,11 +406,11 @@ def link(arch, gui, plugin, rt, outdir, exe_out, srcs, objs):
                 if r.returncode: return r
                 print(r.stdout.strip().splitlines()[0] if r.stdout.strip() else f'{f}: no invokers')
                 srcs[k] = o
-        cmd = CC_A64 + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + ['-I', rt, f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
+        cmd = CC_A64 + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + xdefs + ['-I', rt, f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
               ['-Wl,-U,_pe2_layer_trace', '-Wl,-U,_pe2_present_surface', '-Wl,-w',
                '-framework', 'Cocoa', '-framework', 'Metal', '-framework', 'QuartzCore', '-framework', 'IOSurface', '-framework', 'OpenGL', '-framework', 'CoreGraphics', '-framework', 'CoreText', '-framework', 'ImageIO', '-framework', 'CoreServices', '-framework', 'AudioToolbox', '-framework', 'CoreAudio', '-framework', 'Security']
         return subprocess.run(cmd, capture_output=True, text=True)
-    cmd = CC + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + ['-I', rt, f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
+    cmd = CC + ['-O1', '-g', '-w'] + (['-DPE2_GUI32'] if gui else []) + (['-DPE2_PLUGIN'] if plugin else []) + xdefs + ['-I', rt, f'-ffile-prefix-map={HERE}=.', f'-ffile-prefix-map={os.path.abspath(outdir)}=.', '-o', exe_out] + srcs + [os.path.join(outdir, 'modules.c')] + objs + \
           ['-Wl,-U,_pe2_layer_trace', '-Wl,-U,_pe2_present_surface',   # weak hooks of the 64-bit layer (w64/d9glue.m): absent here, so 0
            '-Wl,-pagezero_size,0x1000', '-Wl,-image_base,0xa0000000', '-Wl,-no_pie', '-Wl,-no_fixup_chains', '-Wl,-w',   # without -no_fixup_chains a newer linker ignores the load address
           

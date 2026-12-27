@@ -21,7 +21,7 @@ void *w64_native_fn(const char *, const char *); void w64_tend(uint32_t); uint64
 #define RET(D, n, v) W64(D, n, uint64_t, void) { return v; }
 static int wl(const uint16_t *s) { int n = 0; while (s[n]) n++; return n; }
 /* ---- fibers: each has its own stack; the switch saves what a Windows call must keep */
-typedef struct fib { void *sp, *base, *lo, *hi; H void (*f)(void *); void *arg; uint64_t seh; } fib;
+typedef struct fib { void *sp, *base, *lo, *hi; H void (*f)(void *); void *arg; uint64_t seh; void **fls; } fib;
 void w64_fib_switch(void **save, void *to);
 #if W64_LIFTED
 /* a fiber is a saved register file of the program's (w64/a64glue.c): the switch swaps it, no host stack changes */
@@ -52,8 +52,9 @@ K(CreateFiber, void *, uint64_t n, void *fn, void *a) { if (n < 1 << 18) n = 1 <
 #endif
     return f; }
 K(CreateFiberEx, void *, uint64_t c, uint64_t n, uint32_t fl, void *fn, void *a) { return w_KERNEL32_CreateFiber(n ? n : c, fn, a); }
-K(DeleteFiber, void, fib *f) { if (f == CURF) { w64_tend(0); pthread_exit(0); } free(f->base); free(f); }
-K(SwitchToFiber, void, fib *f) { fib *c = CURF; if (c == f) return; CURF = f; uint8_t *t = w64_teb(); memcpy(t + 8, &f->hi, 8); memcpy(t + 16, &f->lo, 8); w64_fib_switch(&c->sp, f->sp); }
+void w64_fls_end(void **v);   /* k32.c */
+K(DeleteFiber, void, fib *f) { if (f == CURF) { w64_tend(0); pthread_exit(0); } w64_fls_end(f->fls); free(f->base); free(f); }
+K(SwitchToFiber, void, fib *f) { fib *c = CURF; if (c == f) return; CURF = f; uint8_t *t = w64_teb(); memcpy(t + 8, &f->hi, 8); memcpy(t + 16, &f->lo, 8); /* fiber-local storage follows the fiber to the thread that runs it */ memcpy(&c->fls, t + 0x17c8, 8); memcpy(t + 0x17c8, &f->fls, 8); f->fls = 0; w64_fib_switch(&c->sp, f->sp); }
 K(IsThreadAFiber, int, void) { return CURF != 0; }
 /* ---- processors and memory */
 static int ncpu(void) { int n = 1; size_t z = sizeof n; sysctlbyname("hw.logicalcpu", &n, &z, 0, 0); return n > 64 ? 64 : n; }
@@ -86,7 +87,8 @@ K(GetProcessHandleCount, int, void *p, uint32_t *n) { *n = 64; return 1; }
 K(GetProcessWorkingSetSize, int, void *p, uint64_t *a, uint64_t *b) { *a = 204800; *b = 1413120; return 1; }
 K(SetProcessWorkingSetSize, int, void *p, uint64_t a, uint64_t b) { return 1; }
 K(GetSystemTimes, int, uint64_t *idle, uint64_t *kern, uint64_t *user) { host_cpu_load_info_data_t c; mach_msg_type_number_t n = HOST_CPU_LOAD_INFO_COUNT; if (host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, (host_info_t)&c, &n)) return 0; if (idle) *idle = c.cpu_ticks[2] * 100000ull; if (kern) *kern = (c.cpu_ticks[1] + (uint64_t)c.cpu_ticks[2]) * 100000; if (user) *user = (c.cpu_ticks[0] + (uint64_t)c.cpu_ticks[3]) * 100000; return 1; }
-K(SetCriticalSectionSpinCount, uint32_t, void *c, uint32_t n) { return 0; }
+uint32_t w64_cs_spin(void *c, uint32_t n);       /* natives.c */
+K(SetCriticalSectionSpinCount, uint32_t, void *c, uint32_t n) { return w64_cs_spin(c, n); }
 K(CreateMemoryResourceNotification, void *, int t) { H void *(*f)(void *, int, int, void *) = w64_native_fn("KERNEL32.dll", "CreateEventW"); return f(0, 1, 0, 0); }
 K(QueryMemoryResourceNotification, int, void *h, int *o) { *o = 0; return 1; }
 K(QueryDepthSList, uint16_t, const uint16_t *h) { return h[0]; }
@@ -261,7 +263,6 @@ void w64_sleep_ms(uint32_t ms);
 /* bWait: a connect or read still pending on its helper thread (named pipes) is waited for */
 K(GetOverlappedResult, int, void *h, uint64_t *o, uint32_t *n, int w) { if (!o) { err(87); return 0; } while (w && __atomic_load_n(&o[0], __ATOMIC_ACQUIRE) == 0x103) w64_sleep_ms(1); if (n) *n = (uint32_t)o[1]; if (o[0] == 0x103) { err(996); return 0; } if (o[0]) { err((uint32_t)o[0]); return 0; } return 1; }
 K(GetOverlappedResultEx, int, void *h, uint64_t *o, uint32_t *n, uint32_t t, int a) { return w_KERNEL32_GetOverlappedResult(h, o, n, t != 0); }
-K(CreateProcessA, int, const char *a, char *c, void *pa, void *ta, int i, uint32_t f, void *e, const char *d, void *si, void *pi) { err(2); return 0; }   /* no Windows programs are started from here */
 K(DebugActiveProcess, int, uint32_t p) { err(5); return 0; }
 K(GetSystemDefaultLCID, uint32_t, void) { return 0x409; }
 W64(USER32, ToAscii, int, uint32_t vk, uint32_t sc, const uint8_t *ks, uint16_t *o, uint32_t f) { uint16_t w[4] = {0}; H int (*g)(uint32_t, uint32_t, const uint8_t *, uint16_t *, int, uint32_t) = w64_native_fn("USER32.dll", "ToUnicode");

@@ -1,0 +1,42 @@
+{
+  "programs": {
+    "u4.exe": { "title": "UNCHARTED 4: A Thief’s End", "contains": "Uncharted™: Legacy of Thieves Collection",
+                "save_files": "users/1/Uncharted4/saves/*.save", "arguments": "skipcompatchecks" },
+    "tll.exe": { "title": "UNCHARTED: The Lost Legacy", "contains": "Uncharted™: Legacy of Thieves Collection",
+                 "save_files": "users/1/TheLostLegacy/saves/*.save", "arguments": "skipcompatchecks" }
+  },
+  "macos": "26.0",
+  "saves": "AppData/Uncharted Legacy of Thieves Collection",
+  "options": [
+    {
+      "id": "cores", "programs": ["u4.exe"],
+      "min": 4, "default": 12, "warn_below": 12,
+      "help": { "en": "How many cores the game believes it has. Above 12 it takes more power, with no better frame rate seen.",
+                "fr": "Nombre de cœurs que le jeu croit avoir. Au-delà de 12, il consomme plus, sans gain de cadence constaté." },
+      "warning": { "en": "Below 12 cores, busy scenes can drop under 60 frames per second.",
+                   "fr": "Sous 12 cœurs, les scènes chargées peuvent passer sous 60 images par seconde." }
+    },
+    {
+      "id": "logos", "type": "switch", "variables": ["W64_ARGS"],
+      "on": "skiplogos", "off": null, "default": true,
+      "label": { "en": "Skip the logos", "fr": "Passer les logos" },
+      "help": { "en": "The game opens without its logo videos.",
+                "fr": "Le jeu s’ouvre sans ses vidéos de logos." }
+    },
+    {
+      "id": "loading", "type": "switch", "programs": ["u4.exe"], "source": "u4charge.c", "variables": ["U4_CHARGE"],
+      "on": "1", "off": "0", "default": true,
+      "label": { "en": "Shorter loading times", "fr": "Chargements plus courts" },
+      "help": { "en": "Removes a wait of about 5 seconds at the end of a loading.",
+                "fr": "Supprime une attente d’environ 5 secondes à la fin d’un chargement." }
+    },
+    {
+      "id": "galaxy", "type": "switch", "source": "u4galaxy.c", "variables": ["U4_GALAXY"],
+      "on": "1", "off": "0", "default": true,
+      "label": { "en": "Do not wait for GOG Galaxy", "fr": "Ne pas attendre GOG Galaxy" },
+      "help": { "en": "When GOG Galaxy is not running, the game starts about 14 seconds sooner.",
+                "fr": "Quand GOG Galaxy n’est pas ouvert, le jeu démarre environ 14 secondes plus tôt." }
+    },
+    { "id": "fps", "variables": ["PE2_MAX_FPS", "W64_FPS_SYNCED"] }
+  ]
+}

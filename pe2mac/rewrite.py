@@ -382,7 +382,9 @@ class Rewriter:
         cases were never decoded ("indirect branch to 0x482ebd, which has no rewritten code"). Each jmp [idx*4 + table]
         names its table; the cases' count comes from the compare that guards it (cmp idx, imm, or a register loaded
         with push imm; pop reg / mov reg, imm, as MSVC writes for small bounds), else the table is read while its
-        entries point into code. The entries keep their original values: the address map takes the jump to each case."""
+        entries point into code. The entries keep their original values: the address map takes the jump to each case.
+        An index negated just before the jump (neg ecx; jmp [ecx*4 + table]: the last dwords of the C runtime's memmove,
+        copied backwards) reads the table downwards; the compare is then in front of the branches that lead to the neg."""
         pe = self.pe; done = set()
         while True:   # each round reads the code the last one found; it ends when a round finds no new address
             new = set(); order = sorted(self.insns); at = {r: k for k, r in enumerate(order)}
@@ -408,9 +410,18 @@ class Rewriter:
                     elif q.mnemonic == 'cmp' and len(qo) == 2 and qo[0].type == X.X86_OP_REG and qo[0].reg == m.index:
                         if qo[1].type == X.X86_OP_IMM: bound = qo[1].imm + 1
                         elif qo[1].type == X.X86_OP_REG and qo[1].reg in consts: bound = consts[qo[1].reg] + 1
+                q = back[-1] if back else None; step = 4
+                if q and q.mnemonic == 'neg' and q.operands[0].type == X.X86_OP_REG and q.operands[0].reg == m.index:
+                    step = -4; bound = None; neg = order[at[r] - 1]
+                    for j, a in enumerate(order[1:], 1):
+                        b = self.insns[a]
+                        if b.mnemonic not in ('jb', 'jbe') or b.operands[0].type != X.X86_OP_IMM or b.operands[0].imm != neg + pe.base: continue
+                        c = self.insns[order[j - 1]].operands
+                        if self.insns[order[j - 1]].mnemonic == 'cmp' and c[0].type == X.X86_OP_REG and c[0].reg == m.index and c[1].type == X.X86_OP_IMM:
+                            bound = max(bound or 0, c[1].imm + (b.mnemonic == 'jbe'))
                 n = bound if bound and 0 < bound <= 4096 else 1024
                 for e in range(n):
-                    v = pe.u32(tab + 4 * e)
+                    v = pe.u32(tab + step * e)
                     if v is None or not pe.is_exec(v - pe.base):
                         if bound: continue   # an entry for a value the guard rules out can be anything
                         break

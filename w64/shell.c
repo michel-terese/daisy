@@ -103,7 +103,6 @@ W64(KERNEL32, GetStringTypeExA, int, uint32_t lc, uint32_t t, const char *s, int
 /* LCMAP_LOWERCASE 0x100, LCMAP_UPPERCASE 0x200; anything else is copied (single-byte text has no other mapping here) */
 W64(KERNEL32, LCMapStringA, int, uint32_t lc, uint32_t f, const char *s, int n, char *o, int c) { if (n < 0) n = (int)strlen(s) + 1; if (!c) return n; if (c < n) { err(122); return 0; }
     for (int i = 0; i < n; i++) { char x = s[i]; if (f & 0x100 && x >= 'A' && x <= 'Z') x += 32; else if (f & 0x200 && x >= 'a' && x <= 'z') x -= 32; o[i] = x; } return n; }
-FAILV(KERNEL32, QueueUserAPC, 87, 0)   /* no alertable waits run queued calls here: refuse rather than drop it silently */
 
 /* ---- ADVAPI32: UTF-16 if it starts with a byte-order mark, or most high bytes are zero and the low ones are not */
 W64(ADVAPI32, IsTextUnicode, int, const uint8_t *b, int n, int *res) { int want = res ? *res : -1, got = 0;

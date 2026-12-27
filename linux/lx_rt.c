@@ -83,9 +83,9 @@ void a64_trap(cpu_t *c, greg_t a, int kind) {
 }
 void a64_cpuid(cpu_t *c) {
     /* what the lifter implements, the same set the Windows 64-bit layer offers (w64/a64glue.c) minus AVX, which this
-       first Linux slice leaves off: a glibc picks its SSE2 string functions. MMX (leaf 1 edx bit 23) is named although
-       the 64-bit lifter stops at MMX instructions: it is part of x86-64 itself, and glibc's ld.so refuses every library
-       marked for the x86-64 baseline (Debian's libc.so.6: "CPU ISA level is lower than required") on a CPU without it */
+       first Linux slice leaves off: a glibc picks its SSE2 string functions. MMX (leaf 1 edx bit 23) is named:
+       it is part of x86-64 itself, and glibc's ld.so refuses every library marked for the x86-64 baseline (Debian's
+       libc.so.6: "CPU ISA level is lower than required") on a CPU without it */
     uint32_t leaf = (uint32_t)c->r[0], a = 0, b = 0, cx = 0, d = 0;
     if (leaf == 0) { a = 7; b = 0x756e6547; d = 0x49656e69; cx = 0x6c65746e; }
     else if (leaf == 1) { a = 0x000306a9; b = 0x00010800; cx = 1u << 0 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 23;

@@ -1,6 +1,7 @@
 #!/bin/bash
 # build_sc.sh <dxc source> <dxc build> <dxilconv source> <metal shader converter prefix> <out>
-# The shader tools DAISY carries (kit/sc), for Intel Macs on macOS 13 and later (Apple chips run them through Rosetta):
+# The shader tools DAISY carries (kit/sc), for Intel Macs on macOS 13 and later (Apple chips run them through Rosetta,
+# except conv12, which is built for both: it runs inside converted programs, and needs nothing but Apple's library):
 # bin/dxc + lib/libdxcompiler.dylib (the DirectX shader compiler), bin/dxbc2dxil (Direct3D 11 bytecode to DXIL),
 # bin/dxasm (DXIL text to a container), bin/conv12 (DXIL to Metal, with lib/libmetalirconverter.dylib).
 set -e
@@ -19,7 +20,7 @@ for l in DxilContainer DxilRootSignature DxilHash DXIL DxcBindingTable DxilCompr
          MSSupport Support DxilValidation; do libs="$libs $L/libLLVM$l.a"; done
 clang++ $T -o "$O/bin/dxbc2dxil" "$H"/o/*.o $libs -lz -lcurses
 clang++ $T -std=c++17 -O2 -fms-extensions -w -I$D/include -I$B/include -o "$O/bin/dxasm" "$(dirname "$0")/dxasm.cpp"
-clang $T -O2 -w -I"$M/include" -o "$O/bin/conv12" "$(dirname "$0")/conv12.c" -L"$M/lib" -lmetalirconverter -Wl,-rpath,@executable_path/../lib
+clang $T -arch arm64 -O2 -w -Wl,-headerpad_max_install_names -I"$M/include" -o "$O/bin/conv12" "$(dirname "$0")/conv12.c" -L"$M/lib" -lmetalirconverter -Wl,-rpath,@executable_path/../lib
 cp "$B/bin/dxc" "$O/bin/"; cp "$B/lib/libdxcompiler.dylib" "$M/lib/libmetalirconverter.dylib" "$O/lib/"
 install_name_tool -add_rpath @executable_path/../lib "$O/bin/dxc" 2>/dev/null || true
 for f in "$O"/bin/* "$O"/lib/*; do codesign -s - -f "$f" >/dev/null; done

@@ -1,4 +1,4 @@
-/* end-to-end AVX check (build: x86_64-w64-mingw32-clang -O2 -ffp-contract=off; convert with --arch arm64; expect PASS): asks cpuid/xgetbv the way real programs do, then runs AVX2/FMA/BMI2 kernels against plain C */
+/* end-to-end AVX check (build: x86_64-w64-mingw32-clang -O2 -ffp-contract=off; convert with --arch arm64; expect PASS): asks cpuid/xgetbv the way real programs do, then runs AVX2/FMA/BMI2/F16C kernels against plain C */
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -7,7 +7,7 @@
 #include <immintrin.h>
 static int has_avx2(void) {
     unsigned a, b, c, d;
-    if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & (1u << 27)) || !(c & (1u << 28)) || !(c & (1u << 12))) return 0;
+    if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & (1u << 27)) || !(c & (1u << 28)) || !(c & (1u << 12)) || !(c & (1u << 29))) return 0;
     unsigned lo, hi; __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0)); if ((lo & 6) != 6) return 0;
     __cpuid_count(7, 0, a, b, c, d); return (b & (1u << 5)) && (b & (1u << 8)) && (b & (1u << 3));
 }
@@ -32,6 +32,18 @@ __attribute__((target("avx2,fma,bmi,bmi2"))) static uint64_t vec(void) {
     h ^= _pdep_u64(0x1234567, 0xf0f0f0f0f0f0ull) ^ _pext_u64(0xdeadbeefcafeull, 0xff00ff00ff0ull) ^ _bzhi_u64(~0ull, 37) ^ _andn_u64(h, 0xffff);
     _mm256_zeroupper(); return h;
 }
+/* single to half and back, the nearest even half worked out by scaling: every value here is under 2^15 */
+static float ha[N], hb[N];
+__attribute__((target("avx2,f16c"))) static void half(void) {
+    for (int i = 0; i + 8 <= N; i += 8) _mm256_storeu_ps(ha + i, _mm256_cvtph_ps(_mm256_cvtps_ph(_mm256_loadu_ps(xa + i), 0)));
+    _mm256_zeroupper();
+}
+static void half_ref(void) {
+    for (int i = 0; i < N / 8 * 8; i++) {
+        int e; frexpf(xa[i], &e); if (e < -13) e = -13;   /* 11 significant bits, steps no finer than 2^-24 */
+        hb[i] = ldexpf(rintf(ldexpf(xa[i], 11 - e)), e - 11);
+    }
+}
 static uint64_t ref(void) {
     for (int i = 0; i < N / 8 * 8; i++) yb[i] = fmaf(xa[i], 1.5f, xb[i]);
     for (int i = 0; i + 8 <= N; i += 8) {
@@ -48,9 +60,10 @@ int main(void) {
     uint32_t r = 12345; for (int i = 0; i < N; i++) { r = r * 1103515245u + 12345u; xa[i] = (float)(r >> 8) / 65536.0f - 100; r = r * 1103515245u + 12345u; xb[i] = (float)(r >> 9) / 4096.0f;
         r = r * 1103515245u + 12345u; ia[i] = (int32_t)r; r = r * 1103515245u + 12345u; ib[i] = (int32_t)r; s1[i] = (uint8_t)(r >> 3); s2[i] = (uint8_t)(r >> 11); }
     uint8_t s1c[N], s2c[N]; memcpy(s1c, s1, N); memcpy(s2c, s2, N);
-    int avx = has_avx2(); printf("AVX2+FMA+BMI2 offered: %s\n", avx ? "yes" : "no");
+    int avx = has_avx2(); printf("AVX2+FMA+BMI2+F16C offered: %s\n", avx ? "yes" : "no");
     if (!avx) return 3;
-    uint64_t hv = vec(), hr = ref(); int bad = 0;
+    uint64_t hv = vec(), hr = ref(); int bad = 0; half(); half_ref();
+    for (int i = 0; i < N / 8 * 8; i++) if (memcmp(&ha[i], &hb[i], 4)) { if (bad++ < 3) printf("half %d: %a vs %a\n", i, ha[i], hb[i]); }
     for (int i = 0; i < N / 8 * 8; i++) if (memcmp(&ya[i], &yb[i], 4)) { if (bad++ < 3) printf("fma %d: %a vs %a\n", i, ya[i], yb[i]); }
     for (int i = 0; i < N / 8 * 8; i++) if (ir1[i] != ir2[i]) { if (bad++ < 6) printf("int %d: %d vs %d\n", i, ir1[i], ir2[i]); }
     for (int i = 0; i + 32 <= N; i += 32) for (int k = 0; k < 32; k++) {

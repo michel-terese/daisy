@@ -22,11 +22,26 @@ recursive descent, relocation candidates, Delphi tables, prologue scan. Both pat
 to discovery helps both, and the two outputs can be compared instruction for instruction.
 
 **One C function per basic block.** A block is `void B_<addr>(cpu_t *c)`. It loads the eight guest registers into C
-locals, runs its instructions, stores them back and ends in a guaranteed tail call (`__attribute__((musttail))`):
+locals, runs its instructions, stores back those it changed and ends in a guaranteed tail call (`__attribute__((musttail))`):
 to the next block for a direct branch, or to the dispatcher `a64_go` for a return or an indirect branch. A guest call is
 a push of the return address and a jump, and a guest return is a pop and a dispatch, so the host stack never grows with
 guest calls, recursion included. Inside a block the registers stay in arm64 registers; across blocks they go through
-`cpu_t` (see 6 for the next step).
+`cpu_t`, except in a 64-bit Windows program, where they stay in arm64 registers there too (next paragraph).
+
+**A 64-bit Windows program keeps its registers in the Mac's** (`Lifter.regs_in_place`, asked for by `tools/daisy64.py`).
+A block is `void B_<addr>(A64_P)`: `cpu_t`, the sixteen general registers and the target of an indirect transfer, all
+arguments of the `preserve_none` convention, which has 24 registers for them. A tail call then passes them on where they
+are, and the dispatcher looks its target up and jumps without touching them. They are put in `cpu_t` for a call of
+Windows (`call_native`, `go_far`), a trap and `cpuid`, and taken back after it. Flags and vectors still go through
+`cpu_t`. In one of a game's libraries (216,000 x86 instructions) this took away 28% of the arm64
+instructions, half of the loads and 56% of the stores.
+
+An exception handler has to see the registers as they were at the access that faulted, and storing them before every
+access would cost what was gained. So an access is an asm statement with the registers as operands, and beside the code,
+in the section `__A64PC,__pc`, it leaves a record: the address of the program's instruction, where the access is, and the
+number of the Mac's register that holds each of the sixteen (`PLACE_HELPERS`; 28 bytes, never read unless something
+faults). `w64/a64place.h` finds the record of an access that faulted. An instruction whose accesses cannot take this form
+(locked, 80-bit, gathers, or an access after a register has changed) stores the sixteen registers first instead.
 
 **Code addresses stay the original guest addresses.** A call pushes the original return address, vtables and callback
 tables keep their values, `push offset func` pushes the original. Every indirect transfer looks its target up in the
@@ -38,6 +53,8 @@ is closer to Windows than the x86-64 path, where those are new code addresses.
 `setcc`, `cmovcc`, `adc`, `pushfd`) asks for one condition through `f_cond`. `op` is a compile-time constant at nearly
 every reader, so clang folds `cmp eax, ebx; jl` into one signed compare. `inc`/`dec` keep CF by saving the previous
 carry; shifts by zero leave the flags alone; `popfd`, `sahf`, `bt`, rotates and float compares write a raw flag word.
+In a 64-bit program, flags that nothing reads again are not stored (`Lifter.flags_after`); in the context of an exception
+such flags are out of date.
 The rules come from the arm2x86 work in the other direction: the carry of `adc`/`sbb` is derived with the carry-in
 (`res < a` is only valid for a two-input add), and every flag is computed at the operation's width.
 
@@ -72,7 +89,9 @@ double (as MSVC itself uses with its default 53-bit precision control); `fld`/`f
 memory format. Rounding follows the control word's RC field for `fistp` and `frndint`. Float compares set C0/C2/C3 for
 `fnstsw ax; sahf`, and `fcomi` writes ZF/PF/CF directly. **SSE/SSE2** registers are 16-byte unions in `cpu_t`; scalar
 and packed float, integer, shuffle, pack/unpack and conversion instructions are plain C on the lanes, which clang turns
-into NEON where it can. Out-of-range float to int conversion gives 0x80000000 as on x86, not arm64's saturation.
+into NEON where it can. A block keeps them in locals (the upper halves of ymm too), stores those that changed before an
+access that may fault, and at its end only what changed since (`Lifter.stored_once`). Out-of-range
+float to int conversion gives 0x80000000 as on x86, not arm64's saturation.
 
 **The native bridge.** Import address table entries point into the stub range (0x1f000000 + 16 x index), not at code.
 When the dispatcher meets an address there it does what `glue.s`'s `_pe2_bridge` does: stores ecx for thiscall natives,
@@ -156,14 +175,32 @@ fibers, callbacks, floating point through natives), and `win.c` as `win32.exe`/`
 GDI drawn into a memory bitmap and read back, BitBlt and StretchBlt, a Direct3D 9 clear and triangle read back from the
 render target).
 
+`tests/w64/bigbase.py <work>` converts a 64-bit program whose own address is inside the app made from it. An app is at
+4 GB plus a random shift, so one over about 1 GB covers 0x140000000, the usual address of a Windows program:
+`tools/daisy64.py` estimates the app's size from the code it converts and moves the program to 1 TB, with its libraries.
+
+`tests/w64/fibers.py <work>` makes a fiber on one thread and runs it on two others: `gs:` belongs to the thread, so
+`a64_fiber_switch` keeps it when it swaps the register files.
+
+`tests/w64/winsize.py <work>` places a window where it already is, from its own `WM_SIZE`: nothing changed, so no
+message is sent; `tests/w64/curthread.py <work>` asks about a thread by `GetCurrentThread`'s handle. Like `fibers.py`, they need no
+Windows compiler: clang assembles the code and the test writes the .exe.
+
+`tests/w64/hiddenwin.py <work>` gives a window made hidden on a second thread its swap chain before showing it. Such a
+window has no Mac window until it is shown or Direct3D asks for its view (`w64_realize`). `tests/w64/framealpha.py <work>` reads the
+window's color on the screen for a frame whose alpha is 0: Windows does not show a frame's alpha.
+
+`tests/w64/shaderfiles.py <work> <folder of libmetalirconverter.dylib>` checks that a Direct3D 12 program keeps none of its
+shaders' files open: they are mapped, for a game has more of them than a program may open files.
+
 `tests/arm64/diff.sh <32-bit exe dir> <work> <64-bit exe dir>` converts each program through both paths on an Apple
 silicon Mac, runs both (x86-64 under Rosetta), and requires identical output; `con32.c` built natively is a third
 answer, and a deliberately changed line must be caught. Programs named `win*` open a window and are skipped unless
 `WINDOWED=1`; `NORUN=1` converts without running (a headless Mac), and `tests/arm64/runwin.sh <work>` later runs and
 compares what was built, on a Mac with a display. `wingui32` is `win32.exe` built with the full 32-bit window layer.
 
-`tests/arm64/certify.py <work>` is the instruction certifier: 2,063 instruction forms (every width and operand kind
-the lifter handles: integer, flags, string, stack, SSE/SSE2 to SSE4.2, AVX/AVX2/FMA/BMI, x87, and every branch: jcc, jmp, loop, jecxz/jrcxz, call,
+`tests/arm64/certify.py <work>` is the instruction certifier: 4,140 instruction forms (every width and operand kind
+the lifter handles: integer, flags, string, stack, SSE/SSE2 to SSE4.2, AVX/AVX2/FMA/F16C/BMI, x87, and every branch: jcc, jmp, loop, jecxz/jrcxz, call,
 indirect jumps and calls, ret), 16 register, flag, xmm, x87 and memory states each, run as x86 code (Rosetta) and as
 lifted arm64 code. Every general register, the defined flags, DF, every xmm register, MXCSR's control bits, 512 bytes
 of memory, the x87 stack (top, tags, values, the control word, C0-C3 where the manual defines them) and, for a branch,
@@ -171,7 +208,8 @@ which way it went are compared. Transcendental x87 results are compared to 4 ulp
 same text assembled for 64-bit mode with 32-bit operands. A changed register, a branch taken the other way and a changed
 x87 register must each be caught. Not covered: cpuid/rdtsc and MXCSR exception flags. Where Rosetta disagrees with the
 Intel manual (cmpxchg's CF/PF/AF/SF/OF) the certifier says it did not compare them. An Intel Mac would be the better
-truth.
+truth. 64-bit forms are lifted with the registers handed on and with them kept in `cpu_t`; the two have to
+agree, which `--forms` checks alone, without Rosetta.
 
 The SSE4.2 string compares (`pcmpestri`, `pcmpestrm`, `pcmpistri`, `pcmpistrm`, legacy and VEX, and the REX.W forms
 that read their lengths from rax/rdx) are certified at every imm8 element format x aggregation x polarity, with bit 6
@@ -179,6 +217,24 @@ both ways, against states built to match (a small alphabet, terminators at chose
 haystack, explicit lengths around 0, 8 and 16 of both signs). They are lifted through `s42_*` in
 `runtime/arm64/x86cpu.h`, written from the manual's definition, so `a64_cpuid` offers SSE4.2 and an image that uses
 them keeps AVX.
+
+F16C (`vcvtph2ps`, `vcvtps2ph`) is offered with AVX. `tests/arm64/f16c.py [work]` checks it without Rosetta: every half
+and every single precision value in the four rounding modes through `f16_to_f32` and `f32_to_f16`, in their NEON version
+and in the C version an x86_64 build uses, against hashes an x86 processor's own instructions gave; then each form
+(xmm, ymm, memory, the immediate's rounding and MXCSR's) as lifted code. The AVX-512 encodings of the same names must be
+refused.
+
+`tests/arm64/blocks.py <work>` checks what goes on between instructions, without Rosetta: random programs of the
+certifier's instructions, with branches, against the same ones lifted with a block for each instruction and everything
+stored after it, in both forms: registers kept in `cpu_t` between blocks and handed on. Registers, flags, vectors and
+memory have to be the same at the end, and the registers and the address
+where a program faults. It also counts what small blocks store.
+
+MMX is offered to 64-bit programs too, being part of x86-64 itself: SDL2 picks its MMX blitters by it, and some programs
+refuse a processor without it. The mm registers are `c->mm[]`, apart from x87, so `emms` does nothing; 3DNow! stops by
+name. `tests/arm64/mmxdiff.py` compares every form, lifted as 32-bit and as 64-bit code, with the processor's own under
+Rosetta; without Rosetta it compares the two lifts with each other and says so (exit 2). `mx1` in `tests/mac64/run.sh`
+is a whole 64-bit program using MMX.
 
 `tests/arm64/cbcall.py <work>` checks entries into the program from native code: three Windows x64 callbacks (int
 and double arguments, two of them on the stack, an integer and a double result) are lifted and called by native arm64
