@@ -14,7 +14,9 @@
 
 #define MUSTTAIL __attribute__((musttail))
 
-typedef union { uint8_t b[16]; uint16_t w[8]; uint32_t d[4]; uint64_t q[2]; float f[4]; double g[2];
+/* q comes first: {0} sets the first member lane by lane. With the bytes there the compiler cut every variable that is
+   ever zeroed into its first byte and the other 15, which it kept on the stack and copied from there. */
+typedef union { uint64_t q[2]; uint8_t b[16]; uint16_t w[8]; uint32_t d[4]; float f[4]; double g[2];
                 int8_t sb[16]; int16_t sw[8]; int32_t sd[4]; int64_t sq[2]; } xmm_t;
 
 /* An xmm_t as a vector, for the packed instructions, one operation each: written lane by lane, inside a longer piece of

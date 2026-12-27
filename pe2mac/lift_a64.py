@@ -1982,7 +1982,7 @@ class Lifter:
         self.SYNC, self.RELOAD = self.SYNC0 + (' ' + xsync if xsync else ''), self.RELOAD0 + (' ' + ' '.join(f'a64x{x[3:]} = c->x[{x[3:]}];' for x in sorted(self.xloc)) if self.xloc else '')
         out = [f'A64_BLK void {self.B(start)}(A64_P) {{' if self.inregs else f'void {self.B(start)}(cpu_t *restrict c) {{', '    ' + self.LOAD + (' ' + xload if xload else '')]
         rva = start
-        dirty, wrote = set(), set()
+        dirty, wrote, each = set(), set(), {}   # each: what every instruction writes
         after, before = self.flags_after(start) if self.bits == 64 else ({}, 3)
         self.top = start if self.loops_to(start) else None
         self.bstart = start
@@ -2005,6 +2005,8 @@ class Lifter:
                     out.append('    ' + self.sync_dirty(dirty if before else dirty - {'flags'}, i.address)); dirty = set()
                 dirty |= self.written(i)
             wrote |= self.written(i)
+            # (to capstone a call and vzeroupper write every vector register whole)
+            each[f'{i.address:08x}'] = () if self.flow(i) or i.mnemonic == 'vzeroupper' else self.written(i)
             before = self.flive = after.get(rva, 3)
             stop = [self.SYNC, f'a64_unimpl(c, {hx64(i.address)}, "{i.mnemonic} {i.op_str}");']
             try:
@@ -2032,7 +2034,8 @@ class Lifter:
             rva = nxt
         out.append('}\n')
         load, body, store = self.upper_halves('\n'.join(out[2:]), wrote)
-        out[1] += load; out[2:] = [self.changed_only(body, wrote, before, store)]
+        body = self.changed_only(body, wrote, before, store)
+        out[1] += load; out[2:] = [self.stored_once(body, each) if self.precise else body]
         self.flive = 3
         self.SYNC, self.RELOAD, self.xloc, self.top = self.SYNC0, self.RELOAD0, (), None
         return '\n'.join(out) + '\n'
@@ -2127,6 +2130,47 @@ class Lifter:
         if not flags and self.RELOAD not in body: wrote &= set(self.gpr)
         kept = [st for st, v in self.sync_parts if v in wrote]
         return body.replace(self.FLAGS if self.inregs else self.SYNC0, ' '.join(kept + list(more)))
+
+    HALF_STORE = re.compile(r'c->(x|yh)\[(\d+)\] = a64[xy]\d+; ?')
+    HALF_WRITE = re.compile(r'\ba64([xy])(\d+)\)?(?:\.\w+\[[^\]]*\])?\s*(?:<<|>>|[-+*/&|^])?=(?!=)|&a64([xy])(\d+)\b')
+    HALF_SAVED = re.compile(r'(\bSTX\w*\([^;]*), &a64[xy]\d+(?=\);)')   # a store reads it
+    HALF_ZERO = re.compile(r'\s*a64y(\d+) = \(xmm_t\)\{0\};\s*')
+    BARE_CPU = re.compile(r'\bc\b(?!->)')
+
+    def stored_once(self, body, each):
+        """precise mode: the block's C without the stores of vector halves that cpu_t holds already. An access that may
+        fault has them stored before it, and past its barrier the compiler can no longer tell that cpu_t still has them:
+        a block stored them all again at its end, and the zero of a VEX.128 instruction after each one. The lines are
+        followed in order: stale is what changed since its last store, zero the upper halves that are 0, zeroed those
+        that are 0 in cpu_t. What is not understood counts as changed. each: {address: what the instruction writes}."""
+        lines, used = body.split('\n'), set(re.findall(r'\ba64([xy])(\d+)\b', body))
+        stale, zero, zeroed, writes = set(used) if self.top is not None else set(), set(), set(), set()
+        for k, ln in enumerate(lines):
+            at = re.match(r'\s*/\* ([0-9a-f]+) ', ln)
+            if at: writes = {n[3:] for n in each[at[1]] if n[:3] == 'xmm'}; continue
+            rest = self.HALF_STORE.sub('', ln)
+            sync, plain = '__asm__ volatile("" : : "r"(c) : "memory");' in rest, not re.search(r'\ba64[xy]\d', rest)
+            if not sync:
+                z = self.HALF_ZERO.fullmatch(ln)
+                if z:
+                    h = ('y', z[1]); zero.add(h)
+                    if h not in zeroed: stale.add(h)
+                    continue
+                new = {(a or c, b or d) for a, b, c, d in self.HALF_WRITE.findall(self.HALF_SAVED.sub(r'\1', rest))} | {('x', n) for n in writes} | \
+                    {('y', n) for n in writes if re.search(rf'\ba64y{n}\b', rest)}
+                stale |= new; zero -= new; zeroed -= new
+            if sync or plain:
+                def keep(m):
+                    h = ('x' if m[1] == 'x' else 'y', m[2]); out = m[0]
+                    if h not in stale or h in zero and h in zeroed: out = ''
+                    if sync:
+                        stale.discard(h); (zeroed.add if h in zero else zeroed.discard)(h)
+                    return out
+                lines[k] = self.HALF_STORE.sub(keep, ln)
+                if sync and lines[k] != ln and lines[k].strip().startswith('__asm__'): lines[k] = ''
+            if not sync and self.BARE_CPU.search(rest) and 'MUSTTAIL' not in rest:   # cpu_t may change there
+                stale |= used; zeroed.clear()
+        return '\n'.join(lines)
 
     # ---------- AVX, AVX2, FMA ----------
     # A VEX instruction is its SSE twin given a separate first source (vaddps d, a, b is d = a; addps d, b) and, at 256

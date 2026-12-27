@@ -102,12 +102,20 @@ def compiled(w, asm, at):
     s = subprocess.run(['clang', '-arch', 'arm64', '-O2', '-w', '-S', '-fno-strict-aliasing', '-I', HERE + '/runtime/arm64', d + '/one.c', '-o', '-'], capture_output=True, text=True, check=True).stdout
     s = s[s.index('_' + lf.B(start) + ':'):]; s = s[:s.index('.cfi_endproc')]
     return s
-def touched(w, asm, at):
-    """(stored, loaded): the bytes of cpu_t that code stores and loads"""
-    s = compiled(w, asm, at); got = (set(), set())
-    for op, regs, off in re.findall(r'\t((?:st|ld)\w+)\t([^\[]*), \[x0(?:, #(\d+))?\]', s):
-        z = {'w': 4, 's': 4, 'x': 8, 'd': 8, 'q': 16}[regs[0]] * (regs.count(',') + 1); got[op[0] == 'l'].update(range(int(off or 0), int(off or 0) + z))
-    return got
+def cpu_bytes(s, every=False):
+    """(stored, loaded): the bytes of cpu_t that code stores and loads, each as often as it does with every"""
+    got = ([], [])
+    base = {'x0': 0}   # and the registers that hold cpu_t plus a number
+    for op, args in re.findall(r'\t([a-z]\w*(?:\.\w+)?)\t([^;\n]*)', s):
+        m = re.fullmatch(r'([^\[]*), \[(x\d+)(?:, #(\d+))?\]\s*', args); regs = m[1].split(', ') if m else []
+        if m and op[:3] in ('str', 'stu', 'stp', 'ldr', 'ldu', 'ldp') and m[2] in base:
+            z = {'w': 4, 's': 4, 'x': 8, 'd': 8, 'q': 16}[regs[0][0]] * len(regs); a = base[m[2]] + int(m[3] or 0); got[op[0] == 'l'].extend(range(a, a + z))
+        if op[:2] != 'st':
+            for r in regs or [args.split(', ')[0].strip()]: base.pop(r.replace('w', 'x'), None)
+        m = re.fullmatch(r'(x\d+), x0, #(\d+)\s*', args)
+        if op == 'add' and m: base[m[1]] = int(m[2])
+    return got if every else (set(got[0]), set(got[1]))
+def touched(w, asm, at): return cpu_bytes(compiled(w, asm, at))
 def small(w):
     """what a few blocks store and load"""
     bad = []; REGS = range(128)
@@ -120,6 +128,13 @@ def small(w):
     # a load for one lane is an access like any other: ordered, and there even when nothing uses it, for its fault
     s = compiled(w, 'minss xmm1, [rcx]\nmovaps xmm1, xmm2\nminsd xmm1, [rdx]\nmovaps xmm1, xmm2\nnop\n', 0)
     if len(re.findall(r'\tldapr\t', s)) != 2 or 'dmb\tish\n' in s: bad.append('a load for one lane is left out, or has fences around it')
+    # a VEX.128 instruction zeroes an upper half: that one is neither read nor copied, and cpu_t gets each zero and each value once
+    s = compiled(w, 'vmovups xmm0, [rcx]\nvmovups xmm1, [rdx]\nvaddps xmm0, xmm0, xmm1\nvmovups [r8], xmm0\nvmovups xmm0, [r9]\nvmovups [r8], xmm0\ncmp rdx, rax\njne 1f\nnop\n1: nop\n', 0)
+    st, ld = cpu_bytes(s, True)
+    if [b for b in ld if 608 <= b < 864]: bad.append(f'a block that zeroes two upper halves loads {len([b for b in ld if 608 <= b < 864])} bytes of them')
+    if max(map(st.count, range(608, 640))) != 1: bad.append(f'the zero of an upper half is stored {max(map(st.count, range(608, 640)))} times')
+    if st.count(280) != 3 or st.count(296) != 1: bad.append(f'xmm0 changes three times and is stored {st.count(280)}, xmm1 once and is stored {st.count(296)}')
+    if '[sp' in s: bad.append('a block that zeroes upper halves copies them through the stack')
     return bad
 def main():
     if len(sys.argv) != 2: sys.exit(__doc__)

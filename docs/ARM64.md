@@ -89,7 +89,9 @@ double (as MSVC itself uses with its default 53-bit precision control); `fld`/`f
 memory format. Rounding follows the control word's RC field for `fistp` and `frndint`. Float compares set C0/C2/C3 for
 `fnstsw ax; sahf`, and `fcomi` writes ZF/PF/CF directly. **SSE/SSE2** registers are 16-byte unions in `cpu_t`; scalar
 and packed float, integer, shuffle, pack/unpack and conversion instructions are plain C on the lanes, which clang turns
-into NEON where it can. Out-of-range float to int conversion gives 0x80000000 as on x86, not arm64's saturation.
+into NEON where it can. A block keeps them in locals (the upper halves of ymm too), stores those that changed before an
+access that may fault, and at its end only what changed since (`Lifter.stored_once`). Out-of-range
+float to int conversion gives 0x80000000 as on x86, not arm64's saturation.
 
 **The native bridge.** Import address table entries point into the stub range (0x1f000000 + 16 x index), not at code.
 When the dispatcher meets an address there it does what `glue.s`'s `_pe2_bridge` does: stores ecx for thiscall natives,
