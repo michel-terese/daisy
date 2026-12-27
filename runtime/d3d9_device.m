@@ -162,7 +162,7 @@ static res *tex_create(device *d, int kind, uint32_t w, uint32_t h, uint32_t dep
     td.textureType = kind == K_CUBE ? MTLTextureTypeCube : kind == K_VOL ? MTLTextureType3D : MTLTextureType2D;
     td.pixelFormat = fi->mtl; td.width = w * (t->zoom ?: 1); td.height = h * (t->zoom ?: 1); td.depth = kind == K_VOL ? dep : 1; td.mipmapLevelCount = t->levels;
     td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
-    if ((usage & 3) || fi->depth) td.usage |= MTLTextureUsageRenderTarget;
+    if ((usage & 3) || fi->depth || t->zoom) td.usage |= MTLTextureUsageRenderTarget;
     td.storageMode = MTLStorageModePrivate;
     t->tex = [d->dev newTextureWithDescriptor:td];
     [td release];
@@ -232,11 +232,13 @@ static uint32_t aa_target(device *d, uint32_t kind, uint32_t w, uint32_t h, uint
     *zoom = n > 1 && z > 1 && w * z <= 8192 ? z : 0;
     return n > 1 ? n : 0;
 }
-/* PE2_BACKBUFFER=<times larger>[:<samples>]: the back buffer, and a depth buffer used with it, are drawn that many times
+/* PE2_BACKBUFFER=<times larger>[:<samples>[:<drawings>]]: the back buffer, and a depth buffer used with it, are drawn that many times
    larger than the program was told, and antialiased although it asked for none, as a graphics driver's own settings do. For
-   a game that knows points only, on a screen with two pixels to a point: what it draws is made of the screen's own pixels. */
+   a game that knows points only, on a screen with two pixels to a point: what it draws is made of the screen's own pixels.
+   <drawings>: how many times larger its flat drawings are made (art_zoom). */
+static uint32_t g_bbart;
 static uint32_t bb_zoom(uint32_t w, uint32_t h, uint32_t *samples) {
-    static uint32_t z = 1, n = 0; static int once; if (!once) { once = 1; const char *e = getenv("PE2_BACKBUFFER"); if (e && sscanf(e, "%u:%u", &z, &n) < 1) z = 1; if (!z || z > 4) z = 1; }
+    static uint32_t z = 1, n = 0; static int once; if (!once) { once = 1; const char *e = getenv("PE2_BACKBUFFER"); if (e && sscanf(e, "%u:%u:%u", &z, &n, &g_bbart) < 1) z = 1; if (!z || z > 4) z = 1; if (z < 2 || g_bbart > 8) g_bbart = 0; }
     *samples = n; return z > 1 && w * z <= 16384 && h * z <= 16384 ? z : 0;
 }
 /* a picture drawn over another one of another scale (src, dst: x, y, w, h in texels). 2 x 2 texels made
@@ -259,8 +261,45 @@ static void scale_copy(device *d, id<MTLTexture> st, uint32_t sl, uint32_t sf, c
     [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4]; [e endEncoding]; [from release];
 }
 /* a picture of the size the program knows, to read an enlarged target back or to write into it; the caller releases it */
-static id<MTLTexture> plain_size(device *d, res *t) {
-    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:t->fi->mtl width:t->w height:t->h mipmapped:NO]; td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget; td.storageMode = MTLStorageModePrivate; return [d->dev newTextureWithDescriptor:td];
+static id<MTLTexture> plain_size(device *d, res *t, uint32_t w, uint32_t h) {
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:t->fi->mtl width:w height:h mipmapped:NO]; td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget; td.storageMode = MTLStorageModePrivate; return [d->dev newTextureWithDescriptor:td];
+}
+/* Letters, icons and flat pieces are pictures of a few pixels, made for a screen of the program's own size; enlarged as they
+   are shown, they are soft on a finer one. In A4R4G4B4, the format of drawings with soft edges and few colours (never
+   photographs), they are made larger once, as they are uploaded: a smooth curve through their pixels, whose edges are then
+   steepened between the lightest and the darkest of the pixels around. Texture coordinates have no unit: nothing else changes. */
+static uint32_t art_zoom(uint32_t w, uint32_t h, uint32_t usage, uint32_t fmt) {
+    return g_bbart && fmt == 26 && !usage && w >= 16 && h >= 16 && w * g_bbart <= 4096 && h * g_bbart <= 4096 ? g_bbart : 0;
+}
+/* A8R8G8B8 holds photographs too: a drawing (the pieces of Chessmaster's 2D boards) is known by what is in it, a cut-out
+   shape with most of its pixels like the one beside. Its texture is then made anew, larger. */
+static int art_flat(const uint8_t *m, uint32_t pitch, uint32_t w, uint32_t h) {
+    uint32_t clear = 0, solid = 0, same = 0, n = 0;
+    for (uint32_t y = 0; y < h; y++) { const uint8_t *p = m + (size_t)y * pitch; for (uint32_t x = 0; x < w; x++, p += 4) { if (p[3] < 8) { clear++; continue; } if (p[3] > 247) solid++; if (x + 1 < w && p[7] >= 8) { n++; int d = 0; for (int k = 0; k < 3; k++) d += abs(p[k] - p[k + 4]); same += d < 10; } } }
+    return clear * 20 > w * h && solid * 20 > w * h && same * 10 > n * 6;
+}
+static void art_new(device *d, res *t) {
+    g_zoom = g_bbart; res *n = tex_create(d, K_TEX, t->w, t->h, 1, t->levels, t->usage, t->fmt, t->pool); g_zoom = 0; if (!n) return;
+    [t->tex release]; [t->view release]; t->tex = n->tex; t->view = n->view; n->tex = nil; n->view = nil; t->zoom = g_bbart; t->art = 1;
+}
+static void art_upload(device *d, id<MTLTexture> src, res *t) {   /* the smaller levels are made of the large one: the program's own are of sizes that now stand elsewhere */
+    static id<MTLRenderPipelineState> p; static int bad; if (bad) return;
+    if (!p) { NSError *e = nil; id<MTLLibrary> lib = [d->dev newLibraryWithSource:@"#include <metal_stdlib>\nusing namespace metal;"
+        "vertex float4 v(uint i [[vertex_id]]) { return float4((i & 1) * 4.0 - 1, 1 - (i >> 1) * 4.0, 0, 1); }"
+        "static float w(float x) { x = abs(x); return x < 1 ? (7 * x * x * x - 12 * x * x + 16.0 / 3) / 6 : x < 2 ? (-7.0 / 3 * x * x * x + 12 * x * x - 20 * x + 32.0 / 3) / 6 : 0; }"   /* Mitchell and Netravali's cubic */
+        "fragment float4 f(float4 q [[position]], texture2d<float> x [[texture(0)]], constant float &z [[buffer(0)]]) {"
+        " int2 n = int2(x.get_width(), x.get_height()); float2 p = q.xy / z - 0.5, b = floor(p); float4 s = 0; float t = 0; float4 lo = 1, hi = 0; float3 clo = 1, chi = 0;"
+        " for (int j = -1; j < 3; j++) for (int i = -1; i < 3; i++) { float2 o = b + float2(i, j); float4 c = x.read(uint2(clamp(int2(o), int2(0), n - 1))); float k = w(p.x - o.x) * w(p.y - o.y); float4 m = float4(c.rgb * c.a, c.a); s += k * m; t += k;"
+        "  if (all(abs(p - o) < 1.5)) { lo.a = min(lo.a, c.a); hi.a = max(hi.a, c.a); if (c.a > 0.1) { clo = min(clo, c.rgb); chi = max(chi, c.rgb); } } }"
+        " s /= t; float3 c = s.a > 0.004 ? s.rgb / s.a : float3(0); if (any(clo > chi)) { clo = chi = c; } float g = 2.4;"
+        " float a = hi.a > lo.a ? lo.a + (hi.a - lo.a) * saturate(((s.a - lo.a) / (hi.a - lo.a) - 0.5) * g + 0.5) : s.a;"
+        " float3 r = max(chi - clo, 1e-4), u = saturate((c - clo) / r); u = saturate((u - 0.5) * g + 0.5); return float4(clo + r * u, a); }" options:nil error:&e];
+        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new]; id<MTLFunction> v = [lib newFunctionWithName:@"v"], f = [lib newFunctionWithName:@"f"]; pd.vertexFunction = v; pd.fragmentFunction = f; pd.colorAttachments[0].pixelFormat = t->tex.pixelFormat;
+        if (lib) p = [d->dev newRenderPipelineStateWithDescriptor:pd error:&e]; [pd release]; [v release]; [f release]; [lib release]; if (!p) { bad = 1; fprintf(stderr, "d3d: enlarged drawings: %s\n", e.localizedDescription.UTF8String); return; } }
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor]; rp.colorAttachments[0].texture = t->tex; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    enc_end(d); cmd_begin(d); id<MTLRenderCommandEncoder> e = [d->cmd renderCommandEncoderWithDescriptor:rp]; float z = t->zoom;
+    [e setRenderPipelineState:p]; [e setFragmentTexture:src atIndex:0]; [e setFragmentBytes:&z length:4 atIndex:0]; [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3]; [e endEncoding];
+    if (t->levels > 1) { id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder]; [be generateMipmapsForTexture:t->tex]; [be endEncoding]; }
 }
 static void ms_drop(res *t) { [t->ms release]; t->ms = nil; t->samples = 0; t->ms_new = t->tex_new = t->st_new = 0; }   /* the commands that use it hold it */
 static res *surface_for(res *t, uint32_t level, uint32_t face) {
@@ -286,7 +325,7 @@ static void readback(device *d, res *t, uint32_t l, uint32_t face) {
     uint32_t w, h, dd; level_dims(t, l, &w, &h, &dd);
     if (t->fi->cv || t->fi->depth || (t->zoom && t->small)) return;
     ms_resolve(d, t); id<MTLTexture> from = t->tex, one = nil;
-    if (t->zoom) { from = one = plain_size(d, t); scale_copy(d, t->tex, 0, 0, (uint32_t[]){0, 0, w * t->zoom, h * t->zoom}, one, 0, 0, (uint32_t[]){0, 0, w, h}); }
+    if (t->zoom) { from = one = plain_size(d, t, w, h); scale_copy(d, t->tex, 0, 0, (uint32_t[]){0, 0, w * t->zoom, h * t->zoom}, one, 0, 0, (uint32_t[]){0, 0, w, h}); }
     id<MTLBuffer> b = [d->dev newBufferWithLength:pitch * rows * dd options:MTLResourceStorageModeShared];
     enc_end(d); cmd_begin(d);
     id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
@@ -324,17 +363,19 @@ static void upload_sub(device *d, res *t, uint32_t l, uint32_t face) {
     uint32_t i = face * t->levels + l, pitch, rows; level_pitch(t, l, &pitch, &rows);
     uint32_t w, h, dd; level_dims(t, l, &w, &h, &dd);
     if (!t->shadow[i] || t->fi->depth) return;
+    if (g_bbart && !t->art && !l && t->kind == K_TEX && t->fmt == 21 && !t->usage && !t->zoom && w >= 16 && h >= 16 && w <= 256 && h <= 256 && art_flat(t->shadow[i], pitch, w, h)) art_new(d, t);
+    if (t->art && l) return;
     uint32_t dpitch = t->fi->cv ? w * 4 : pitch;
     id<MTLBuffer> b = [d->dev newBufferWithLength:dpitch * rows * dd options:MTLResourceStorageModeShared];
     if (t->fi->cv) { for (uint32_t z = 0; z < dd; z++) for (uint32_t y = 0; y < rows; y++) convert_row(t->fi, t->shadow[i] + z * pitch * rows + y * pitch, (uint8_t *)b.contents + z * dpitch * rows + y * dpitch, w); }
     else memcpy(b.contents, t->shadow[i], pitch * rows * dd);
-    enc_end(d); cmd_begin(d); id<MTLTexture> one = t->zoom ? plain_size(d, t) : nil;
+    enc_end(d); cmd_begin(d); id<MTLTexture> one = t->zoom ? plain_size(d, t, w, h) : nil;
     id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
     [be copyFromBuffer:b sourceOffset:0 sourceBytesPerRow:dpitch sourceBytesPerImage:t->kind == K_VOL ? dpitch * rows : 0 sourceSize:MTLSizeMake(w, h, dd)
              toTexture:one ?: t->tex destinationSlice:face destinationLevel:l destinationOrigin:MTLOriginMake(0, 0, 0)];
-    if ((t->usage & 0x400) && l == 0 && t->levels > 1) [be generateMipmapsForTexture:t->tex];
+    if ((t->usage & 0x400) && l == 0 && t->levels > 1 && !t->art) [be generateMipmapsForTexture:t->tex];
     [be endEncoding];
-    [b release]; if (one) { scale_copy(d, one, 0, 0, (uint32_t[]){0, 0, w, h}, t->tex, 0, 0, (uint32_t[]){0, 0, w * t->zoom, h * t->zoom}); [one release]; }
+    [b release]; if (t->art) { art_upload(d, one, t); [one release]; } else if (one) { scale_copy(d, one, 0, 0, (uint32_t[]){0, 0, w, h}, t->tex, 0, 0, (uint32_t[]){0, 0, w * t->zoom, h * t->zoom}); [one release]; }
     t->ms_new = 0; t->tex_new = t->ms != nil;
 }
 
@@ -639,7 +680,7 @@ COM(IDirect3DDevice9, Reset, 2) {
 
 /* ---------------- resource creation ---------------- */
 static uint32_t out_obj(gp pp, res *r) { if (!r) return D3DERR_INVALIDCALL; PUTOBJ(pp, r->obj); return D3D_OK; }
-COM(IDirect3DDevice9, CreateTexture, 9) { @autoreleasepool { DEV; TR("d3d: CreateTexture %ux%u lv %u usage %#x fmt %#x pool %u\n", a[1], a[2], a[3], a[4], a[5], a[6]); uint32_t zoom = 0, aa = aa_target(d, K_TEX, a[1], a[2], a[3], a[4], a[5], &zoom); g_zoom = zoom; res *t = tex_create(d, K_TEX, a[1], a[2], 1, a[3], a[4], a[5], a[6]); g_zoom = 0; if (t && aa) { ms_create(d, t, aa, zoom); t->forced = t->ms != nil; if (zoom) { MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:t->fi->mtl width:t->w height:t->h mipmapped:NO]; td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget; td.storageMode = MTLStorageModePrivate; t->small = [d->dev newTextureWithDescriptor:td]; } } return out_obj(a[7], t); } }
+COM(IDirect3DDevice9, CreateTexture, 9) { @autoreleasepool { DEV; TR("d3d: CreateTexture %ux%u lv %u usage %#x fmt %#x pool %u\n", a[1], a[2], a[3], a[4], a[5], a[6]); uint32_t zoom = 0, aa = aa_target(d, K_TEX, a[1], a[2], a[3], a[4], a[5], &zoom), art = aa ? 0 : art_zoom(a[1], a[2], a[4], a[5]); g_zoom = art ?: zoom; res *t = tex_create(d, K_TEX, a[1], a[2], 1, a[3], a[4], a[5], a[6]); g_zoom = 0; if (t && art) t->art = 1; if (t && aa) { ms_create(d, t, aa, zoom); t->forced = t->ms != nil; if (zoom) { MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:t->fi->mtl width:t->w height:t->h mipmapped:NO]; td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget; td.storageMode = MTLStorageModePrivate; t->small = [d->dev newTextureWithDescriptor:td]; } } return out_obj(a[7], t); } }
 COM(IDirect3DDevice9, CreateVolumeTexture, 10) { @autoreleasepool { DEV; return out_obj(a[8], tex_create(d, K_VOL, a[1], a[2], a[3], a[4], a[5], a[6], a[7])); } }
 COM(IDirect3DDevice9, CreateCubeTexture, 8) { @autoreleasepool { DEV; return out_obj(a[6], tex_create(d, K_CUBE, a[1], a[1], 1, a[2], a[3], a[4], a[5])); } }
 COM(IDirect3DDevice9, CreateRenderTarget, 9) { @autoreleasepool { DEV; return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 1, a[4], 0)); } }
