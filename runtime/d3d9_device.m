@@ -111,6 +111,7 @@ float f_of(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 uint32_t u_of(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 
 /* ---------------- command stream ---------------- */
+static _Atomic uint64_t g_gpu_us;   /* what the GPU spent on finished command buffers since the last line of the log */
 void cmd_begin(device *d) {
     if (d->cmd) return;
     d->cmd = [[d->q commandBuffer] retain];
@@ -118,6 +119,7 @@ void cmd_begin(device *d) {
     uint64_t id_ = d->submit; device *dd = d;
     [d->cmd addCompletedHandler:^(id<MTLCommandBuffer> cb) {
         if (cb.status == MTLCommandBufferStatusError) fprintf(stderr, "d3d: command buffer failed: %s\n", cb.error.localizedDescription.UTF8String);
+        { double t = cb.GPUEndTime - cb.GPUStartTime; if (t > 0 && t < 1) atomic_fetch_add(&g_gpu_us, (uint64_t)(t * 1e6)); }
         atomic_store(&dd->done, id_);
     }];
 }
@@ -145,19 +147,20 @@ static void level_pitch(res *t, uint32_t l, uint32_t *pitch, uint32_t *rows) {
     if (t->fi->block == 4) { *pitch = ((w + 3) / 4) * t->fi->bpp; *rows = (h + 3) / 4; }
     else { *pitch = w * t->fi->bpp; *rows = h; }
 }
+static uint32_t g_zoom;   /* for the texture being made */
 static res *tex_create(device *d, int kind, uint32_t w, uint32_t h, uint32_t dep, uint32_t levels, uint32_t usage, uint32_t fmt, uint32_t pool) {
     const fmtinfo *fi = fmt_of(fmt);
     if (!fi) { fprintf(stderr, "d3d: texture format %#x not supported\n", fmt); return 0; }
     if (!w) w = 1; if (!h) h = 1; if (!dep) dep = 1;
     res *t = res_new(kind);
-    t->fmt = fmt; t->usage = usage; t->pool = pool; t->w = w; t->h = h; t->d = dep; t->fi = fi;
+    t->fmt = fmt; t->usage = usage; t->pool = pool; t->w = w; t->h = h; t->d = dep; t->fi = fi; t->zoom = g_zoom;
     uint32_t maxl = mipcount(w, h, kind == K_VOL ? dep : 1);
     t->levels = levels == 0 || levels > maxl ? maxl : levels;
     if (usage & 0x400) t->levels = maxl;           /* D3DUSAGE_AUTOGENMIPMAP */
     t->faces = kind == K_CUBE ? 6 : 1;
     MTLTextureDescriptor *td = [MTLTextureDescriptor new];
     td.textureType = kind == K_CUBE ? MTLTextureTypeCube : kind == K_VOL ? MTLTextureType3D : MTLTextureType2D;
-    td.pixelFormat = fi->mtl; td.width = w; td.height = h; td.depth = kind == K_VOL ? dep : 1; td.mipmapLevelCount = t->levels;
+    td.pixelFormat = fi->mtl; td.width = w * (t->zoom ?: 1); td.height = h * (t->zoom ?: 1); td.depth = kind == K_VOL ? dep : 1; td.mipmapLevelCount = t->levels;
     td.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
     if ((usage & 3) || fi->depth) td.usage |= MTLTextureUsageRenderTarget;
     td.storageMode = MTLStorageModePrivate;
@@ -198,10 +201,10 @@ static void ms_attach(MTLRenderPassDescriptor *rp, res *t, id<MTLTexture> tx, MT
         if (t->fi->stencil) { rp.stencilAttachment.texture = tx; rp.stencilAttachment.loadAction = la; rp.stencilAttachment.storeAction = sa; }
     } else { rp.colorAttachments[0].texture = tx; rp.colorAttachments[0].loadAction = la; rp.colorAttachments[0].storeAction = sa; rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1); }
 }
-static void ms_create(device *d, res *t, uint32_t type) {
+static void ms_create(device *d, res *t, uint32_t type, uint32_t zoom) {
     uint32_t n = d9_samples(d->dev, t->fmt, type); if (n < 2) return;
     MTLTextureDescriptor *td = [MTLTextureDescriptor new];
-    td.textureType = MTLTextureType2DMultisample; td.sampleCount = n; td.pixelFormat = t->fi->mtl; td.width = t->w; td.height = t->h;
+    td.textureType = MTLTextureType2DMultisample; td.sampleCount = n; td.pixelFormat = t->fi->mtl; td.width = t->w * (zoom ?: 1); td.height = t->h * (zoom ?: 1);
     td.usage = MTLTextureUsageRenderTarget; td.storageMode = MTLStorageModePrivate;
     t->ms = [d->dev newTextureWithDescriptor:td]; [td release];
     if (!t->ms) { fprintf(stderr, "d3d: no %ux antialiased %ux%u fmt %#x\n", n, t->w, t->h, t->fmt); return; }
@@ -218,6 +221,17 @@ void ms_resolve(device *d, res *t) {
     enc_end(d); cmd_begin(d); [[d->cmd renderCommandEncoderWithDescriptor:rp] endEncoding];
     t->ms_new = 0;
 }
+/* PE2_AA_TARGETS=<format>:<samples>[:<times larger>]: square render target textures of this D3DFORMAT are antialiased although the program
+   asked for none, as a graphics driver's own setting would do. For shadow maps kept as colours (Battle vs. Chess): each
+   point is all shadow or none, and the edge of a moving piece jumps from point to point. Larger, for casters a point or
+   two wide (a sword); the program goes on with the size it asked for. */
+static uint32_t aa_target(device *d, uint32_t kind, uint32_t w, uint32_t h, uint32_t levels, uint32_t usage, uint32_t fmt, uint32_t *zoom) {
+    static uint32_t f = 0, n = 0, z = 1; static int once; if (!once) { once = 1; const char *e = getenv("PE2_AA_TARGETS"); if (e && sscanf(e, "%u:%u:%u", &f, &n, &z) < 2) n = 0; if (!z) z = 1; }
+    if (!n || kind != K_TEX || fmt != f || !(usage & 1) || w != h || w < 256 || levels != 1) return 0;
+    while (n > 1 && d9_samples(d->dev, fmt, n) != n) n /= 2;
+    *zoom = n > 1 && z > 1 && w * z <= 8192 ? z : 0;
+    return n > 1 ? n : 0;
+}
 static void ms_drop(res *t) { [t->ms release]; t->ms = nil; t->samples = 0; t->ms_new = t->tex_new = t->st_new = 0; }   /* the commands that use it hold it */
 static res *surface_for(res *t, uint32_t level, uint32_t face) {
     uint32_t i = face * t->levels + level;
@@ -233,14 +247,14 @@ static res *surface_for(res *t, uint32_t level, uint32_t face) {
 static res *surf_create(device *d, uint32_t w, uint32_t h, uint32_t fmt, uint32_t usage, uint32_t mstype) {
     res *t = tex_create(d, K_TEX, w, h, 1, 1, usage, fmt, 0);
     if (!t) return 0;
-    if (mstype) ms_create(d, t, mstype);
+    if (mstype) ms_create(d, t, mstype, 0);
     res *s = surface_for(t, 0, 0); s->ref = 1;
     return s;
 }
 static void readback(device *d, res *t, uint32_t l, uint32_t face) {
     uint32_t i = face * t->levels + l, pitch, rows; level_pitch(t, l, &pitch, &rows);
     uint32_t w, h, dd; level_dims(t, l, &w, &h, &dd);
-    if (t->fi->cv || t->fi->depth) return;
+    if (t->fi->cv || t->fi->depth || t->zoom) return;
     ms_resolve(d, t);
     id<MTLBuffer> b = [d->dev newBufferWithLength:pitch * rows * dd options:MTLResourceStorageModeShared];
     enc_end(d); cmd_begin(d);
@@ -561,7 +575,7 @@ static uint32_t present(device *d, const int32_t *src, const int32_t *dst) {
         double now = CACurrentMediaTime();
         if (!g_t0) g_t0 = now;
         static double last, longest; static int late; if (last) { double t = now - last; if (t > longest) longest = t; late += t > .025; } last = now;   /* late: a 60 Hz screen showed the frame before it twice */
-        if (now - g_t0 >= 5.0) { fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, longest frame %.0f ms, %d late\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), longest * 1000, late); longest = 0; late = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
+        if (now - g_t0 >= 5.0) { fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, longest frame %.0f ms, %d late, GPU %.1f ms a frame\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), longest * 1000, late, atomic_exchange(&g_gpu_us, 0) / 1000.0 / (g_frames ? g_frames : 1)); longest = 0; late = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
         extern void pe2_pump_events(void); extern void pe2_autoclick_frame(uint64_t);
         pe2_autoclick_frame(g_total_frames);
         pe2_pump_events();
@@ -590,7 +604,7 @@ COM(IDirect3DDevice9, Reset, 2) {
 
 /* ---------------- resource creation ---------------- */
 static uint32_t out_obj(gp pp, res *r) { if (!r) return D3DERR_INVALIDCALL; PUTOBJ(pp, r->obj); return D3D_OK; }
-COM(IDirect3DDevice9, CreateTexture, 9) { @autoreleasepool { DEV; TR("d3d: CreateTexture %ux%u lv %u usage %#x fmt %#x pool %u\n", a[1], a[2], a[3], a[4], a[5], a[6]); return out_obj(a[7], tex_create(d, K_TEX, a[1], a[2], 1, a[3], a[4], a[5], a[6])); } }
+COM(IDirect3DDevice9, CreateTexture, 9) { @autoreleasepool { DEV; TR("d3d: CreateTexture %ux%u lv %u usage %#x fmt %#x pool %u\n", a[1], a[2], a[3], a[4], a[5], a[6]); uint32_t zoom = 0, aa = aa_target(d, K_TEX, a[1], a[2], a[3], a[4], a[5], &zoom); g_zoom = zoom; res *t = tex_create(d, K_TEX, a[1], a[2], 1, a[3], a[4], a[5], a[6]); g_zoom = 0; if (t && aa) { ms_create(d, t, aa, zoom); t->forced = t->ms != nil; if (zoom) { MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:t->fi->mtl width:t->w height:t->h mipmapped:NO]; td.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget; td.storageMode = MTLStorageModePrivate; t->small = [d->dev newTextureWithDescriptor:td]; } } return out_obj(a[7], t); } }
 COM(IDirect3DDevice9, CreateVolumeTexture, 10) { @autoreleasepool { DEV; return out_obj(a[8], tex_create(d, K_VOL, a[1], a[2], a[3], a[4], a[5], a[6], a[7])); } }
 COM(IDirect3DDevice9, CreateCubeTexture, 8) { @autoreleasepool { DEV; return out_obj(a[6], tex_create(d, K_CUBE, a[1], a[1], 1, a[2], a[3], a[4], a[5])); } }
 COM(IDirect3DDevice9, CreateRenderTarget, 9) { @autoreleasepool { DEV; return out_obj(a[7], surf_create(d, a[1], a[2], a[3], 1, a[4])); } }
@@ -714,6 +728,7 @@ static void blit_copy(device *d, res *src, const int32_t *sr, res *dst, const in
     if (st->fi->mtl != dt->fi->mtl) { static int warned2; if (!warned2++) fprintf(stderr, "d3d: copy between formats %#x -> %#x skipped\n", st->fmt, dt->fmt); return; }
     if (sx + w > src->w) w = src->w - sx; if (sy + h > src->h) h = src->h - sy;
     if (dx + w > dst->w) w = dst->w - dx; if (dy + h > dst->h) h = dst->h - dy;
+    if (st->zoom || dt->zoom) { static int warned3; if (!warned3++) fprintf(stderr, "d3d: copy of an enlarged target skipped\n"); return; }
     ms_resolve(d, st); if (dt->ms_new && (dx || dy || w < dst->w || h < dst->h)) ms_resolve(d, dt);   /* a part of dt stays */
     enc_end(d); cmd_begin(d);
     id<MTLBlitCommandEncoder> be = [d->cmd blitCommandEncoder];
@@ -777,20 +792,30 @@ void begin_pass(device *d) {
     /* antialiased when every target and the depth buffer have the same samples and none was last written as a plain
        picture (a copy into it), unless this pass clears it; else all are drawn to as plain pictures */
     uint32_t n = d->rt[0]->parent->samples; int ms = n > 1;
+    /* made antialiased by PE2_AA_TARGETS: samples for a picture begun with a clear (the shadow map), none for one drawn over
+       the whole target (its blur), where they would cost four times the memory traffic for the same result */
+    if (d->rt[0]->parent->forced && !(d->clear_flags & 1) && !d->rt[0]->parent->ms_live) ms = 0;
+    /* a target antialiased by PE2_AA_TARGETS with the program's plain depth buffer: that gets samples too */
+    if (ms && d->rt[0]->parent->sub_obj[0] && (d->rt[0]->parent->usage & 1) && d->rt[0]->parent->forced && ds && !ds->parent->ms) { ms_create(d, ds->parent, n, d->rt[0]->parent->zoom); ds->parent->tex_new = ds->parent->ms != nil; }
     for (int i = 0; i < 4 && ms; i++) if (d->rt[i]) ms = d->rt[i]->parent->samples == n && (!d->rt[i]->parent->tex_new || (d->clear_flags & 1));
     int dsall = ds && (d->clear_flags & 2) && (!ds->fi->stencil || (d->clear_flags & 4));
     if (ds && ms) ms = ds->parent->samples == n && (!ds->parent->tex_new || dsall || ((d->clear_flags & 2) && !ds->parent->st_new));
-    d->pass_samples = ms ? n : 1;
+    d->pass_samples = ms ? n : 1; d->pass_zoom = d->rt[0]->parent->zoom && (ms || !d->rt[0]->parent->small) ? d->rt[0]->parent->zoom : 1;
     if (!ms) { for (int i = 0; i < 4; i++) if (d->rt[i] && !(d->clear_flags & 1)) ms_resolve(d, d->rt[i]->parent); if (ds && !dsall) ms_resolve(d, ds->parent); }
+    if (d->rt[0]->parent->forced) d->rt[0]->parent->ms_live = ms;
     #define DRAWN(t) do { (t)->ms_new = ms; (t)->tex_new = !ms && (t)->ms; } while (0)
     cmd_begin(d);
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     for (int i = 0; i < 4; i++) {
         res *s = d->rt[i]; if (!s) continue;
         DRAWN(s->parent);
-        rp.colorAttachments[i].texture = ms ? s->parent->ms : s->parent->tex; rp.colorAttachments[i].level = s->level; rp.colorAttachments[i].slice = s->face;
+        int fresh = !ms && s->parent->small && !s->parent->small_new; s->parent->small_new = !ms && s->parent->small;
+        if (d->clear_flags & 1) memcpy(s->parent->bare, d->clear_color, 16);
+        rp.colorAttachments[i].texture = ms ? s->parent->ms : s->parent->small_new ? s->parent->small : s->parent->tex; rp.colorAttachments[i].level = s->level; rp.colorAttachments[i].slice = s->face;
         rp.colorAttachments[i].storeAction = MTLStoreActionStore;
+        if (ms && s->parent->forced) { rp.colorAttachments[i].storeAction = MTLStoreActionStoreAndMultisampleResolve; rp.colorAttachments[i].resolveTexture = s->parent->tex; s->parent->ms_new = 0; }   /* it is read next: averaged as it is stored */
         if (d->clear_flags & 1) { rp.colorAttachments[i].loadAction = MTLLoadActionClear; rp.colorAttachments[i].clearColor = MTLClearColorMake(d->clear_color[0], d->clear_color[1], d->clear_color[2], d->clear_color[3]); }
+        else if (fresh) { rp.colorAttachments[i].loadAction = MTLLoadActionClear; rp.colorAttachments[i].clearColor = MTLClearColorMake(s->parent->bare[0], s->parent->bare[1], s->parent->bare[2], s->parent->bare[3]); }
         else rp.colorAttachments[i].loadAction = MTLLoadActionLoad;
         s->parent->gpu_dirty = 1;
     }

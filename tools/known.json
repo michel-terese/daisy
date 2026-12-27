@@ -1,5 +1,6 @@
 {
-  "_": "Start-up settings a known program needs (a renderer other than OpenGL, or the settings its own launcher would pass): exe name (lower case) -> arguments, comma separated.",
+  "_": "Start-up settings a known program needs (a renderer other than OpenGL, or the settings its own launcher would pass): exe name (lower case) -> arguments, comma separated. \"env\": exe name -> variables of the runtime a known 32-bit program starts with (Battle vs. Chess: its shadow maps, D3DFORMAT 36, with 4 samples and twice as large).",
+  "env": { "battlevschess.exe": { "PE2_AA_TARGETS": "36:4:2" } },
   "scummvm.exe": "--gfx-mode=surfacesdl",
   "openttd.exe": "-v,win32",
   "supertux2.exe": "--renderer,sdl",

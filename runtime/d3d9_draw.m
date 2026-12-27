@@ -471,6 +471,7 @@ uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint
     k.blend[8] = (rs[168] & 0xf) | (rs[190] & 0xf) << 4 | (rs[191] & 0xf) << 8 | (rs[192] & 0xf) << 12;
     k.blend[9] = points;
     @autoreleasepool {
+        for (int i = 0; i < 20; i++) { res *t = R(s->tex[i]); if (t && t->forced) { t->ms_live = 0; if (t->ms_new) ms_resolve(d, t); } }   /* an antialiased target read as a texture */
         begin_pass(d); k.samples = d->pass_samples; if (dsr && k.samples == 1 && dsr->parent->ms && s->rs[52]) dsr->parent->st_new = 1;
         id<MTLRenderPipelineState> p = pipeline(d, &k, el, nel, vs, ps);
         if (trd) fprintf(stderr, "d3d: draw prim %u count %u fvf %#x vs %u ps %u pipeline %s rt %ux%u\n", prim, count, s->fvf, k.vs, k.ps, p ? "ok" : "NONE", d->rt[0] ? d->rt[0]->w : 0, d->rt[0] ? d->rt[0]->h : 0);
@@ -494,7 +495,7 @@ uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint
         if (vx >= rtw) vx = 0; if (vy >= rth) vy = 0;
         if (vx + vw > rtw) vw = rtw - vx; if (vy + vh > rth) vh = rth - vy;
         if (!vw || !vh) return D3D_OK;
-        [e setViewport:(MTLViewport){vx, vy, vw, vh, s->vpz[0], s->vpz[1]}];
+        [e setViewport:(MTLViewport){vx * d->pass_zoom, vy * d->pass_zoom, vw * d->pass_zoom, vh * d->pass_zoom, s->vpz[0], s->vpz[1]}];
         MTLScissorRect sc = {0, 0, rtw, rth};
         if (rs[174]) {
             int32_t x0 = s->scissor[0] < 0 ? 0 : s->scissor[0], y0 = s->scissor[1] < 0 ? 0 : s->scissor[1];
@@ -502,6 +503,7 @@ uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint
             if (x1 <= x0 || y1 <= y0) return D3D_OK;
             sc = (MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)};
         }
+        sc.x *= d->pass_zoom; sc.y *= d->pass_zoom; sc.width *= d->pass_zoom; sc.height *= d->pass_zoom;
         [e setScissorRect:sc];
         /* driver constants */
         drv_t dv; memset(&dv, 0, sizeof dv);
@@ -564,7 +566,7 @@ uint32_t draw_common(device *d, uint32_t prim, uint32_t count, int indexed, uint
             if (!ps) kind = k.ff.st[i].samp_kind ? k.ff.st[i].samp_kind : 2;
             int tk = t ? (t->kind == K_CUBE ? 3 : t->kind == K_VOL ? 4 : 2) : 0;
             id<MTLTexture> tx;
-            if (t && tk == kind) tx = t->fi->depth ? t->tex : t->view;
+            if (t && tk == kind) tx = t->fi->depth ? t->tex : t->small_new ? t->small : t->view;
             else tx = (k.pk.depth_mask >> i & 1) ? g_dummy[1] : !ps && !t && kind == 2 ? g_white : g_dummy[kind];
             if (!(t && tk == kind) && drawlog >= 0 && pe2_frame_no() == (uint64_t)drawlog)
                 fprintf(stderr, "texmiss: ps %u(%d.%d) s%d wants kind %d, bound %s kind %d fmt %#x\n", ps ? ps->sh_id : 0, ps ? ps->info.major : 0, ps ? ps->info.minor : 0, i, kind, t ? "tex" : "nothing", tk, t ? t->fmt : 0);

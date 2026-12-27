@@ -28,7 +28,12 @@ struct res {
        made of them, which is what anything else reads. ms_new: ms has drawing that tex lacks (ms_resolve brings it over);
        tex_new: tex was written by a copy or drawn to by itself, and ms is stale until it is cleared; st_new: so is its
        stencil, which programs often leave out of a clear although they never use it. */
-    id<MTLTexture> ms; uint32_t samples; uint8_t ms_new, tex_new, st_new;
+    id<MTLTexture> ms; uint32_t samples; uint8_t ms_new, tex_new, st_new, forced, ms_live;
+    uint32_t zoom;   /* 0, or how many times larger tex and ms are than the program was told (PE2_AA_TARGETS) */
+    /* beside an enlarged target, one of the size the program asked for: what is drawn over the whole of the target (the blur
+       of a shadow map) goes there, a quarter of the points or less. small_new: it holds the last picture, not tex. */
+    id<MTLTexture> small; uint8_t small_new;
+    float bare[4];   /* what the target was last cleared to: small starts as that, for a blur leaves the edge alone and the edge is what lies outside the light */
     uint32_t *sub_obj;
     uint8_t **shadow; uint32_t *pitch, *slice;
     uint8_t gpu_dirty;
@@ -87,7 +92,7 @@ typedef struct {
     float light[32][26]; uint8_t light_set[32], light_on[32];   /* D3DLIGHT9s as the program gave them (not part of the state blocks here) */
     uint32_t pp[14]; gp hwnd;
     res *bb, *ds_auto, *rt[4], *ds;
-    uint32_t pass_samples;   /* of the open pass; 1: not antialiased */
+    uint32_t pass_zoom, pass_samples;   /* of the open pass; 1: not antialiased */
     float clear_color[4]; float clear_z; uint32_t clear_stencil; int clear_flags;
     int in_scene;
     NSMutableDictionary *libs, *pipes, *dss, *samplers, *fvfdecls;

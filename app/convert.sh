@@ -1057,6 +1057,12 @@ fi
 /usr/libexec/PlistBuddy -c "Add :LSAppNapIsDisabled bool true" "$t.app/Contents/Info.plist" >/dev/null 2>&1
 # a 32-bit program's start-up arguments (a 64-bit one has them built in): the app's environment carries them
 [ "$bits" = 32 ] && [ -n "$known" ] && /usr/libexec/PlistBuddy -c "Add :LSEnvironment dict" -c "Add :LSEnvironment:W64_ARGS string $known" "$t.app/Contents/Info.plist" >/dev/null 2>&1
+# and the variables a known one starts with (known.json "env")
+[ "$bits" = 32 ] && "$PY" -I -B -c 'import json,ntpath,sys
+for k, v in json.load(open(sys.argv[1]))["env"].get(ntpath.basename(sys.argv[2]).lower(), {}).items(): print(k, v)' "$K/kit/tools/known.json" "$(basename "$exe")" 2>/dev/null | while read -r k v; do
+    /usr/libexec/PlistBuddy -c "Add :LSEnvironment dict" "$t.app/Contents/Info.plist" >/dev/null 2>&1
+    /usr/libexec/PlistBuddy -c "Add :LSEnvironment:$k string $v" "$t.app/Contents/Info.plist" >/dev/null 2>&1
+done
 # plain http:// is allowed, as it is on Windows and on the Macs these old apps came from (App Transport Security
 # refused TrackMania's master server, http://nations.trackmaniaforever.com, so the game said it was not online)
 /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$t.app/Contents/Info.plist" >/dev/null 2>&1

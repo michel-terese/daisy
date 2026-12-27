@@ -55,6 +55,27 @@ int main(int argc, char **argv) { @autoreleasepool {
     uint64_t bb, tex, ts, ds; DEV("GetRenderTarget", 0, PV(&bb)); DEV("GetDepthStencilSurface", PV(&ds)); DEV("CreateOffscreenPlainSurface", N, N, 21, 2, PV(&sys), 0);
     DEV("CreateTexture", N, N, 1, 1, 21, 0, PV(&tex), 0); CALL("D3DTexture", "GetSurfaceLevel", tex, 0, PV(&ts)); states();
     int aa = want && !off;
+    if (argc > 1 && (!strcmp(argv[1], "target") || !strcmp(argv[1], "plain"))) {   /* PE2_AA_TARGETS=36:4, or not set: a shadow map the program asked no samples for, with its plain depth buffer */
+        int on = argv[1][0] == 't'; uint64_t t5, s5, d5; DEV("CreateTexture", 512, 512, 1, 1, 36, 0, PV(&t5), 0); CALL("D3DTexture", "GetSurfaceLevel", t5, 0, PV(&s5)); DEV("CreateDepthStencilSurface", 512, 512, 80, 0, 0, 1, PV(&d5), 0);
+        for (int round = 0; round < 2; round++) {   /* the second time as the next frame: drawn again after it was read */
+            DEV("SetRenderTarget", 0, s5); DEV("SetDepthStencilSurface", d5); states(); clear(3, 0); tri(0xffffffff, .5, 10); tri(0xff808080, .8, 25);
+            DEV("SetRenderTarget", 0, ts); DEV("SetDepthStencilSurface", 0); clear(1, 0xff0000); DEV("SetTexture", 0, t5); struct { float x, y, z, w; uint32_t c; float u, v; } q5[4] = {{-.5, -.5, 0, 1, ~0u, 0, 0}, {N - .5, -.5, 0, 1, ~0u, .25, 0}, {-.5, N - .5, 0, 1, ~0u, 0, .25}, {N - .5, N - .5, 0, 1, ~0u, .25, .25}};
+            DEV("SetFVF", 0x144); DEV("DrawPrimitiveUP", 5, 2, PV(q5), 28); DEV("SetTexture", 0, 0); grab(ts); int n = 0; for (int i = 0; i < N * N; i++) n += px[i] != 0 && px[i] != 0xffffff && px[i] != 0x808080;
+            check(on ? "a shadow map is smoothed on request" : "and not without it", on ? n > 100 : n == 0, n); check("what is nearer hides what is behind in it", px[100 * N + 40] == 0xffffff && px[116 * N + 80] == 0x808080, px[100 * N + 40]);
+        }
+        /* drawn over without a clear, as a blur is: the last picture is what is read, and the next frame's map after it */
+        DEV("SetRenderTarget", 0, s5); states(); struct { float x, y, z, w; uint32_t c; } o5[4] = {{0, 0, 0, 1, 0xff00ff00}, {512, 0, 0, 1, 0xff00ff00}, {0, 512, 0, 1, 0xff00ff00}, {512, 512, 0, 1, 0xff00ff00}}; DEV("DrawPrimitiveUP", 5, 2, PV(o5), 20);
+        #define SHOW() do { DEV("SetRenderTarget", 0, ts); DEV("SetDepthStencilSurface", 0); clear(1, 0xff0000); DEV("SetTexture", 0, t5); DEV("SetFVF", 0x144); DEV("DrawPrimitiveUP", 5, 2, PV(q6), 28); DEV("SetTexture", 0, 0); grab(ts); } while (0)
+        struct { float x, y, z, w; uint32_t c; float u, v; } q6[4] = {{-.5, -.5, 0, 1, ~0u, 0, 0}, {N - .5, -.5, 0, 1, ~0u, .25, 0}, {-.5, N - .5, 0, 1, ~0u, 0, .25}, {N - .5, N - .5, 0, 1, ~0u, .25, .25}};
+        SHOW(); check("a picture drawn over a shadow map is what is read", px[64 * N + 64] == 0x00ff00 && !mixed(0x00ff00, 0x00ff00), px[64 * N + 64]);
+        DEV("SetRenderTarget", 0, s5); DEV("SetDepthStencilSurface", d5); states(); clear(3, 0); tri(0xffffffff, .5, 10); SHOW(); check("then the next frame's map", px[100 * N + 30] == 0xffffff && px[2] == 0, px[100 * N + 30]);
+        /* a blur that leaves the edge of the map alone: there it is as the map was cleared, which is what lies outside the light */
+        uint64_t t6, s6; DEV("CreateTexture", 512, 512, 1, 1, 36, 0, PV(&t6), 0); CALL("D3DTexture", "GetSurfaceLevel", t6, 0, PV(&s6)); struct { float x, y, z, w; uint32_t c; } i5[4] = {{8, 8, 0, 1, 0xff00ff00}, {504, 8, 0, 1, 0xff00ff00}, {8, 504, 0, 1, 0xff00ff00}, {504, 504, 0, 1, 0xff00ff00}};
+        DEV("SetRenderTarget", 0, s5); DEV("SetDepthStencilSurface", d5); states(); clear(3, 0x0000ff); tri(0xffffffff, .5, 10); DEV("SetRenderTarget", 0, s6); DEV("SetDepthStencilSurface", 0); DEV("DrawPrimitiveUP", 5, 2, PV(i5), 20);
+        DEV("SetRenderTarget", 0, s5); states(); DEV("DrawPrimitiveUP", 5, 2, PV(i5), 20); SHOW(); check("the edge a blur leaves alone is as it was cleared", px[2 * N + 2] == 0x0000ff && px[64 * N + 64] == 0x00ff00, px[2 * N + 2]);
+        uint64_t was = t5; t5 = t6; SHOW(); t5 = was; check("in a target never cleared it is empty", px[2 * N + 2] == 0 && px[64 * N + 64] == 0x00ff00, px[2 * N + 2]);
+        printf("msaa: %d checks, %d failed\n", checks, failed); return failed != 0;
+    }
     clear(3, 0x0000ff); tri(0xffff0000, .5, 10); grab(bb); int m = mixed(0x0000ff, 0xff0000); check(aa ? "a slanted edge is smoothed" : "a slanted edge has two colours only", aa ? m > 100 : m == 0, m);
     printf("picture %016llx\n", hash()); if (!aa) { DEV("Present", 0, 0, 0, 0); printf("msaa: %d checks, %d failed\n", checks, failed); return failed != 0; }
     uint32_t desc[8]; CALL("D3DSurface", "GetDesc", bb, PV(desc)); check("the surface says it has 4 samples", desc[4] == 4, desc[4]);

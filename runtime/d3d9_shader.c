@@ -670,6 +670,31 @@ static char *gen_vs(prog *p, const shader_key *key, const vlink *pslink) {
 }
 
 /* ---------- pixel shader ---------- */
+/* Battle vs. Chess blurs its shadow map (a variance map: r = is there a caster, gb = its depth and the depth squared) with
+   four points, once across and once down, which leaves steps in the shadows and makes them flicker. In place of that
+   shader, 24 points under a smooth curve, twice as wide, over the map PE2_AA_TARGETS=36:4:2 (tools/known.json) makes
+   antialiased and larger. A point of that map covered in part holds that part of the depths: with d the depth and c the
+   part, g = c d, b = c d d; the shader finds c from both, so that a thin caster weighs what it covers.
+   A shader is known by the hash of its code, the one in its name (d3d9_draw.m shader_function). */
+#define CHESS_BLUR 0xac3b25e3a7116f54ull
+static uint64_t code_hash(const prog *p) { const uint8_t *b = (const void *)p->tok; uint64_t h = 0xcbf29ce484222325ull; for (size_t n = p->ntok * 4; n--;) { h ^= *b++; h *= 0x100000001b3ull; } return h; }
+static const char CHESS_BLUR_BODY[] =
+    "    {\n"
+    "        constexpr sampler smooth_(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+    "        bool raw = abs(v3.x - v0.x) > abs(v3.y - v0.y); float2 step_ = (v3.xy - v0.xy) / 3.0 * 2.0, mid = (v0.xy + v3.xy) * 0.5; float2 size = float2(s0.get_width(), s0.get_height());\n"
+    "        float mask = 0.0, all = 0.0, got = 0.0; float2 mom = 0.0;\n"
+    "        for (int i = 0; i < 24; i++) {\n"
+    "            float t = (float(i) + 0.5) / 24.0 * 2.0 - 1.0, w = 0.5 + 0.5 * cos(t * 3.14159265);\n"
+    "            float2 uv = mid + step_ * (t * 3.0);\n"
+    "            float4 a = raw ? s0.sample(smooth_, uv) : s0.read(uint2(clamp(uv * size, float2(0.0), size - 1.0)));\n"
+    "            mask += a.r * w; all += w;\n"
+    "            if (raw) {   /* the map as drawn: a point covered in part holds that part of the depths; from both the part is found */\n"
+    "                float k = a.b / max(a.g, 1e-6) + 2.0, u = (k - sqrt(max(k * k - 4.0, 0.0))) * 0.5, c = a.r > 0.0 ? clamp(a.g / max(u, 1e-6), a.r, 1.0) : 0.0;\n"
+    "                mom += a.gb * w; got += c * w;\n"
+    "            } else { mom += a.gb * (a.r * w); got += a.r * w; }\n"
+    "        }\n"
+    "        oC0 = float4(mask / all, got > 0.0 ? mom / got : float2(0.0), 0.0);\n"
+    "    }\n";
 static char *gen_ps(prog *p, const shader_key *key) {
     sb b = {0}; gen g = {p, &b, key, 0, ""};
     sbf(&b, "%s", PRELUDE);
@@ -714,7 +739,8 @@ static char *gen_ps(prog *p, const shader_key *key) {
     }
     for (int i = 0; i < 4; i++) sbf(&b, "    float4 oC%d = float4(0.0);\n", i);
     sbf(&b, "    float oDepth = in.pos.z; (void)oDepth;\n");
-    emit_body(&g, 0, p->nins, 0);
+    if (code_hash(p) == CHESS_BLUR && !(key->depth_mask & 1)) sbf(&b, "%s", CHESS_BLUR_BODY);
+    else emit_body(&g, 0, p->nins, 0);
     if (p->major < 2) sbf(&b, "    oC0 = r0;\n");
     /* fixed-function tail: fog (ps < 3.0), alpha test, sRGB write */
     if (p->major < 3) {
