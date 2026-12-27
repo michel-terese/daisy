@@ -24,7 +24,7 @@ struct obj { void **vt; int ref, kind; const char *iface, *also; obj *res; void 
     /* layout */ struct { char sem[32]; uint32_t idx, fmt, slot, off, cls, step; } el[32]; int nel;
     /* state */ uint32_t st[72]; id<MTLDepthStencilState> dss; id<MTLSamplerState> ss;
     /* query */ uint32_t qtype; id<MTLCommandBuffer> qcb; uint32_t qoff[16]; int nq; uint64_t qval;
-    /* swap chain */ NSWindow *win; CAMetalLayer *layer; obj *back; uint64_t due; };
+    /* swap chain */ NSWindow *win; CAMetalLayer *layer; obj *back; uint64_t due; int pq; /* HDR10: the screen's peak in nits */ };
 static id<MTLDevice> g_dev; static id<MTLCommandQueue> g_q; static id<MTLCommandBuffer> g_cb, g_last; static id<MTLRenderCommandEncoder> g_re; static id<MTLLibrary> g_lib; static NSDictionary *g_bind;
 static obj *g_device, *g_ctx; static NSMutableDictionary *g_pso; static id<MTLBuffer> g_vis; static uint32_t g_visn; static id<MTLSamplerState> g_defsamp;
 typedef struct { obj *sh, *cb[14], *srv[128], *samp[16]; uint32_t cbo[14]; } stage;
@@ -493,8 +493,9 @@ static void swsize(void *hwnd, uint32_t *w, uint32_t *h) {
     if (!*w || !*h) { NSView *v = w64_view(hwnd); __block NSSize z = {0, 0}; void (^g)(void) = ^{ z = v.bounds.size; }; if (pthread_main_np()) g(); else dispatch_sync(dispatch_get_main_queue(), g);
         if (!*w) *w = z.width; if (!*h) *h = z.height; }
     if (!*w) *w = 1; if (!*h) *h = 1; }
+static void *g_swh;   /* the window of the newest swap chain: the output is the screen it is on */
 static obj *mkswap(const uint32_t *d) { /* DXGI_SWAP_CHAIN_DESC: w h refresh(2) fmt order scaling samples qual usage bufs pad hwnd(8) windowed effect flags */
-    obj *s = mk(K_SWAP, "IDXGISwapChain1", "IDXGIObject IDXGIDeviceSubObject IDXGISwapChain"); memcpy(s->st, d, 72); void *h = *(void **)(d + 12); w64_realize(h); /* a window still hidden may have no view yet */ NSView *v = w64_view(h); uint32_t aw = s->st[0], ah = s->st[1]; swsize(h, &s->st[0], &s->st[1]);
+    obj *s = mk(K_SWAP, "IDXGISwapChain1", "IDXGIObject IDXGIDeviceSubObject IDXGISwapChain"); memcpy(s->st, d, 72); void *h = *(void **)(d + 12); g_swh = h; w64_realize(h); /* a window still hidden may have no view yet */ NSView *v = w64_view(h); uint32_t aw = s->st[0], ah = s->st[1]; swsize(h, &s->st[0], &s->st[1]);
     fprintf(stderr, "d3d11: swap chain %ux%u (asked %ux%u), format %u, view %s\n", s->st[0], s->st[1], aw, ah, s->st[4], v ? "ok" : "MISSING");
     s->layer = [CAMetalLayer layer]; s->layer.device = g_dev; s->layer.pixelFormat = MTLPixelFormatBGRA8Unorm; s->layer.framebufferOnly = NO; s->layer.drawableSize = CGSizeMake(s->st[0], s->st[1]); s->layer.frame = v.bounds; s->layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable; CAMetalLayer *ly = [s->layer retain]; __block NSWindow *wn = nil; void (^at)(void) = ^{ [CATransaction begin]; [CATransaction setDisableActions:YES];
         /* the game's layer sits on top of the window's own layer, filling it: replacing the layer of a layer-backed view is
@@ -530,7 +531,7 @@ static id<MTLRenderPipelineState> g_blitp;
 /* the back buffer drawn over the whole drawable: converts the pixel format and scales to the window's size */
 int pe2_present_surface(CAMetalLayer *ly, id<MTLTexture> src, id<MTLCommandBuffer> cb, void (*draw)(id<MTLTexture>, id<MTLTexture>));
 static id<MTLCommandBuffer> g_pcb;   /* Direct3D 12 presents into its own command buffer */
-extern id<MTLFence> pe2_present_fence;
+extern id<MTLFence> pe2_present_fence; extern int pe2_present_pq;
 static void present_draw(id<MTLTexture> src, id<MTLTexture> dst) {
     static MTLPixelFormat pf; if (g_blitp && pf != dst.pixelFormat) { [g_blitp release]; g_blitp = nil; }
     if (!g_blitp) {

@@ -62,12 +62,16 @@ def exe(path, code):
     for i, (n, va, sz, ro, fl) in enumerate(((b'.text', 0x1000, 0x1000, 0x400, 0x60000020), (b'.data', 0x2000, size, 0x1400, 0xc0000040))):
         struct.pack_into('<8sIIIIIIHHI', h, 88 + 240 + 40 * i, n, sz, va, sz, ro, 0, 0, 0, 0, fl)
     open(path, 'wb').write(h + text + data)
-def run(w, name, asm, what):
-    """assemble, convert and run a program, which ends with 42 when all is well"""
+def build(w, name, asm):
+    """assemble and convert a program: the conversion, and the program's path"""
     f, o = f'{w}/{name}', f'{w}/{name}.out'; os.makedirs(f, exist_ok=True); open(f'{w}/{name}.s', 'w').write(asm)
     subprocess.run(['clang', '-arch', 'x86_64', '-c', f'{w}/{name}.s', '-o', f'{w}/{name}.o'], check=True); exe(f'{f}/{name}.exe', section(f'{w}/{name}.o'))
     b = subprocess.run([sys.executable, '-I', '-B', HERE + '/tools/daisy64.py', f, name + '.exe', name, '--arch', 'arm64'], env={**os.environ, 'DAISY_OUT': o, 'DAISY_HOST': 'local'}, capture_output=True, text=True)
-    r = subprocess.run([f'{o}/{name}.app/Contents/MacOS/{name}'], env={**os.environ, 'W64_NOALERT': '1'}, capture_output=True, text=True, timeout=60) if b.returncode == 0 else b
+    return b, f'{o}/{name}.app/Contents/MacOS/{name}'
+def run(w, name, asm, what):
+    """assemble, convert and run a program, which ends with 42 when all is well"""
+    b, app = build(w, name, asm)
+    r = subprocess.run([app], env={**os.environ, 'W64_NOALERT': '1'}, capture_output=True, text=True, timeout=60) if b.returncode == 0 else b
     ok = b.returncode == 0 and r.returncode == 42
     print('ok  ' if ok else 'FAIL', f'{name}: {what} (exit {r.returncode})', '' if ok else (r.stdout + r.stderr)[-500:]); return ok
 if __name__ == '__main__':

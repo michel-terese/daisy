@@ -793,6 +793,16 @@ G(BeginQuery, void, t12 *h, uint32_t ty, uint32_t i) { @autoreleasepool { if (ty
 G(EndQuery, void, t12 *h, uint32_t ty, uint32_t i) { @autoreleasepool { if (ty == 2) { ((uint64_t *)h->buf.contents)[i] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); return; } if (ty > 1) return; l->L->vismode = 0; if (l->re) [l->re setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0]; } }
 G(ResolveQueryData, void, t12 *h, uint32_t ty, uint32_t s, uint32_t n, t12 *d, uint64_t off) { @autoreleasepool { if (!l->cb || !n) return; uint32_t z = h->htype == 2 ? 88 : 8; [blit12(l) copyFromBuffer:h->buf sourceOffset:s * z toBuffer:d->buf destinationOffset:off size:n * z]; } }
 /* ---- presenting */
+/* HDR10: PQ values with BT.2020 primaries, in a 10-bit back buffer. A program learns of it from the output (GetDesc1), then asks the swap chain. */
+#define CS_PQ 12   /* DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 */
+/* the peak luminance of the screen the program's window is on, or 0 for a screen without HDR. macOS gives the ratio of a screen's peak
+   to its white, at best: 16 for one of 1600 nits, whose white goes down to 100. Up to 2 is the reserve an ordinary screen has once dimmed.
+   A macOS whose layers have no preferredDynamicRange (before 26) counts as having no such screen, and so does a program
+   without a Direct3D 12 device: the swap chains of Direct3D 11 have no color spaces here. */
+static float hdr_nits(void) {
+    if (!g12 || ![CALayer instancesRespondToSelector:@selector(setPreferredDynamicRange:)]) return 0;
+    __block double k = 0; void (^at)(void) = ^{ [NSApplication sharedApplication]; NSScreen *s = g_swh ? w64_view(g_swh).window.screen : nil; if (!s) s = NSScreen.screens.firstObject; k = s.maximumPotentialExtendedDynamicRangeColorComponentValue; };
+    if (pthread_main_np()) at(); else dispatch_sync(dispatch_get_main_queue(), at); return k > 2 ? k * 100 : 0; }
 typedef struct { t12 *q, *b[8]; uint32_t n, cur; } sw12;
 static void sw12_count(obj *s, uint32_t n) { if (n) ((sw12 *)s->priv)->n = n > 8 ? 8 : n; }
 static void swbufs(obj *s) { sw12 *w = s->priv; for (uint32_t i = w->n; i < 8; i++) if (w->b[i]) { t_release(w->b[i]); w->b[i] = 0; } for (uint32_t i = 0; i < w->n; i++) { if (w->b[i]) t_release(w->b[i]); uint8_t d[56] = {0}; *(uint32_t *)d = 3; *(uint64_t *)(d + 16) = s->st[0]; *(uint32_t *)(d + 24) = s->st[1]; *(uint16_t *)(d + 28) = 1; *(uint16_t *)(d + 30) = 1; *(uint32_t *)(d + 32) = s->st[4]; *(uint32_t *)(d + 36) = 1; *(uint32_t *)(d + 48) = 1; mkres(1, 0, d, 0, 0, &w->b[i]); } w->cur = 0; }
@@ -802,12 +812,12 @@ static uint32_t present12(obj *s, uint32_t sync, uint32_t fl) { @autoreleasepool
     const char *sd = getenv("W64_SHOT"); static uint64_t at; if (!at) at = getenv("W64_SHOT_AT") ? strtoull(getenv("W64_SHOT_AT"), 0, 0) : 30; id<MTLBuffer> sb = nil; if (sd && n % at == 0) { uint32_t bp = fi(s->st[4], 0).bpp; sb = [g_dev newBufferWithLength:s->st[0] * s->st[1] * bp options:MTLResourceStorageModeShared]; [e copyFromTexture:b->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(s->st[0], s->st[1], 1) toBuffer:sb destinationOffset:0 destinationBytesPerRow:s->st[0] * bp destinationBytesPerImage:s->st[0] * s->st[1] * bp]; }
     [e updateFence:g12f[qi]]; [e endEncoding];
     /* frames reach the window as IOSurfaces (d9glue.m); the drawable is the fallback */
-    pe2_present_fence = g12f[qi]; g_pcb = cb; int shown = pe2_present_surface(s->layer, b->tex, cb, present_draw); g_pcb = nil; pe2_present_fence = nil;
+    pe2_present_fence = g12f[qi]; pe2_present_pq = s->st[4] == 24 ? s->pq : 0; g_pcb = cb; int shown = pe2_present_surface(s->layer, b->tex, cb, present_draw); g_pcb = nil; pe2_present_fence = nil; pe2_present_pq = 0;
     if (!shown && (dr = [s->layer nextDrawable])) { id<MTLBlitCommandEncoder> e2 = [cb blitCommandEncoder]; [e2 waitForFence:g12f[qi]]; if (dr.texture.pixelFormat == p && dr.texture.width == b->tex.width && dr.texture.height == b->tex.height) [e2 copyFromTexture:b->tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(b->tex.width, b->tex.height, 1) toTexture:dr.texture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)]; [e2 endEncoding]; [cb presentDrawable:dr]; }
     commit12(w->q, cb); if (sb) { [cb waitUntilCompleted]; fprintf(stderr, "d3d12: shot format %u\n", s->st[4]); FILE *f = fopen(sd, "wb"); if (f) { fwrite(sb.contents, 1, sb.length, f); fclose(f); } [sb release]; } w->cur = (w->cur + 1) % w->n; return 0; } }
 M(IDXGISwapChain3, GetCurrentBackBufferIndex, uint32_t, obj *s) { return s->priv ? ((sw12 *)s->priv)->cur : 0; }
-M(IDXGISwapChain3, CheckColorSpaceSupport, uint32_t, obj *s, uint32_t c, uint32_t *f) { *f = c == 0; return 0; }
-M(IDXGISwapChain3, SetColorSpace1, uint32_t, obj *s, uint32_t c) { return 0; }
+M(IDXGISwapChain3, CheckColorSpaceSupport, uint32_t, obj *s, uint32_t c, uint32_t *f) { *f = c == 0 || (c == CS_PQ && s->st[4] == 24 && hdr_nits()); return 0; }
+M(IDXGISwapChain3, SetColorSpace1, uint32_t, obj *s, uint32_t c) { s->pq = c == CS_PQ ? hdr_nits() : 0; return 0; }
 M(IDXGISwapChain2, SetMaximumFrameLatency, uint32_t, obj *s, uint32_t n) { return 0; } M(IDXGISwapChain2, GetMaximumFrameLatency, uint32_t, obj *s, uint32_t *n) { *n = 3; return 0; }
 M(IDXGISwapChain2, GetFrameLatencyWaitableObject, void *, obj *s) { WINAPI64 void *(*f)(void *, int, int, void *) = w64_native_fn("kernel32.dll", "CreateEventA"); return f ? f(0, 1, 1, 0) : 0; }
 M(IDXGISwapChain2, SetSourceSize, uint32_t, obj *s, uint32_t w, uint32_t h) { return 0; } M(IDXGISwapChain2, GetSourceSize, uint32_t, obj *s, uint32_t *w, uint32_t *h) { *w = s->st[0]; *h = s->st[1]; return 0; }
@@ -855,7 +865,9 @@ M(IDXGIAdapter3, SetVideoMemoryReservation, uint32_t, obj *t, uint32_t n, uint32
 M(IDXGIAdapter3, RegisterVideoMemoryBudgetChangeNotificationEvent, uint32_t, obj *t, void *h, uint32_t *c) { *c = 1; return 0; } M(IDXGIAdapter3, UnregisterVideoMemoryBudgetChangeNotification, void, obj *t, uint32_t c) {}
 M(IDXGIAdapter3, RegisterHardwareContentProtectionTeardownStatusEvent, uint32_t, obj *t, void *h, uint32_t *c) { *c = 1; return 0; } M(IDXGIAdapter3, UnregisterHardwareContentProtectionTeardownStatus, void, obj *t, uint32_t c) {}
 W64_LINK WINAPI64 uint32_t w_IDXGIOutput_GetDesc(obj *, uint8_t *);
-M(IDXGIOutput6, GetDesc1, uint32_t, obj *t, uint8_t *d) { w_IDXGIOutput_GetDesc(t, d); memset(d + 96, 0, 56); uint32_t v = 8; memcpy(d + 96, &v, 4); float L[] = {0.64f, 0.33f, 0.3f, 0.6f, 0.15f, 0.06f, 0.3127f, 0.329f, 0.1f, 270, 270}; memcpy(d + 104, L, 44); return 0; }
+M(IDXGIOutput6, GetDesc1, uint32_t, obj *t, uint8_t *d) { w_IDXGIOutput_GetDesc(t, d); memset(d + 96, 0, 56); uint32_t v[] = {8, 0}; float L[] = {0.64f, 0.33f, 0.3f, 0.6f, 0.15f, 0.06f, 0.3127f, 0.329f, 0.1f, 270, 270}; float n = hdr_nits();
+    if (n) { static const float p3[] = {0.68f, 0.32f, 0.265f, 0.69f}; v[0] = 10; v[1] = CS_PQ; memcpy(L, p3, 16); L[8] = 0.001f; L[9] = n; L[10] = fminf(n, 1000); }
+    memcpy(d + 96, v, 8); memcpy(d + 104, L, 44); return 0; }
 M(IDXGIOutput6, CheckHardwareCompositionSupport, uint32_t, obj *t, uint32_t *f) { *f = 0; return 0; }
 M(IDXGIOutput1, GetDisplayModeList1, uint32_t, obj *t, uint32_t f, uint32_t fl, uint32_t *n, uint32_t *o) { int k = nmodes(); if (o) { uint32_t m = *n; for (uint32_t i = 0; i < m && i < (uint32_t)k; i++) { uint32_t v[8] = {g_modes[i][0], g_modes[i][1], 60, 1, f ? f : 28, 1, 0, 0}; memcpy(o + 8 * i, v, 32); } if (m < (uint32_t)k) return 0x887a0003u; } *n = k; return 0; }
 /* ---- Direct3D 11 draws with tessellation, or with a geometry shader that makes new vertices, go through the Direct3D 12 path above.
