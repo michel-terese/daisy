@@ -1265,6 +1265,7 @@ class Lifter:
         a = self.ea(op)
         if size == 16:
             return [f'xmm_t s_; LDX(M, {a}, &s_);'], 's_'
+        if size in (4, 8): return [f'xmm_t s_ = {{0}}; s_.{"d" if size == 4 else "q"}[0] = LD{size * 8}(M, {a});'], 's_'   # an access like any other: ordered, kept and placed
         return [f'xmm_t s_ = {{0}}; memcpy(&s_, MEM({a}), {size});'], 's_'
 
     # The packed instructions as one vector operation (x86cpu.h's VEC), from what they do to one lane. A

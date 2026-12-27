@@ -93,14 +93,18 @@ def programs(work, n, rnd):
     return bytes(out), starts, texts
 def lift(kind, code, starts, prefix, out):
     lf = kind(RW(code, starts), 64); files = lf.emit(prefix, out); return lf, [f for f in files if not f.endswith('_map.c')]
-def touched(w, asm, at):
-    """(stored, loaded): the bytes of cpu_t the compiled code of the block at instruction number `at` of asm stores and loads"""
+def compiled(w, asm, at):
+    """the compiled code of the block at instruction number `at` of asm"""
     d = w + '/small'; os.makedirs(d, exist_ok=True); open(d + '/a.s', 'w').write('.intel_syntax noprefix\n' + asm); subprocess.run(['clang', '-arch', 'x86_64', '-c', d + '/a.s', '-o', d + '/a.o'], check=True)
     raw = subprocess.run(['otool', '-X', '-t', d + '/a.o'], capture_output=True, text=True, check=True).stdout.split('\n'); code = bytes(int(x, 16) for l in raw for x in l.split()[1:]) + b'\x90'
     lf, files = lift(L.Lifter, code.ljust(SLOT, b'\xcc'), [(0, len(code))], 'small', d); start = sorted(lf.rw.insns)[at]
     src = open(files[0]).read(); f = src.index(f'void {lf.B(start)}(cpu_t *restrict'); open(d + '/one.c', 'w').write(src[:src.index('cpu_t *restrict')].rsplit('\n', 1)[0] + '\n' + src[f:src.index('\n}\n', f) + 3])   # alone: the compiler puts the next one in it
     s = subprocess.run(['clang', '-arch', 'arm64', '-O2', '-w', '-S', '-fno-strict-aliasing', '-I', HERE + '/runtime/arm64', d + '/one.c', '-o', '-'], capture_output=True, text=True, check=True).stdout
-    s = s[s.index('_' + lf.B(start) + ':'):]; s = s[:s.index('.cfi_endproc')]; got = (set(), set())
+    s = s[s.index('_' + lf.B(start) + ':'):]; s = s[:s.index('.cfi_endproc')]
+    return s
+def touched(w, asm, at):
+    """(stored, loaded): the bytes of cpu_t that code stores and loads"""
+    s = compiled(w, asm, at); got = (set(), set())
     for op, regs, off in re.findall(r'\t((?:st|ld)\w+)\t([^\[]*), \[x0(?:, #(\d+))?\]', s):
         z = {'w': 4, 's': 4, 'x': 8, 'd': 8, 'q': 16}[regs[0]] * (regs.count(',') + 1); got[op[0] == 'l'].update(range(int(off or 0), int(off or 0) + z))
     return got
@@ -113,6 +117,9 @@ def small(w):
     if st & set(range(136, 168)): bad.append('a block stores flags that the next one sets again')
     _, ld = touched(w, 'vmulps ymm0, ymm4, [r8]\nvaddps ymm0, ymm0, [r9]\nvmovups [r9], ymm0\ncmp rdx, rax\njne 1f\nnop\n1: nop\n', 0)
     if len(ld & set(range(608, 864))) != 16: bad.append(f'a block that needs one upper half loads {len(ld & set(range(608, 864))) // 16}')
+    # a load for one lane is an access like any other: ordered, and there even when nothing uses it, for its fault
+    s = compiled(w, 'minss xmm1, [rcx]\nmovaps xmm1, xmm2\nminsd xmm1, [rdx]\nmovaps xmm1, xmm2\nnop\n', 0)
+    if len(re.findall(r'\tldapr\t', s)) != 2 or 'dmb\tish\n' in s: bad.append('a load for one lane is left out, or has fences around it')
     return bad
 def main():
     if len(sys.argv) != 2: sys.exit(__doc__)
