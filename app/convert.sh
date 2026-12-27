@@ -958,7 +958,9 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
     x=$(printf '%s' "${exe%.*}" | tr 'A-Z' 'a-z')
     if [ "$rc" = 0 ] && [ -x "$O32/$x" ]; then   # the cache holds the last good build: a failed one must not ship it
         mkdir -p "$B/$n.app/Contents/MacOS"; cp "$O32/$x" "$B/$n.app/Contents/MacOS/$n"
-        printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><false/></dict></plist>' "$(xesc "$n")" "$(xesc "$n")" "$(xesc "$n")" > "$B/$n.app/Contents/Info.plist"
+        # the full window layer draws text at a Retina screen's density (w64/draw.h); games on the classic runtime know points only
+        hr=false; grep -q '^window layer: full' "$B/build.log" && hr=true
+        printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>%s</string><key>CFBundleIdentifier</key><string>daisy.%s</string><key>CFBundleName</key><string>%s</string><key>CFBundlePackageType</key><string>APPL</string><key>LSMinimumSystemVersion</key><string>13.0</string><key>NSHighResolutionCapable</key><%s/></dict></plist>' "$(xesc "$n")" "$(xesc "$n")" "$(xesc "$n")" "$hr" > "$B/$n.app/Contents/Info.plist"
         mkdir -p "$B/$n.app/Contents/Resources"
         [ -f "$O32/options/daisy-game.json" ] && { cp "$O32/options/daisy-game.json" "$B/$n.app/Contents/Resources/" || { echo "FAILED: could not add the program's options"; exit 1; }; }
         # the other programs it starts (Chessmaster's chess engine, TheKing350.exe) are converted too, with only the

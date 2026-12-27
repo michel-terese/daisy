@@ -6,7 +6,8 @@ static inline unsigned short w64_wc(unsigned char c) { return c >= 0x80 && c < 0
 static inline char nrc(unsigned short c) { if (c > 255) for (int i = 0; i < 32; i++) if (w64_1252[i] == c) return (char)(0x80 + i); return (char)c; }
 /* kinds: 1 bitmap 2 brush 3 other 4 font 5 pen 6 region 8 icon 9 device 10 cursor 11 image list */
 typedef struct gobj { int kind, w, h, bpp, stride, own; uint8_t *bits; uint32_t pal[256], color; void *ct; float em, asc, desc, lead; int weight, italic, height; uint16_t face[32];
-    int stock, style, nr, hotx, hoty; struct gobj *pat; int32_t *rr; uint32_t *px; int under; } gobj;
+    int stock, style, nr, hotx, hoty; struct gobj *pat; int32_t *rr; uint32_t *px; int under;
+    uint32_t *hi, *lo; } gobj;   /* a bitmap's twin of twice the density, 2w x 2h pixels, and the values its own pixels had then (draw.h) */
 typedef struct gdc { int kind; void *win; gobj *bmp, *br; uint32_t text, bk; int bkmode, align; gobj *font; int x, y;
     gobj *pen, *vis, *clip, *eff; int ox, oy, wx, wy, vx, vy, rop; uint32_t dcb, dcp; int smode, dirty; struct gdc *saved; int screen; } gdc;   /* screen: GetDC(NULL), read as a picture of the display */
 int w64_surface(void *win, uint32_t **px, int *W, int *H); void w64_surface_show(void *win); void w64_surface_dirty(void *win); void w64_surface_flush(void);
