@@ -36,6 +36,7 @@
       "label": { "en": "Do not wait for GOG Galaxy", "fr": "Ne pas attendre GOG Galaxy" },
       "help": { "en": "When GOG Galaxy is not running, the game starts about 14 seconds sooner.",
                 "fr": "Quand GOG Galaxy n’est pas ouvert, le jeu démarre environ 14 secondes plus tôt." }
-    }
+    },
+    { "id": "fps", "variables": ["PE2_MAX_FPS", "W64_FPS_SYNCED"] }
   ]
 }

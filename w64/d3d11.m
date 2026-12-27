@@ -512,10 +512,16 @@ M(IDXGISwapChain, GetFullscreenState, uint32_t, obj *s, int *f, obj **t) { if (f
 /* Present's sync interval. Frames reach the window as IOSurfaces (d9glue.m), which nothing holds back: without this a
    program that asks for every refresh of its screen drew as fast as it could. The screen is the 60 Hz one its display
    modes tell it of, so interval n is n / 60 s from one frame to the next. PE2_MAX_FPS sets another limit (30, 120...)
-   or, at 0, none, as for Direct3D 9; it holds for a program that asks for no sync too. */
+   or, at 0, none, as for Direct3D 9; it holds for a program that asks for no sync too.
+   W64_FPS_SYNCED, when set, is for a program that asks for no sync while it loads, and does some of that work once for each frame:
+   the limit is off then. That is loading when at least 60 frames in a row were synced before, and for two minutes at
+   most: a player can have turned the sync off in the program, which has to keep to the limit. */
 static void pace(obj *s, uint32_t sync) {
+    static int only = -1; if (only < 0) only = getenv("W64_FPS_SYNCED") != 0;
+    static uint32_t synced; static uint64_t since; int loading = 0;   /* frames synced in a row, and when they ended */
+    if (sync) { if (since) since = synced = 0; synced++; } else { uint64_t t = clock_gettime_nsec_np(CLOCK_UPTIME_RAW); if (!since) since = t; loading = only && synced >= 60 && t - since < 120000000000ull; }
     static double cap = -1; if (cap < 0) { const char *e = getenv("PE2_MAX_FPS"); cap = e ? atof(e) : -2; if (e) fprintf(stderr, "d3d: frame rate limit %g\n", cap); }
-    double fps = cap >= 0 ? cap : sync ? 60.0 / (sync > 4 ? 4 : sync) : 0; if (fps <= 0) { s->due = 0; return; }
+    double fps = cap >= 0 && !loading ? cap : sync ? 60.0 / (sync > 4 ? 4 : sync) : 0; if (fps <= 0) { s->due = 0; return; }
     uint64_t per = (uint64_t)(1e9 / fps), now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     if (!s->due || now > s->due + per) s->due = now;   /* late by more than a frame: start again from now, no catching up */
     if (s->due > now) usleep((useconds_t)((s->due - now) / 1000));
