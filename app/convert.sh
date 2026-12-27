@@ -894,6 +894,8 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
     mkdir -p "$B/data"; echo "STAGE Copying game files"; rsync -a "${top%/}/" "$B/data/" || { echo "FAILED: could not copy the program files"; exit 1; }
     # a Clickteam Fusion game's runtime and extensions are packed inside its program: out first, so they are rewritten too
     "$PY" -I -B "$K/kit/tools/clickteam.py" "$B/data/$exe" "$B/data" >> "$B/build.log" 2>&1
+    # a game that draws its text from small font pictures (Battle vs. Chess) gets larger ones, in this copy of its files
+    "$PY" -I -B "$K/kit/tools/tpakfont.py" "$B/data" >> "$B/build.log" 2>&1
     # A 32-bit Unity Mono game: the same fork built as a 32-bit Windows runtime and every assembly compiled ahead of
     # time into a 32-bit Windows DLL (tools/unity_aot.sh, docs/UNITY.md 7), put where the engine and Mono load them and
     # rewritten with the engine. build.py is told their names: Mono makes the images' names while it runs.
