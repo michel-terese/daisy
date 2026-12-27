@@ -560,7 +560,8 @@ static uint32_t present(device *d, const int32_t *src, const int32_t *dst) {
         frame_cap(d);
         double now = CACurrentMediaTime();
         if (!g_t0) g_t0 = now;
-        if (now - g_t0 >= 5.0) { fprintf(stderr, "d3d: %.1f fps, %llu draws/frame\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1)); g_frames = 0; d->draws = 0; g_t0 = now; }
+        static double last, longest; static int late; if (last) { double t = now - last; if (t > longest) longest = t; late += t > .025; } last = now;   /* late: a 60 Hz screen showed the frame before it twice */
+        if (now - g_t0 >= 5.0) { fprintf(stderr, "d3d: %.1f fps, %llu draws/frame, longest frame %.0f ms, %d late\n", g_frames / (now - g_t0), d->draws / (g_frames ? g_frames : 1), longest * 1000, late); longest = 0; late = 0; g_frames = 0; d->draws = 0; g_t0 = now; }
         extern void pe2_pump_events(void); extern void pe2_autoclick_frame(uint64_t);
         pe2_autoclick_frame(g_total_frames);
         pe2_pump_events();
