@@ -913,6 +913,8 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
     "$PY" -I -B "$K/kit/tools/clickteam.py" "$B/data/$exe" "$B/data" >> "$B/build.log" 2>&1
     # a game that draws its text from small font pictures (Battle vs. Chess) gets larger ones, in this copy of its files
     "$PY" -I -B "$K/kit/tools/tpakfont.py" "$B/data" >> "$B/build.log" 2>&1
+    # and sharper scenery, with macOS's learned scaler where there is one (macOS 26); without it the pictures stay as they are
+    [ -x "$K/kit/tools/texup" ] && "$PY" -I -B "$K/kit/tools/tpaktex.py" "$K/kit/tools/texup" "$B/data" >> "$B/build.log" 2>&1
     # A 32-bit Unity Mono game: the same fork built as a 32-bit Windows runtime and every assembly compiled ahead of
     # time into a 32-bit Windows DLL (tools/unity_aot.sh, docs/UNITY.md 7), put where the engine and Mono load them and
     # rewritten with the engine. build.py is told their names: Mono makes the images' names while it runs.
