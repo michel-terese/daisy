@@ -5,7 +5,7 @@
   "options": [
     {
       "id": "sharp", "type": "switch", "variables": ["PE2_BACKBUFFER"],
-      "on": "2:4:4", "off": null, "default": true,
+      "on": "2:4:4:0.7", "off": null, "default": true,
       "label": { "en": "Sharp board", "fr": "Échiquier net" },
       "help": { "en": "The 3D and 2D boards, their pieces and letters are drawn at the full density of a Retina screen, with smooth edges. Uses more of the graphics processor.",
                 "fr": "Les échiquiers 3D et 2D, leurs pièces et leurs lettres sont dessinés à la pleine densité d’un écran Retina, avec des bords lisses. Sollicite davantage le processeur graphique." }
