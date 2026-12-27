@@ -6,6 +6,8 @@
  * draw or clear for the bound targets and closes when targets change, an upload needs a blit, or the frame ends.
  */
 #include "d3d9_priv.h"
+#import <ImageIO/ImageIO.h>
+#import <CoreServices/CoreServices.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -384,10 +386,21 @@ static void convert_row(const fmtinfo *fi, const uint8_t *src, uint8_t *dst, uin
         dst[4 * x] = b; dst[4 * x + 1] = g; dst[4 * x + 2] = r; dst[4 * x + 3] = a;
     }
 }
+/* PE2_TEX_DIR=<folder>: each uncompressed picture a program loads in a texture, as a PNG named by its order, size and
+   D3DFORMAT: which art a game draws with, and how fine it is */
+static void dump_texture(const res *t, uint32_t l, uint32_t pitch, uint32_t w, uint32_t h) {
+    static int no; const char *dir = getenv("PE2_TEX_DIR"); if (!dir || l || t->kind != K_TEX || !(t->fi->cv || t->fmt == 21 || t->fmt == 22)) return;
+    uint32_t *px = malloc((size_t)w * h * 4); if (!px) return; const uint8_t *m = t->shadow[0];
+    for (uint32_t y = 0; y < h; y++) { uint32_t *o = px + (size_t)y * w; if (t->fi->cv) convert_row(t->fi, m + y * pitch, (uint8_t *)o, w); else memcpy(o, m + y * pitch, w * 4); if (t->fmt == 22) for (uint32_t x = 0; x < w; x++) o[x] |= 0xff000000u; }
+    CGDataProviderRef p = CGDataProviderCreateWithData(0, px, (size_t)w * h * 4, 0); CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB(); CGImageRef im = CGImageCreate(w, h, 8, 32, (size_t)w * 4, cs, kCGImageAlphaFirst | kCGBitmapByteOrder32Little, p, 0, false, kCGRenderingIntentDefault);
+    char path[1024]; snprintf(path, sizeof path, "%s/tex_%04d_%ux%u_%x.png", dir, no++, w, h, t->fmt); CFURLRef u = CFURLCreateFromFileSystemRepresentation(0, (const UInt8 *)path, strlen(path), false); CGImageDestinationRef dst = CGImageDestinationCreateWithURL(u, CFSTR("public.png"), 1, 0);
+    if (dst) { CGImageDestinationAddImage(dst, im, 0); CGImageDestinationFinalize(dst); CFRelease(dst); } CFRelease(u); CGImageRelease(im); CGColorSpaceRelease(cs); CGDataProviderRelease(p); free(px);
+}
 static void upload_sub(device *d, res *t, uint32_t l, uint32_t face) {
     uint32_t i = face * t->levels + l, pitch, rows; level_pitch(t, l, &pitch, &rows);
     uint32_t w, h, dd; level_dims(t, l, &w, &h, &dd);
     if (!t->shadow[i] || t->fi->depth) return;
+    dump_texture(t, l, pitch, w, h);
     if (g_bbart && !t->art && !l && t->kind == K_TEX && t->fmt == 21 && !t->usage && !t->zoom && w >= 16 && h >= 16 && w <= 256 && h <= 256 && art_flat(t->shadow[i], pitch, w, h)) art_new(d, t);
     if (t->art && l) return;
     uint32_t dpitch = t->fi->cv ? w * 4 : pitch;
@@ -591,8 +604,6 @@ COM(D3DSwap, GetFrontBufferData, 2) { return D3D_OK; }
 static int g_frames; static double g_t0;
 /* Frame dump: with PE2_SHOT_DIR set, the back buffer is written as PNG every PE2_SHOT_EVERY frames (default 300).
    This is the frame the game rendered, not a photo of the screen. */
-#import <ImageIO/ImageIO.h>
-#import <CoreServices/CoreServices.h>
 static void dump_frame(device *d, uint64_t n) {
     res *bt = d->bb->parent; uint32_t w = bt->w * (bt->zoom ?: 1), h = bt->h * (bt->zoom ?: 1);
     id<MTLBuffer> b = [d->dev newBufferWithLength:w * h * 4 options:MTLResourceStorageModeShared];
