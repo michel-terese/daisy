@@ -4,9 +4,21 @@ import Foundation
 struct GameFolder: Equatable {
     let root: URL
     let executable: URL
-    let log: URL
+    private let logs: URL
 
     var optionsFile: URL { root.appending(path: "options.txt") }
+
+    /// The log of the program of this app that ran last, nil when none did. An app can hold several games, each a program
+    /// of its own beside the first one, with its own log. Without a sandbox the logs of other apps are in the same folder.
+    var lastLog: URL? {
+        let programs = (try? FileManager.default.contentsOfDirectory(atPath: executable.deletingLastPathComponent().path)) ?? []
+        let dated = Set(programs + [executable.lastPathComponent]).compactMap { name -> (log: URL, date: Date)? in
+            let log = logs.appending(path: "\(name).log")
+            let date = try? FileManager.default.attributesOfItem(atPath: log.path)[.modificationDate] as? Date
+            return date.map { (log, $0) }
+        }
+        return dated.max { $0.date < $1.date }?.log
+    }
 
     /// - Parameters:
     ///   - home: the account's home. In the sandbox `$HOME` is the app's container, where only the log goes.
@@ -21,7 +33,7 @@ struct GameFolder: Equatable {
             root = app.deletingLastPathComponent()
         }
         executable = app.appending(path: "Contents/MacOS").appending(path: executableName)
-        log = containerHome.appending(path: "Library/Logs/DAISY/\(executableName).log")
+        logs = containerHome.appending(path: "Library/Logs/DAISY", directoryHint: .isDirectory)
     }
 
     func saves(_ path: String) -> URL {

@@ -52,9 +52,29 @@ func folder() -> GameFolder { GameFolder(app: app, executableName: "Essai", home
 check(folder().root.standardizedFileURL.path == work.standardizedFileURL.path, "the folder is the app's when nothing names it")
 let beside = folder()
 try Data("~/Library/x y\n".utf8).write(to: resources.appending(path: "daisy-root"))
-check(folder().root.path == "/Users/a/Library/x y" && folder().log.path == "/c/Library/Logs/DAISY/Essai.log", "a folder in the home, the log in the container")
+check(folder().root.path == "/Users/a/Library/x y" && folder().lastLog == nil, "a folder in the home, no log yet")
 try Data("/Volumes/D/x\n".utf8).write(to: resources.appending(path: "daisy-root"))
 check(folder().root.path == "/Volumes/D/x", "a folder elsewhere")
+
+// the logs: in the container, one for each program of the app
+let container = work.appending(path: "container", directoryHint: .isDirectory), logs = container.appending(path: "Library/Logs/DAISY")
+let programs = app.appending(path: "Contents/MacOS")
+let logged = GameFolder(app: app, executableName: "Essai", home: URL(filePath: "/Users/a"), containerHome: container)
+for folder in [logs, programs] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+for program in ["Essai", "second.exe"] { try Data().write(to: programs.appending(path: program)) }
+func log(_ program: String, at time: Double) throws {
+    let file = logs.appending(path: "\(program).log")
+    try Data("x".utf8).write(to: file)
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: time)], ofItemAtPath: file.path)
+}
+try log("other app", at: 900)
+check(logged.lastLog == nil, "the log of another app is not this one's")
+try log("Essai", at: 100)
+check(logged.lastLog?.lastPathComponent == "Essai.log", "the log of the first game")
+try log("second.exe", at: 200)
+check(logged.lastLog?.lastPathComponent == "second.exe.log", "the log of the other game, which ran last")
+try log("Essai", at: 300)
+check(logged.lastLog?.lastPathComponent == "Essai.log", "the first game's again")
 
 // the model: choices are written, then the game starts
 var started: [String] = []

@@ -33,7 +33,7 @@ final class LauncherModel {
     /// The folder of the saves, when the description names it.
     var saves: URL? { game.saves.map(folder.saves) }
     var hasSaves: Bool { saves.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
-    var hasLog: Bool { FileManager.default.fileExists(atPath: folder.log.path) }
+    var hasLog: Bool { folder.lastLog != nil }
     var hasDefaults: Bool { game.options.allSatisfy { value(of: $0) == $0.defaultValue } }
 
     var hidesLauncher: Bool {

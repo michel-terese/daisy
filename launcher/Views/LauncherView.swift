@@ -62,7 +62,9 @@ struct LauncherView: View {
         }
     }
 
-    private func openLog() { open(model.folder.log) }
+    private func openLog() {
+        if let log = model.folder.lastLog { open(log) }
+    }
     private func showSaves() {
         if let saves = model.saves { open(saves) }
     }
