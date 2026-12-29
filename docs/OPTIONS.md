@@ -48,7 +48,7 @@ from the launcher would lose the environment and make a second icon.
 ## The installer
 
 "Create Installer…" makes one `.pkg` with the app (the program's files are in it) and an archive of its DAISY folder, in a
-folder the user chooses (`launcher/Logic/PackageMaker.swift`). It needs neither DAISY nor Xcode: macOS has `pkgbuild`. A
+folder the user chooses (`launcher/Logic/PackageMaker.swift`). It needs neither DAISY nor Xcode. A
 program that keeps its files outside its app (.NET, Unity's Mono, Chromium, LuaJIT) has no such button.
 
 - macOS checks all an app holds before its first start, unless Installer put it there: 128 GB take minutes, with nothing
@@ -56,10 +56,12 @@ program that keeps its files outside its app (.NET, Unity's Mono, Chromium, LuaJ
 - The app is the package's root, not a component: Installer would else update a copy it finds elsewhere, a backup for
   instance. The scripts (`launcher/Logic/InstallerScripts.swift`) remove a former copy, and only one DAISY made, give the
   app to the user, and restore the DAISY folder only when there is none.
-- `pkgbuild` writes the content on the disk of the package first (a hidden `.TemporaryItems`; for the Mac's own disk, the
-  app's temporary folder), then the package: that disk needs room for the game twice, and no other. It cannot work on
-  exFAT: the launcher tries with an empty package, and if that fails makes the installer on the Mac's disk (twice the
-  room there), then copies it. It checks the room first.
+- The launcher writes the package itself (`PackageWriter.swift`, `PackageContent.swift`), in the format of `pkgbuild
+  --large-payload --compression latest`: a `xar` archive whose `LargeSegmentedPayload` is a `cpio` archive, with files cut
+  in parts of 1 GB, in `pbzx` blocks of 16 MB. A block that hardly gets smaller is stored as it is, as `pkgbuild` does. All
+  the cores work, and the content is written once, straight to the chosen disk, whatever its format: 6.5 GB of a game take
+  19 s. `pkgbuild` writes the content twice, cannot work on exFAT, and was at 40 MB a second. `mkbom` makes the list.
+- macOS 12 is the first that reads this format. `tests/launcher/installer.py` has macOS's own installer read it.
 - A file that a sandboxed app writes is quarantined: macOS would refuse the scripts and warn about the package. In a
   folder the user chose, `com.apple.security.files.user-selected.executable` lifts that. A sandboxed tool has the rights
   of its parent, that folder included. The mark of a downloaded program is put on its installer.

@@ -2,10 +2,7 @@ import CoreServices
 import Foundation
 
 /// The installer (.pkg) of a converted game: its app, with the program's files in it, and a copy of its DAISY folder
-/// (saves, choices, shaders met). macOS makes it with its own `pkgbuild`, so neither DAISY nor Xcode is needed.
-///
-/// `pkgbuild` first writes the whole content on the disk of the package, then the package: that disk needs room for the
-/// game twice. Where it cannot work (exFAT), the package is made on the Mac's disk, then copied.
+/// (saves, choices, shaders met). `PackageWriter` makes it where the user wants it, so neither DAISY nor Xcode is needed.
 struct InstallerPackage {
     enum Failure: Error, Equatable {
         case noRoom(place: URL, needed: Int64, available: Int64)
@@ -38,36 +35,16 @@ struct InstallerPackage {
         return file
     }
 
-    nonisolated static func size(of folder: URL) -> Int64 {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey]
-        let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys))
-        var size: Int64 = 0
-        while let file = files?.nextObject() as? URL {
-            guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true else { continue }
-            size += Int64(values.fileSize ?? 0)
-        }
-        return size
-    }
-
     /// Some room more than the content, for the package's own lists and for the Mac.
     static func room(for size: Int64) -> Int64 { size + size / 50 + 500_000_000 }
 
-    /// `needs`: how many times the game has to fit on the disk of each folder.
-    static func check(size: Int64, needs: [(folder: URL, times: Int)], place: URL) throws {
-        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeMaximumFileSizeKey]
-        let largest = Int64(try place.resourceValues(forKeys: keys).volumeMaximumFileSize ?? .max)
+    static func check(size: Int64, place: URL) throws {
+        let values = try place.resourceValues(forKeys: [.volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeMaximumFileSizeKey])
+        let largest = Int64(values.volumeMaximumFileSize ?? .max), needed = room(for: size)
         if largest > 0, largest < size { throw Failure.filesTooSmall(place: place) }
-        var disks: [Int?: (folder: URL, times: Int)] = [:]
-        for need in needs {
-            let disk = try FileManager.default.attributesOfItem(atPath: need.folder.path)[.systemNumber] as? Int
-            disks[disk] = (need.folder, need.times + (disks[disk]?.times ?? 0))
-        }
-        for (folder, times) in disks.values {
-            let values = try folder.resourceValues(forKeys: keys), needed = room(for: size) * Int64(times)
-            // the second is 0 on a volume that is not the Mac's own
-            let free = max(Int64(values.volumeAvailableCapacity ?? 0), values.volumeAvailableCapacityForImportantUsage ?? 0)
-            if free < needed { throw Failure.noRoom(place: folder, needed: needed, available: free) }
-        }
+        // the second is 0 on a volume that is not the Mac's own
+        let free = max(Int64(values.volumeAvailableCapacity ?? 0), values.volumeAvailableCapacityForImportantUsage ?? 0)
+        if free < needed { throw Failure.noRoom(place: place, needed: needed, available: free) }
     }
 
     /// The scripts' folder, but for the archive of the saves.
@@ -97,10 +74,32 @@ struct InstallerPackage {
         guard getxattr(file.path, "com.apple.quarantine", nil, 0, 0, 0) > 0 else { throw Failure.tool("com.apple.quarantine") }
     }
 
-    /// The app is the package's root, not a component in it: the installer would else put it where it finds another copy.
-    func arguments(scripts: URL, components: URL, output: URL) -> [String] {
-        ["--root", app.path, "--component-plist", components.path, "--scripts", scripts.path,
-         "--install-location", "/Applications/\(app.lastPathComponent)", "--identifier", "\(identifier).installer", "--version", "1",
-         "--large-payload", "--min-os-version", "12.0", output.path]
+    /// `tar`'s arguments for the scripts' archive, in the format the installer reads.
+    static func scriptsArguments(scripts: URL, archive: URL) -> [String] {
+        ["-czf", archive.path, "--format", "odc", "--no-xattrs", "--no-mac-metadata", "--uid", "0", "--gid", "0", "-C", scripts.path, "."]
+    }
+
+    /// The package's description, as `pkgbuild` writes it. The app is the package's root, not a component in it: the
+    /// installer would else put it where it finds another copy.
+    func information(files: Int, size: Int64) -> String {
+        func quoted(_ text: String) -> String {
+            text.replacing("&", with: "&amp;").replacing("<", with: "&lt;").replacing(">", with: "&gt;").replacing("\"", with: "&quot;")
+        }
+        return """
+        <?xml version="1.0" encoding="utf-8"?>
+        <pkg-info overwrite-permissions="true" relocatable="false" identifier="\(quoted(identifier)).installer" postinstall-action="none" version="1" format-version="2" install-location="/Applications/\(quoted(app.lastPathComponent))" auth="root" minimumSystemVersion="12.0">
+            <payload large-segmented="true" numberOfFiles="\(files)" installKBytes="\(size / 1024)"/>
+            <bundle-version/>
+            <upgrade-bundle/>
+            <update-bundle/>
+            <atomic-update-bundle/>
+            <strict-identifier/>
+            <relocate/>
+            <scripts>
+                <preinstall file="./preinstall" timeout="600"/>
+                <postinstall file="./postinstall" timeout="600"/>
+            </scripts>
+        </pkg-info>
+        """
     }
 }

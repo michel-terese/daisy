@@ -1,6 +1,6 @@
 import AppKit
 
-/// Quitting stops the installer being made: `pkgbuild` would go on alone, and leave a file as large as the game.
+/// Quitting stops the installer being made: it would leave a file as large as the part that is written.
 final class LauncherDelegate: NSObject, NSApplicationDelegate {
     var maker: PackageMaker?
 
