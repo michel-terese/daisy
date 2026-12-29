@@ -30,16 +30,19 @@ struct LauncherView: View {
                     }
                 }
                 if let maker = model.maker { InstallerSection(model: model, maker: maker) }
-                Section {
-                    Toggle(isOn: $model.hidesLauncher) {
-                        Text(texts.hide)
-                        Text(texts.hideHelp)
-                    }
-                    .toggleStyle(.checkbox)
-                }
             }
             .formStyle(.grouped)
             Divider()
+            // about the window itself: apart from the sections, which are about the game
+            Toggle(isOn: $model.hidesLauncher) {
+                Text(texts.hide)
+                Text(texts.hideHelp)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .toggleStyle(.checkbox)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding([.horizontal, .top])
             HStack {
                 Button(texts.defaults, action: model.restoreDefaults)
                     .disabled(model.hasDefaults)

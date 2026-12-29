@@ -56,8 +56,10 @@ program that keeps its files outside its app (.NET, Unity's Mono, Chromium, LuaJ
 - The app is the package's root, not a component: Installer would else update a copy it finds elsewhere, a backup for
   instance. The scripts (`launcher/Logic/InstallerScripts.swift`) remove a former copy, and only one DAISY made, give the
   app to the user, and restore the DAISY folder only when there is none.
-- `pkgbuild` writes the content in the app's temporary folder first, whatever `TMPDIR` says, then the package: each of
-  the two disks needs room for the game, and the launcher checks it first.
+- `pkgbuild` writes the content on the disk of the package first (a hidden `.TemporaryItems`; for the Mac's own disk, the
+  app's temporary folder), then the package: that disk needs room for the game twice, and no other. It cannot work on
+  exFAT: the launcher tries with an empty package, and if that fails makes the installer on the Mac's disk (twice the
+  room there), then copies it. It checks the room first.
 - A file that a sandboxed app writes is quarantined: macOS would refuse the scripts and warn about the package. In a
   folder the user chose, `com.apple.security.files.user-selected.executable` lifts that. A sandboxed tool has the rights
   of its parent, that folder included. The mark of a downloaded program is put on its installer.

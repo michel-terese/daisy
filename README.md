@@ -108,8 +108,8 @@ that embed Chromium (CEF) get the Mac's own Chromium of the same version.
 - A full-screen 32-bit Direct3D 9 game that uses the full window layer switches between full screen and a window with
   Control-Command-F (or the window's green button), and starts the way you left it. The launcher's **Full screen** box is the same choice.
 - To keep a game, or take it to another Mac, click **Create Installer…** in its launcher: one `.pkg` holds the game and your
-  saves, without DAISY. It needs free space for the game twice, and macOS 12 or later where it's installed. Saves are put
-  back only on a Mac that has none for that game.
+  saves, without DAISY. The disk you choose needs free space for the game twice (an exFAT disk once, and the Mac's own
+  disk twice). It installs on macOS 12 or later, and puts the saves back only on a Mac that has none for that game.
 - To start a full-screen 32-bit game in a window, clear that box, or start it from Terminal with `PE2_WINDOWED=1`, for example
   `PE2_WINDOWED=1 open -a "My Game"`.
 

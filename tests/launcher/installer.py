@@ -3,7 +3,7 @@
 It is made of a small app, opened by macOS's own installer for this user only (~/Applications), and the app has to be
 whole, signed, and start at once; the saves come back when there are none, and a second installation leaves those that
 are there, and no file of the app before. An app DAISY did not make is not replaced. A stopped one leaves nothing."""
-import os, plistlib, shutil, subprocess, sys, time, unicodedata
+import os, plistlib, shutil, subprocess, sys, threading, time, unicodedata
 H = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); bad = 0
 def ok(c, w, more=''):
     global bad; bad += not c; print('ok  ' if c else 'FAIL', w, '' if c else more, flush=True)
@@ -48,6 +48,19 @@ if __name__ == '__main__':
         img = w + '/small.dmg'; sh('hdiutil', 'create', '-size', '100m', '-fs', 'APFS', '-volname', f'essai{os.getpid()}', img); m = w + '/mnt'; os.makedirs(m); sh('hdiutil', 'attach', img, '-mountpoint', m, '-nobrowse')
         try: r = make(place=m); ok('noRoom' in r and not [x for x in os.listdir(m) if x.startswith('.installer')] and temp() == [], 'a disk too small is told before the work', r)
         finally: sh('hdiutil', 'detach', m, '-force')
+        for fs in ('APFS', 'ExFAT'):   # another disk: written there and nowhere else, or by way of the Mac's own where pkgbuild cannot work
+            img, m = f'{w}/{fs}.dmg', f'{w}/{fs}'; os.makedirs(m); sh('hdiutil', 'create', '-size', '2500m', '-fs', fs, '-volname', f'E{os.getpid()}', img); sh('hdiutil', 'attach', img, '-mountpoint', m, '-nobrowse')
+            def left(): i = f'{m}/.TemporaryItems/folders.{os.getuid()}/TemporaryItems'; return temp() + [x for x in os.listdir(m) if x.startswith('.installer')] + [x for x in (os.listdir(i) if os.path.isdir(i) else []) if 'pkgbuild' in x]
+            shutil.rmtree(there, ignore_errors=True); most, done = [0], threading.Event()
+            def watch():
+                while not done.wait(.3): most[0] = max(most[0], sum(os.lstat(os.path.join(a, f)).st_size for a, _, x in os.walk(T) for f in x if os.path.lexists(os.path.join(a, f))))
+            try:
+                r = make('cancel', place=m); ok(r.startswith('cancelled') and left() == [], f'{fs} disk: stopped, nothing is left', r + str(left()))
+                h = threading.Thread(target=watch); h.start(); r = make(place=m); done.set(); h.join()
+                ok(unicodedata.normalize('NFC', r) == f'{t}.pkg followed' and left() == [] and (most[0] < 50 << 20) == (fs == 'APFS'), f"{fs} disk: made there, with {most[0] >> 20} MB on the Mac's own", r + str(left()))
+                r = sh('/usr/sbin/installer', '-pkg', f'{m}/{t}.pkg', '-target', 'CurrentUserHomeDirectory') if fs == 'ExFAT' else None
+                if r: ok(r.returncode == 0 and sh('codesign', '--verify', '--strict', there).returncode == 0 and sh('xattr', '-p', 'com.apple.quarantine', f'{m}/{t}.pkg').returncode != 0, 'and it installs, without a warning', r.stdout + r.stderr)
+            finally: done.set(); sh('hdiutil', 'detach', m, '-force')
         os.rename(C + '/Resources/drive_c', C + '/Resources/other'); ok(make() == 'none', 'no installer for a program whose files are not in its app')
     finally:
         shutil.rmtree(there, ignore_errors=True); shutil.rmtree(os.path.dirname(d), ignore_errors=True); sh('pkgutil', '--volume', os.path.expanduser('~'), '--forget', 'daisy.installertest.installer')

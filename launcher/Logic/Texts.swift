@@ -61,8 +61,8 @@ struct Texts {
         func volume(_ url: URL) -> String { (try? url.resourceValues(forKeys: [.volumeLocalizedNameKey]).volumeLocalizedName) ?? url.path }
         return switch failure {
         case .noRoom(let place, let needed, let available):
-            pick("Creating it takes \(bytes(needed)) free on “\(volume(place))”, which has \(bytes(available)). macOS also needs room on the Mac’s own disk while it works.",
-                 "Sa création demande \(bytes(needed)) libres sur « \(volume(place)) », qui en a \(bytes(available)). macOS a aussi besoin de place sur le disque du Mac pendant l’opération.")
+            pick("Creating it takes \(bytes(needed)) free on “\(volume(place))”, which has \(bytes(available)).",
+                 "Sa création demande \(bytes(needed)) libres sur « \(volume(place)) », qui en a \(bytes(available)).")
         case .filesTooSmall(let place):
             pick("The format of “\(volume(place))” does not take a file this large. Choose a disk in APFS, Mac OS Extended or exFAT.",
                  "Le format de « \(volume(place)) » n’accepte pas un fichier aussi gros. Choisissez un disque en APFS, Mac OS étendu ou exFAT.")

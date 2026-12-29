@@ -4,8 +4,8 @@ import Foundation
 /// The installer (.pkg) of a converted game: its app, with the program's files in it, and a copy of its DAISY folder
 /// (saves, choices, shaders met). macOS makes it with its own `pkgbuild`, so neither DAISY nor Xcode is needed.
 ///
-/// `pkgbuild` first writes the whole content in the temporary folder, whatever it is told, then the package: each place
-/// needs room for the game.
+/// `pkgbuild` first writes the whole content on the disk of the package, then the package: that disk needs room for the
+/// game twice. Where it cannot work (exFAT), the package is made on the Mac's disk, then copied.
 struct InstallerPackage {
     enum Failure: Error, Equatable {
         case noRoom(place: URL, needed: Int64, available: Int64)
@@ -52,25 +52,21 @@ struct InstallerPackage {
     /// Some room more than the content, for the package's own lists and for the Mac.
     static func room(for size: Int64) -> Int64 { size + size / 50 + 500_000_000 }
 
-    static func check(size: Int64, temporary: URL, place: URL) throws {
+    /// `needs`: how many times the game has to fit on the disk of each folder.
+    static func check(size: Int64, needs: [(folder: URL, times: Int)], place: URL) throws {
         let keys: Set<URLResourceKey> = [.volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey, .volumeMaximumFileSizeKey]
-        func values(_ url: URL) throws -> (free: Int64, largest: Int64) {
-            let values = try url.resourceValues(forKeys: keys)
+        let largest = Int64(try place.resourceValues(forKeys: keys).volumeMaximumFileSize ?? .max)
+        if largest > 0, largest < size { throw Failure.filesTooSmall(place: place) }
+        var disks: [Int?: (folder: URL, times: Int)] = [:]
+        for need in needs {
+            let disk = try FileManager.default.attributesOfItem(atPath: need.folder.path)[.systemNumber] as? Int
+            disks[disk] = (need.folder, need.times + (disks[disk]?.times ?? 0))
+        }
+        for (folder, times) in disks.values {
+            let values = try folder.resourceValues(forKeys: keys), needed = room(for: size) * Int64(times)
             // the second is 0 on a volume that is not the Mac's own
-            return (max(Int64(values.volumeAvailableCapacity ?? 0), values.volumeAvailableCapacityForImportantUsage ?? 0),
-                    Int64(values.volumeMaximumFileSize ?? .max))
-        }
-        func device(_ url: URL) throws -> Int? {
-            try FileManager.default.attributesOfItem(atPath: url.path)[.systemNumber] as? Int
-        }
-        let room = room(for: size), target = try values(place)
-        if target.largest > 0, target.largest < size { throw Failure.filesTooSmall(place: place) }
-        let shared = try device(temporary) == device(place)
-        let needed = shared ? room * 2 : room
-        if target.free < needed { throw Failure.noRoom(place: place, needed: needed, available: target.free) }
-        if !shared {
-            let free = try values(temporary).free
-            if free < room { throw Failure.noRoom(place: temporary, needed: room, available: free) }
+            let free = max(Int64(values.volumeAvailableCapacity ?? 0), values.volumeAvailableCapacityForImportantUsage ?? 0)
+            if free < needed { throw Failure.noRoom(place: folder, needed: needed, available: free) }
         }
     }
 
