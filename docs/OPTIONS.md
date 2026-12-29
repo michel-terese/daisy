@@ -39,11 +39,28 @@ from the launcher would lose the environment and make a second icon.
   `launcher=off`, unless ⌥ is held. `DAISY_LAUNCHER=0` skips it and `DAISY_LAUNCHER=1` shows it, whatever the file says.
 - Its window is ordered in front: macOS opens the window of an app started from a Terminal beneath the Terminal's own. A
   first start can take several seconds before it, the time macOS needs to load a large program.
-- It is signed with `com.apple.security.files.user-selected.read-write` alone. macOS ends a program that asks for a sandbox
+- It is signed with `com.apple.security.files.user-selected.read-write` and `.executable` alone. macOS ends a program that asks for a sandbox
   again in a process that has one, unless it asks to inherit it, and then shows it no panel to choose a folder.
 - Most converted games ask for one pixel a point in the `Info.plist` both share; the launcher changes that key in memory
   (`launcher/Views/Main.swift`). A 32-bit program built with the full window layer asks for a Retina screen's density: its
   text is drawn with it (`w64/draw.h`, `DAISY_DENSE=0` turns it off), and what the program reads stays the same.
+
+## The installer
+
+"Create Installer…" makes one `.pkg` with the app (the program's files are in it) and an archive of its DAISY folder, in a
+folder the user chooses (`launcher/Logic/PackageMaker.swift`). It needs neither DAISY nor Xcode: macOS has `pkgbuild`. A
+program that keeps its files outside its app (.NET, Unity's Mono, Chromium, LuaJIT) has no such button.
+
+- macOS checks all an app holds before its first start, unless Installer put it there: 128 GB take minutes, with nothing
+  on the screen. An app that is copied is checked again, an installed one starts at once.
+- The app is the package's root, not a component: Installer would else update a copy it finds elsewhere, a backup for
+  instance. The scripts (`launcher/Logic/InstallerScripts.swift`) remove a former copy, and only one DAISY made, give the
+  app to the user, and restore the DAISY folder only when there is none.
+- `pkgbuild` writes the content in the app's temporary folder first, whatever `TMPDIR` says, then the package: each of
+  the two disks needs room for the game, and the launcher checks it first.
+- A file that a sandboxed app writes is quarantined: macOS would refuse the scripts and warn about the package. In a
+  folder the user chose, `com.apple.security.files.user-selected.executable` lifts that. A sandboxed tool has the rights
+  of its parent, that folder included. The mark of a downloaded program is put on its installer.
 
 ## Adding a game
 
@@ -64,4 +81,5 @@ changes. A program that another one starts (`--companion`) is told of all of the
 
 `python3 -I -B games/games.py --selftest`, then `python3 -I -B tests/launcher/run.py <work folder>`: the launcher's logic,
 and the same files read by the launcher and by the program. `tests/launcher/cores32.py <work folder>` converts a 32-bit
-program and checks what it is told of the processors.
+program and checks what it is told of the processors. `tests/launcher/installer.py <work folder>` makes an installer and
+installs it, for this user only.

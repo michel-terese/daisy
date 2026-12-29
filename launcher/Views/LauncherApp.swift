@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct LauncherApp: App {
+    @NSApplicationDelegateAdaptor private var delegate: LauncherDelegate
     @State private var model: LauncherModel?
 
     init() {
@@ -10,14 +11,19 @@ struct LauncherApp: App {
         let folder = GameFolder(app: app, executableName: name, home: account, containerHome: URL.homeDirectory)
         let game = try? GameDescription.load(from: app.appending(path: "Contents/Resources/daisy-game.json"))
         let title = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? name
-        _model = State(initialValue: game.map { LauncherModel(game: $0, name: title, folder: folder) })
+        let package = InstallerPackage(app: app, folder: folder.root, title: title, identifier: Bundle.main.bundleIdentifier ?? "daisy.\(name)")
+        _model = State(initialValue: game.map { LauncherModel(game: $0, name: title, folder: folder, package: package) })
     }
 
     var body: some Scene {
         Window(model?.title ?? "DAISY", id: "launcher") {
             if let model {
                 LauncherView(model: model)
-                    .task { comeToFront() }
+                    .task {
+                        comeToFront()
+                        delegate.maker = model.maker
+                        model.maker?.removeLeftovers()
+                    }
             } else {
                 ContentUnavailableView(Texts(language: .preferred()).noDescription, systemImage: "exclamationmark.triangle")
                     .frame(minWidth: 420, minHeight: 240)

@@ -23,7 +23,8 @@ Every converted app is signed with the App Sandbox (`app/convert.sh`, `install_a
   to that folder first (`runtime/overlay.c`, `w64/overlay.c`). The 64-bit programs that read files without DAISY's layer
   (.NET, Unity's Mono, Chromium, LuaJIT) keep them in that folder. A program whose files are in the app may also make the folder and the two above it when they are missing,
   as on a Mac the app was copied to; it can read the names of the other games' folders, not what is in them;
-- files the user picks in an open or save panel;
+- files the user picks in an open or save panel. An app with the launcher may also write there files macOS does not
+  quarantine: the installer the launcher makes. It carries the mark of the app it was made from, if that has one;
 - game controllers;
 - the network only when the program names a network library or call.
 

@@ -14,17 +14,21 @@ final class LauncherModel {
     private var file: OptionsFile
     var problem: String?
     var notice: String?
+    var noticeTitle = ""
+    /// Makes the game's installer; nil when the program's files are not in the app.
+    let maker: PackageMaker?
 
     /// - Parameters:
     ///   - name: the app's name, which is the title: an app can hold several games, each with a title of its own.
     ///   - preferences: the app's, which the launcher and the game share.
-    init(game: GameDescription, name: String, folder: GameFolder, language: Language = .preferred(),
+    init(game: GameDescription, name: String, folder: GameFolder, package: InstallerPackage? = nil, language: Language = .preferred(),
          environment: [String: String] = ProcessInfo.processInfo.environment,
          preferences: UserDefaults = .standard,
          startGame: @escaping @MainActor (String) -> Int32 = GameStarter.start) {
         self.game = game
         title = name
         self.folder = folder
+        maker = package.map { PackageMaker(package: $0) }
         self.language = language
         self.environment = environment
         self.startGame = startGame
@@ -69,7 +73,7 @@ final class LauncherModel {
 
     /// Writes the choices, then starts the game. When they cannot be written the game is not started without them.
     func play() {
-        guard save() else { return }
+        guard maker?.isRunning != true, save() else { return }
         let error = startGame(folder.executable.path)
         if error != 0 { problem = texts.notStarted(String(cString: strerror(error))) }
     }
@@ -107,9 +111,27 @@ final class LauncherModel {
             }
             // kept from the saves' own folder down, so that the folder it is kept in can be imported in turn
             let inside = place.pathComponents.dropFirst(saves.pathComponents.count - 1).joined(separator: "/")
+            noticeTitle = texts.importDone
             notice = texts.imported(former: try folder.importSaves(from: source, to: place, named: inside)?.path)
         } catch {
             problem = texts.notImported(error.localizedDescription)
+        }
+    }
+
+    /// Makes the installer in the folder the user chose. The choices of the window go in it.
+    func makeInstaller(in choice: Result<URL, any Error>) async {
+        guard let maker, save() else { return }
+        do {
+            let place = try choice.get()
+            let opened = place.startAccessingSecurityScopedResource()
+            defer { if opened { place.stopAccessingSecurityScopedResource() } }
+            guard let file = try await maker.make(in: place) else { return }
+            noticeTitle = texts.installerDone
+            notice = texts.installerMade(file.lastPathComponent, in: place.path)
+        } catch let failure as InstallerPackage.Failure {
+            problem = texts.installerNotMade(failure)
+        } catch {
+            problem = texts.installerNotMade(.tool(error.localizedDescription))
         }
     }
 }

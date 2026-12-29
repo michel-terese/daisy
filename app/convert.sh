@@ -166,18 +166,20 @@ install_app() {   # install_app <title> <work folder>: the .app in $1.app moves 
         # libraries count on it (curl's resolver wakes its thread through a socket pair it binds and accepts on
         # 127.0.0.1; the sandbox refused bind/listen with EPERM and every lookup failed to start); a converted Mac app
         # keeps the device and personal-data entitlements it had
+        local maker=""; [ -n "$carried" ] && [ -f "$APPS/$1.app/Contents/MacOS/launcher" ] && maker=1
         "$PY" -I -c 'import plistlib, sys
 ek, ev, net, mic, orig, out = sys.argv[1:7]
 d = {"com.apple.security.app-sandbox": True, "com.apple.security.files.user-selected.read-write": True, "com.apple.security.device.usb": True}
 if net: d["com.apple.security.network.client"] = d["com.apple.security.network.server"] = True
 if mic: d["com.apple.security.device.audio-input"] = True
+if sys.argv[8]: d["com.apple.security.files.user-selected.executable"] = True   # the installer the launcher makes (launcher/Logic/PackageMaker.swift)
 keep = ("com.apple.security.device.", "com.apple.security.personal-information.", "com.apple.security.print", "com.apple.security.files.downloads.", "com.apple.security.assets.")
 for k in orig.split():
     if k.startswith(keep): d[k] = True
 up = []; p = ev.rsplit("/", 1)[0]
 while sys.argv[7] and ev.startswith("/Library/Application Support/") and p != "/Library/Application Support": up.insert(0, p); p = p.rsplit("/", 1)[0]
 d["com.apple.security.temporary-exception.files.%s.read-write" % ek] = up + [ev + "/"]
-open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS:-}" "$ent" "$carried" && plok "$ent" || { unsealed; echo "FAILED: the sandbox settings for $1 could not be written"; exit 1; }
+open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS:-}" "$ent" "$carried" "$maker" && plok "$ent" || { unsealed; echo "FAILED: the sandbox settings for $1 could not be written"; exit 1; }
         local se; se=$(codesign -s - -f --deep --entitlements "$ent" "$APPS/$1.app" 2>&1) || se=$(codesign -s - -f --entitlements "$ent" "$APPS/$1.app" 2>&1) \
             || { unsealed; echo "FAILED: $1 could not be signed (macOS will not open it): $(printf '%s' "$se" | tail -1)"; exit 1; }
         # the tools the program starts (Contents/Helpers: shtool, conv12, the plug-in hosts) and the programs converted
@@ -199,7 +201,7 @@ open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS
         # has "inherit" alone: the launcher asks for the files the user chooses, and for nothing else
         local la="$APPS/$1.app/Contents/MacOS/launcher" lent="$es/.launcher-entitlements.plist"
         if [ -f "$la" ] && [ -f "$APPS/$1.app/Contents/Resources/daisy-game.json" ]; then
-            "$PY" -I -c 'import plistlib, sys; open(sys.argv[1], "wb").write(plistlib.dumps({"com.apple.security.files.user-selected.read-write": True}))' "$lent" && plok "$lent" \
+            "$PY" -I -c 'import plistlib, sys; open(sys.argv[1], "wb").write(plistlib.dumps({"com.apple.security.files.user-selected.read-write": True, "com.apple.security.files.user-selected.executable": True}))' "$lent" && plok "$lent" \
                 && codesign -s - -f --entitlements "$lent" "$la" >/dev/null 2>&1 || { unsealed; echo "FAILED: the launcher in $1 could not be signed"; exit 1; }
             hn=$((hn + 1))
         fi
@@ -216,6 +218,9 @@ open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS
         if [ -z "$full" ]; then codesign -s - -f --entitlements "$ent" "$big" >/dev/null 2>&1; else codesign -s - -f "$big" >/dev/null 2>&1; fi \
             || { echo "FAILED: $1 could not be signed (macOS will not open it)"; exit 1; }
     fi
+    # macOS looks for malware in all an app holds before its first start, minutes for a large game, with nothing on the
+    # screen. Its own tool does that now, once for this copy (without it, or if it fails, the first start does it)
+    if [ -x /usr/bin/gktool ]; then echo "PROGRESS 99"; echo "STAGE macOS checks the app"; /usr/bin/gktool scan "$big" >/dev/null 2>&1 </dev/null; fi
     if [ -n "$SRC_Q" ]; then
         xattr -w com.apple.quarantine "$SRC_Q" "$APPS/$1.app" 2>/dev/null \
           && echo "NOTE It came from the internet: the first time you open it, macOS checks it and asks you to confirm (Privacy & Security, Open Anyway)."

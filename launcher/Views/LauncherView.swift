@@ -29,6 +29,7 @@ struct LauncherView: View {
                         }
                     }
                 }
+                if let maker = model.maker { InstallerSection(model: model, maker: maker) }
                 Section {
                     Toggle(isOn: $model.hidesLauncher) {
                         Text(texts.hide)
@@ -46,17 +47,18 @@ struct LauncherView: View {
                 Button(texts.play, systemImage: "play.fill", action: model.play)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
+                    .disabled(model.maker?.isRunning == true)
             }
             .controlSize(.large)
             .padding()
         }
-        .frame(width: 560, height: (model.saves == nil ? 520 : 680) + (model.mainOptions.count > 2 ? 80 : 0))
+        .frame(width: 560, height: (model.saves == nil ? 520 : 680) + (model.mainOptions.count > 2 ? 80 : 0) + (model.maker == nil ? 0 : 110))
         .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder], onCompletion: model.importSaves)
         .alert(texts.problem, isPresented: Binding { model.problem != nil } set: { if !$0 { model.problem = nil } }) {
         } message: {
             Text(model.problem ?? "")
         }
-        .alert(texts.importDone, isPresented: Binding { model.notice != nil } set: { if !$0 { model.notice = nil } }) {
+        .alert(model.noticeTitle, isPresented: Binding { model.notice != nil } set: { if !$0 { model.notice = nil } }) {
         } message: {
             Text(model.notice ?? "")
         }
