@@ -22,6 +22,7 @@ if __name__ == '__main__':
     sp.write(w, 'startprogram', fibers.program(FIRST, DATA, FNS)); sp.write(w, 'other', fibers.program(OTHER, DATA, FNS))
     text = {'sub/in.txt': 'base in the app', 'big.dat': 'x' * 100000, 'set.cfg': 'as delivered'}
     for f, t in text.items(): open(f'{src}/{f}', 'w').write(t); os.utime(f'{src}/{f}', (1.6e9, 1.6e9))
+    for f in ('.DS_Store', 'sub/.DS_Store'): open(f'{src}/{f}', 'w').write('Finder')
     subprocess.run(['/usr/bin/xattr', '-w', 'com.apple.FinderInfo', '0' * 32, src + '/big.dat'])   # the signature refuses it in an app
     games = os.path.expanduser(f'~/Library/Application Support/DAISY/essai-{os.getpid()}'); apps, home = w + '/apps', w + '/home'; os.makedirs(apps); os.makedirs(home)
     title = 'Carried test'; app, d = f'{apps}/{title}.app', f'{games}/{title}'; res = app + '/Contents/Resources'
@@ -37,6 +38,7 @@ if __name__ == '__main__':
     try:
         os.makedirs(games); convert()
         ok(all(rd(f'{res}/drive_c/data/{f}') == t for f, t in text.items()), 'the program\'s files are in the app'); ok(rd(res + '/daisy-root').startswith('~/'), 'the app names nobody'); ok(signed(), 'the signature is good')
+        ok(not any('.DS_Store' in fs for _, _, fs in os.walk(app)) and os.path.exists(src + '/.DS_Store'), 'no .DS_Store in the app; those of the source stay'); ok(os.listdir(apps) == [title + '.app'], 'nothing is left beside the app')
         shutil.rmtree(d); r = run(); ok(r == 42, f'it runs with no DAISY folder yet, and its second program sees what it wrote (exit {r})')
         ok(rd(d + '/data/sub/in.txt') == 'NEW! in the app' and sorted(os.listdir(d + '/data')) == ['sub'], 'only what it wrote is in the DAISY folder'); ok(signed(), 'the app has not changed')
         # the layout from before

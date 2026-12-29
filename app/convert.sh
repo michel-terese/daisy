@@ -151,6 +151,12 @@ install_app() {   # install_app <title> <work folder>: the .app in $1.app moves 
     fi
     mkdir -p "$APPS"; rm -rf "$APPS/$an.app"; mv "$1.app" "$APPS/$an.app" || { echo "FAILED: could not install $1 in $APPS"; exit 1; }
     set -- "$an" "$2"
+    # the Finder's notes about how a folder was shown on some Mac are no part of the program
+    find "$APPS/$1.app" -name .DS_Store -type f -delete 2>/dev/null
+    # codesign reads the whole app at each pass, one file at a time: the game's files wait outside, and tools/seal.py
+    # adds them to the seal at the end, read on all cores
+    local fast="" big="$APPS/$1.app"; [ -n "$carried" ] && "$PY" -I -B "$K/kit/tools/seal.py" aside "$big" 2>/dev/null && fast=1
+    unsealed() { [ -n "$fast" ] && "$PY" -I -B "$K/kit/tools/seal.py" drop "$big"; }
 
     if [ -z "$full" ]; then
         # the game's DAISY folder, and what is in it. An app that makes it at its first start on a Mac also needs the
@@ -171,9 +177,9 @@ for k in orig.split():
 up = []; p = ev.rsplit("/", 1)[0]
 while sys.argv[7] and ev.startswith("/Library/Application Support/") and p != "/Library/Application Support": up.insert(0, p); p = p.rsplit("/", 1)[0]
 d["com.apple.security.temporary-exception.files.%s.read-write" % ek] = up + [ev + "/"]
-open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS:-}" "$ent" "$carried" && plok "$ent" || { echo "FAILED: the sandbox settings for $1 could not be written"; exit 1; }
+open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS:-}" "$ent" "$carried" && plok "$ent" || { unsealed; echo "FAILED: the sandbox settings for $1 could not be written"; exit 1; }
         local se; se=$(codesign -s - -f --deep --entitlements "$ent" "$APPS/$1.app" 2>&1) || se=$(codesign -s - -f --entitlements "$ent" "$APPS/$1.app" 2>&1) \
-            || { echo "FAILED: $1 could not be signed (macOS will not open it): $(printf '%s' "$se" | tail -1)"; exit 1; }
+            || { unsealed; echo "FAILED: $1 could not be signed (macOS will not open it): $(printf '%s' "$se" | tail -1)"; exit 1; }
         # the tools the program starts (Contents/Helpers: shtool, conv12, the plug-in hosts) and the programs converted
         # with it (Contents/MacOS/<name>.exe) run in the app's sandbox,
         # which they inherit: --deep gave them the app's own entitlements, and a command-line tool with
@@ -181,11 +187,11 @@ open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS
         # Direct3D 9 shader was made and every draw was skipped (Battle vs Chess: a black screen, 0 draws/frame)
         local hent="$es/.helper-entitlements.plist"
         "$PY" -I -c 'import plistlib, sys; open(sys.argv[1], "wb").write(plistlib.dumps({"com.apple.security.app-sandbox": True, "com.apple.security.inherit": True}))' "$hent" && plok "$hent" \
-            || { echo "FAILED: the sandbox settings for $1's tools could not be written"; exit 1; }
+            || { unsealed; echo "FAILED: the sandbox settings for $1's tools could not be written"; exit 1; }
         local hn=0
         for h in "$APPS/$1.app/Contents/Helpers"/* "$APPS/$1.app/Contents/MacOS"/*.exe; do
             [ -f "$h" ] && file -b "$h" | grep -q Mach-O || continue
-            codesign -s - -f --entitlements "$hent" "$h" >/dev/null 2>&1 || { echo "FAILED: $(basename "$h") in $1 could not be signed"; exit 1; }
+            codesign -s - -f --entitlements "$hent" "$h" >/dev/null 2>&1 || { unsealed; echo "FAILED: $(basename "$h") in $1 could not be signed"; exit 1; }
             hn=$((hn + 1))
         done
         # the launcher takes the app's place in its process, which is in the sandbox already and stays there. macOS ends a
@@ -194,17 +200,21 @@ open(out, "wb").write(plistlib.dumps(d))' "$ek" "$ev" "$net" "$mic" "${ORIG_ENTS
         local la="$APPS/$1.app/Contents/MacOS/launcher" lent="$es/.launcher-entitlements.plist"
         if [ -f "$la" ] && [ -f "$APPS/$1.app/Contents/Resources/daisy-game.json" ]; then
             "$PY" -I -c 'import plistlib, sys; open(sys.argv[1], "wb").write(plistlib.dumps({"com.apple.security.files.user-selected.read-write": True}))' "$lent" && plok "$lent" \
-                && codesign -s - -f --entitlements "$lent" "$la" >/dev/null 2>&1 || { echo "FAILED: the launcher in $1 could not be signed"; exit 1; }
+                && codesign -s - -f --entitlements "$lent" "$la" >/dev/null 2>&1 || { unsealed; echo "FAILED: the launcher in $1 could not be signed"; exit 1; }
             hn=$((hn + 1))
         fi
         # the app is sealed again over its re-signed tools (without --deep: that would undo them)
         [ $hn -gt 0 ] && { se=$(codesign -s - -f --entitlements "$ent" "$APPS/$1.app" 2>&1) \
-            || { echo "FAILED: $1 could not be signed (macOS will not open it): $(printf '%s' "$se" | tail -1)"; exit 1; }; }
+            || { unsealed; echo "FAILED: $1 could not be signed (macOS will not open it): $(printf '%s' "$se" | tail -1)"; exit 1; }; }
         if [ -n "$FLAGGED_ALLOWED" ]; then echo "NOTE It runs in a sandbox: its own files${net:+ and the network}, and files you choose."
         else echo "NOTE It runs in a sandbox: its own files${net:+ and the network}, and files you choose. If it needs more, mark it for full access in DAISY."; fi
     else
         local se; se=$(codesign -s - -f --deep "$APPS/$1.app" 2>&1) || se=$(codesign -s - -f "$APPS/$1.app" 2>&1) \
-            || { echo "FAILED: $1 could not be signed (macOS will not open it): $(printf '%s' "$se" | tail -1)"; exit 1; }
+            || { unsealed; echo "FAILED: $1 could not be signed (macOS will not open it): $(printf '%s' "$se" | tail -1)"; exit 1; }
+    fi
+    if [ -n "$fast" ] && ! "$PY" -I -B "$K/kit/tools/seal.py" seal "$big"; then
+        if [ -z "$full" ]; then codesign -s - -f --entitlements "$ent" "$big" >/dev/null 2>&1; else codesign -s - -f "$big" >/dev/null 2>&1; fi \
+            || { echo "FAILED: $1 could not be signed (macOS will not open it)"; exit 1; }
     fi
     if [ -n "$SRC_Q" ]; then
         xattr -w com.apple.quarantine "$SRC_Q" "$APPS/$1.app" 2>/dev/null \
