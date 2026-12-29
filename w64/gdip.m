@@ -157,9 +157,9 @@ static gimg *img_decode(CFDataRef d) {
 }
 /* a file name as the program gave it, as a Mac path: a Windows one through DAISY's own mapping (w64_hpath, as
    CreateFileW does); a .NET program already passes Mac paths */
-static int host_path(const uint16_t *f, char *o, int n) { CFStringRef s = cfw(f, -1); char w[4096]; int ok = CFStringGetCString(s, w, sizeof w, kCFStringEncodingUTF8); CFRelease(s); if (!ok) return 0;
-    if (w[0] == '/') { snprintf(o, n, "%s", w); return 1; } int w64_hpath(const char *, char *, int); return w64_hpath(w, o, n) > 0; }
-static CFDataRef read_file(const uint16_t *f) { char p[4096]; if (!host_path(f, p, sizeof p)) return 0;
+static int host_path(const uint16_t *f, char *o, int n, int write) { CFStringRef s = cfw(f, -1); char w[4096]; int ok = CFStringGetCString(s, w, sizeof w, kCFStringEncodingUTF8); CFRelease(s); if (!ok) return 0;
+    if (w[0] == '/') { snprintf(o, n, "%s", w); return 1; } int w64_hpath(const char *, char *, int), w64_hpath_w(const char *, char *, int); return (write ? w64_hpath_w : w64_hpath)(w, o, n) > 0; }
+static CFDataRef read_file(const uint16_t *f) { char p[4096]; if (!host_path(f, p, sizeof p, 0)) return 0;
     NSData *d = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:p]]; return d ? CFDataCreate(0, d.bytes, d.length) : 0; }
 /* an IStream: Read is vtable slot 3, Write 4, Seek 5 */
 static CFDataRef read_stream(void *st) {
@@ -1032,7 +1032,7 @@ W64(gdiplus, GdipSaveImageToStream, int, gimg *m, void *st, const uint8_t *cls, 
     WINAPI64 uint32_t (*wrf)(void *, const void *, uint32_t, uint32_t *) = (*(void ***)st)[4]; uint32_t put = 0;
     uint32_t hr = GCALL(uint32_t, wrf, 4, st, CFDataGetBytePtr(d), (uint32_t)CFDataGetLength(d), &put); CFRelease(d); return hr ? Win32Error : Ok; }
 W64(gdiplus, GdipSaveImageToFile, int, gimg *m, const uint16_t *f, const uint8_t *cls, const uint8_t *params) { CHK(m, K_IMG); if (!f || !cls) return InvalidParameter; CFDataRef d = encode(m, cls, params); if (!d) return UnknownImageFormat;
-    char p[4096]; if (!host_path(f, p, sizeof p)) { CFRelease(d); return Win32Error; }
+    char p[4096]; if (!host_path(f, p, sizeof p, 1)) { CFRelease(d); return Win32Error; }
     BOOL ok = [[NSData dataWithBytes:CFDataGetBytePtr(d) length:CFDataGetLength(d)] writeToFile:[NSString stringWithUTF8String:p] atomically:YES]; CFRelease(d); return ok ? Ok : Win32Error; }
 W64(gdiplus, GdipSaveAdd, int, gimg *m, const uint8_t *params) { (void)m; (void)params; return NotImplemented; }
 W64(gdiplus, GdipSaveAddImage, int, gimg *m, gimg *n, const uint8_t *params) { (void)m; (void)n; (void)params; return NotImplemented; }

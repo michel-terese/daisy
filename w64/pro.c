@@ -13,7 +13,7 @@
 #include <pthread.h>
 #include <sys/sysctl.h>
 #include <mach/mach.h>
-void *w64_native_fn(const char *, const char *); int w64_wide(const uint16_t *, char *, int); int w64_hpath(const char *, char *, int);
+void *w64_native_fn(const char *, const char *); int w64_wide(const uint16_t *, char *, int); int w64_hpath_w(const char *, char *, int);
 static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
 #define K(n, r, ...) W64(KERNEL32, n, r, __VA_ARGS__)
 #define C(n, r, ...) W64(msvcrt, n, r, __VA_ARGS__)
@@ -103,7 +103,7 @@ K(GetLongPathNameW, uint32_t, const uint16_t *a, uint16_t *o, uint32_t n) { uint
 K(GetShortPathNameW, uint32_t, const uint16_t *a, uint16_t *o, uint32_t n) { return w_KERNEL32_GetLongPathNameW(a, o, n); }
 K(GetLongPathNameA, uint32_t, const char *a, char *o, uint32_t n) { uint32_t k = (uint32_t)strlen(a); if (o && n > k) { memmove(o, a, k + 1); return k; } return k + 1; }
 #include <fcntl.h>
-K(GetTempFileNameW, uint32_t, const uint16_t *d, const uint16_t *pre, uint32_t u, uint16_t *o) { for (int tries = 0; tries < 64; tries++) { uint32_t v = u ? u & 0xffff : arc4random_uniform(0xffff) + 1; int k = 0; for (; d[k] && k < 240; k++) o[k] = d[k]; if (k && o[k - 1] != '\\') o[k++] = '\\'; for (int i = 0; i < 3 && pre && pre[i]; i++) o[k++] = pre[i]; char b[16]; snprintf(b, 16, "%X.tmp", v); n2w(b, o + k, 12); if (u) return v; char h[1024], q[1024]; if (!w64_wide(o, h, 1024) || !w64_hpath(h, q, 1024)) return 0; int f = open(q, O_CREAT | O_EXCL | O_NOFOLLOW | O_RDWR, 0600); if (f >= 0) { close(f); return v; } if (errno != EEXIST) { err(3); return 0; } } err(80); return 0; }
+K(GetTempFileNameW, uint32_t, const uint16_t *d, const uint16_t *pre, uint32_t u, uint16_t *o) { for (int tries = 0; tries < 64; tries++) { uint32_t v = u ? u & 0xffff : arc4random_uniform(0xffff) + 1; int k = 0; for (; d[k] && k < 240; k++) o[k] = d[k]; if (k && o[k - 1] != '\\') o[k++] = '\\'; for (int i = 0; i < 3 && pre && pre[i]; i++) o[k++] = pre[i]; char b[16]; snprintf(b, 16, "%X.tmp", v); n2w(b, o + k, 12); if (u) return v; char h[1024], q[1024]; if (!w64_wide(o, h, 1024) || !w64_hpath_w(h, q, 1024)) return 0; int f = open(q, O_CREAT | O_EXCL | O_NOFOLLOW | O_RDWR, 0600); if (f >= 0) { close(f); return v; } if (errno != EEXIST) { err(3); return 0; } } err(80); return 0; }
 K(NeedCurrentDirectoryForExePathW, int, void *p) { return 1; }
 K(GetNumaHighestNodeNumber, int, uint32_t *o) { *o = 0; return 1; }
 K(GetVolumePathNameW, int, const uint16_t *p, uint16_t *o, uint32_t n) { n2w("C:\\", o, n); return 1; }

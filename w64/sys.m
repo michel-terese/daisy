@@ -117,7 +117,7 @@ W64(advapi32, CryptAcquireContextA, int, void **h, void *a, void *b, uint32_t t,
 W64(advapi32, CryptGenRandom, int, void *h, uint32_t n, void *p) { arc4random_buf(p, n); return 1; }
 W64(advapi32, CryptReleaseContext, int, void *h, uint32_t f) { return 1; }
 W64(bcrypt, BCryptGenRandom, uint32_t, void *h, void *p, uint32_t n, uint32_t f) { arc4random_buf(p, n); return 0; }
-static void appdata(void) { char p[1024]; if (w64_hpath("C:\\daisy\\AppData", p, 1024)) mkdir(p, 0755); }
+static void appdata(void) { char p[1024]; int w64_hpath_w(const char *, char *, int); if (w64_hpath_w("C:\\daisy\\AppData", p, 1024)) mkdir(p, 0755); }
 W64(shell32, SHGetFolderPathA, uint32_t, void *w, int id, void *t, uint32_t f, char *o) { appdata(); strcpy(o, "C:\\daisy\\AppData"); return 0; }
 #define APPDATA "C:\\daisy\\AppData"
 W64(shell32, SHGetFolderPathW, uint32_t, void *w, int id, void *t, uint32_t f, uint16_t *o) { appdata(); n2w(APPDATA, o, 260); return 0; }

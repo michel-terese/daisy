@@ -37,12 +37,13 @@ several minutes the first time. Converting the same 32-bit game again later (aft
 because only what changed gets rebuilt.
 
 When it's done, the app shows up in Applications with the program's own icon. What the game writes (saves, settings,
-learned shaders) is kept in `~/Library/Application Support/DAISY/Games/<title>`. Converting a 32-bit game again keeps it.
+learned shaders) is kept in `~/Library/Application Support/DAISY/Games/<title>`. Converting a Windows game again keeps it.
 
-A 32-bit Windows game carries all its own files in the app, so the app is all you need to copy to play it on another
+A Windows game carries all its own files in the app (except .NET programs, Unity games that use Mono, and programs built on
+Chromium or LuaJIT, whose files are in the folder above), so the app is all you need to copy to play it on another
 Apple silicon Mac with macOS 13 or later: the folder above is made there the first time you open it. To bring your saves along, copy
 that folder too. If the app was downloaded or sent by AirDrop, macOS blocks it the first time: open System Settings,
-Privacy & Security, and choose Open Anyway. The files of other programs (64-bit, .NET, Linux, old Mac apps) are still in
+Privacy & Security, and choose Open Anyway. The files of other programs (.NET, Linux, old Mac apps) are still in
 the folder above or tied to the Mac that converted them.
 
 If a program needs a library that is neither in its folder nor part of DAISY (`msvcp90.dll`, `d3dx9_42.dll`: their own

@@ -21,7 +21,7 @@
 #include <unistd.h>
 #include "w64.h"
 
-int w64_hpath(const char *w, char *o, int n);
+int w64_hpath_n(const char *w, char *o, int n);
 /* the Steam bridge answers Software\Valve\Steam when the program has it (weak "missing" otherwise) */
 __attribute__((weak)) int w64_steam_regkey(const char *k) { return 0; }
 __attribute__((weak)) int w64_steam_regval(int key, const char *name, uint32_t *type, uint8_t *buf, uint32_t *len) { return 2; }
@@ -62,7 +62,7 @@ static char *wname(const uint16_t *w) { return w ? u8of(w, u16len(w)) : 0; }
 static int isstr(uint32_t t) { return t == 1 || t == 2 || t == 7; }   /* REG_SZ, REG_EXPAND_SZ, REG_MULTI_SZ */
 
 /* ---- the store */
-static void store_path(char *o, int n) { if (!w64_hpath("C:\\daisy\\.daisy-registry", o, n)) snprintf(o, n, ".daisy-registry"); }
+static void store_path(char *o, int n) { if (!w64_hpath_n("C:\\daisy\\.daisy-registry", o, n)) snprintf(o, n, ".daisy-registry"); }
 static rkey *find(const char *p) { for (int i = 0; i < g_nk; i++) if (!strcasecmp(g_k[i].path, p)) return &g_k[i]; return 0; }
 static rkey *make(const char *p) {
     rkey *k = find(p); if (k) return k;

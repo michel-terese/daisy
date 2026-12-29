@@ -20,7 +20,16 @@
 typedef __builtin_ms_va_list mva;
 extern int w64_argc; extern char **w64_argv;
 int w64_hpath(const char *w, char *o, int n);
-static char *path(const char *p) { static __thread char b[4][1024]; static __thread int k; char *o = b[k++ & 3]; if (!w64_hpath(p, o, 1024)) o[0] = 0; return o; }
+#include "drive.h"
+/* a Windows name as a Mac path: to read; to write or create (path_w); the name alone, for the pe2_ calls (path_n): overlay.c */
+static char *path_(const char *p, int (*f)(const char *, char *, int)) { static __thread char b[4][1024]; static __thread int k; char *o = b[k++ & 3]; if (!f(p, o, 1024)) o[0] = 0; return o; }
+static char *path(const char *p) { return path_(p, w64_hpath); }
+static char *path_w(const char *p) { return path_(p, w64_hpath_w); }
+static char *path_n(const char *p) { return path_(p, w64_hpath_n); }
+static char *path_m(const char *p, const char *m) { return strpbrk(m, "wa+") ? path_w(p) : path(p); }      /* fopen's mode */
+static char *path_o(const char *p, int o) { return o == O_RDONLY ? path(p) : path_w(p); }                   /* open's flags */
+/* a file the app carries can be written, through its copy */
+static int may(const char *p, int m) { m &= 6; if (w64_in_base(p)) m &= ~W_OK; return access(p, m ? m : F_OK); }
 /* printf with Windows rules: l is 32-bit, I64/ll/z/t/j/I are 64-bit, %s in a narrow format is narrow, %S/%ls is wide */
 static int vfmt(char *out, size_t cap, const char *f, mva ap) {
     size_t n = 0; char sp[64], tmp[512];
@@ -121,8 +130,8 @@ C(__stdio_common_vsprintf, int, uint64_t opt, char *o, uint64_t cap, const char 
 C(__stdio_common_vsprintf_s, int, uint64_t opt, char *o, uint64_t cap, const char *s, void *loc, mva ap) { int n = vfmt(o, cap, s, ap); if ((uint64_t)n >= cap) { fprintf(stderr, "w64: vsprintf_s overflow\n"); abort(); } return n; }
 C(__stdio_common_vfprintf, int, uint64_t opt, void *f, const char *s, void *loc, mva ap) { return vfpr(f, s, ap); }
 C(__stdio_common_vfprintf_s, int, uint64_t opt, void *f, const char *s, void *loc, mva ap) { return vfpr(f, s, ap); }
-C(fopen, void *, const char *p, const char *m) { return Fo(fopen(path(p), m)); }
-C(freopen, void *, const char *p, const char *m, void *f) { return Fo(freopen(p ? path(p) : 0, m, F(f))); }
+C(fopen, void *, const char *p, const char *m) { return Fo(fopen(path_m(p, m), m)); }
+C(freopen, void *, const char *p, const char *m, void *f) { return Fo(freopen(p ? path_m(p, m) : 0, m, F(f))); }
 C(_fdopen, void *, int d, const char *m) { return Fo(fdopen(d, m)); }
 C(fclose, int, void *f) { FILE *x = F(f); if (x == g_err() || x == stdin || x == stdout) return fflush(x); return fclose(x); }
 C(fread, uint64_t, void *p, uint64_t a, uint64_t b, void *f) { return fread(p, a, b, F(f)); }
@@ -149,26 +158,27 @@ C(putchar, int, int c) { return putchar(c); }
 C(fputs, int, const char *s, void *f) { return fputs(s, F(f)); }
 C(puts, int, const char *s) { return puts(s); }
 C(perror, void, const char *s) { perror(s); }
-C(remove, int, const char *p) { return remove(path(p)); }
-C(rename, int, const char *a, const char *b) { return rename(path(a), path(b)); }
+static int zap(const char *p) { struct stat s; return pe2_visible(p, &s) && S_ISDIR(s.st_mode) ? pe2_rmdir(p) : pe2_unlink(p); }   /* remove(3) */
+C(remove, int, const char *p) { return zap(path_n(p)); }
+C(rename, int, const char *a, const char *b) { return pe2_rename(path_n(a), path_n(b)); }
 C(_fileno, int, void *f) { return fileno(F(f)); }
 C(_isatty, int, int d) { return isatty(d); }
 C(_setmode, int, int d, int m) { return 0x8000; }
 C(_get_osfhandle, int64_t, int d) { return d + 0x100; }
-C(_open, int, const char *p, int fl, int mode) { int o = fl & 3; if (fl & 8) o |= O_APPEND; if (fl & 0x100) o |= O_CREAT; if (fl & 0x200) o |= O_TRUNC; if (fl & 0x400) o |= O_EXCL; return open(path(p), o, 0644); }
+C(_open, int, const char *p, int fl, int mode) { int o = fl & 3; if (fl & 8) o |= O_APPEND; if (fl & 0x100) o |= O_CREAT; if (fl & 0x200) o |= O_TRUNC; if (fl & 0x400) o |= O_EXCL; return open(path_o(p, o), o, 0644); }
 C(_close, int, int d) { return close(d); }
 C(_read, int, int d, void *p, uint32_t n) { return (int)read(d, p, n); }
 C(_write, int, int d, const void *p, uint32_t n) { return (int)write(d, p, n); }
 C(_lseeki64, int64_t, int d, int64_t o, int w) { return lseek(d, o, w); }
-C(_unlink, int, const char *p) { return unlink(path(p)); }
-C(_chmod, int, const char *p, int m) { return chmod(path(p), m & 0200 ? 0644 : 0444); }
-C(_mkdir, int, const char *p) { return mkdir(path(p), 0755); }
+C(_unlink, int, const char *p) { return pe2_unlink(path_n(p)); }
+C(_chmod, int, const char *p, int m) { return chmod(path_w(p), m & 0200 ? 0644 : 0444); }
+C(_mkdir, int, const char *p) { return mkdir(path_w(p), 0755); }
 C(_commit, int, int d) { return fsync(d); }
 C(_filelengthi64, int64_t, int d) { struct stat s; return fstat(d, &s) ? -1 : s.st_size; }
 static void st(uint8_t *o, const struct stat *s) { memset(o, 0, 56); uint16_t m = (S_ISDIR(s->st_mode) ? 0x4000 : S_ISCHR(s->st_mode) ? 0x2000 : S_ISFIFO(s->st_mode) ? 0x1000 : 0x8000) | (s->st_mode & 0777); memcpy(o + 6, &m, 2); o[8] = 1; memcpy(o + 24, &s->st_size, 8); memcpy(o + 32, &s->st_atime, 8); memcpy(o + 40, &s->st_mtime, 8); memcpy(o + 48, &s->st_ctime, 8); }
 C(_stat64, int, const char *p, uint8_t *o) { struct stat s; if (stat(path(p), &s)) return -1; st(o, &s); return 0; }
 C(_fstat64, int, int d, uint8_t *o) { struct stat s; if (fstat(d, &s)) return -1; st(o, &s); return 0; }
-C(_utime64, int, const char *p, const int64_t *t) { struct utimbuf u = {t ? t[0] : time(0), t ? t[1] : time(0)}; return utime(path(p), &u); }
+C(_utime64, int, const char *p, const int64_t *t) { struct utimbuf u = {t ? t[0] : time(0), t ? t[1] : time(0)}; return utime(path_w(p), &u); }
 C(__getmainargs, int, int *c, char ***v, char ***e, int g, void *s) { *c = w64_argc; *v = w64_argv; *e = w64_penv(); return 0; }
 static char **g_env0; static int g_fm = 0x8000, g_cm;
 W64ADDR(msvcrt, __initenv, &g_env0)
@@ -329,7 +339,12 @@ S1(abs, int, int) S1(exp2f, float, float) S1(log2f, float, float)
 S1(fabs, double, double) S1(fabsf, float, float)
 /* third group */
 int w64_wide(const uint16_t *, char *, int); const char *w64_cmdline(void);
-static char *wpath(const uint16_t *w) { char b[1024]; if (!w64_wide(w, b, 1024)) b[0] = 0; return path(b); }
+static char *wpath_(const uint16_t *w, char *(*f)(const char *)) { char b[1024]; if (!w64_wide(w, b, 1024)) b[0] = 0; return f(b); }
+static char *wpath(const uint16_t *w) { return wpath_(w, path); }
+static char *wpath_w(const uint16_t *w) { return wpath_(w, path_w); }
+static char *wpath_n(const uint16_t *w) { return wpath_(w, path_n); }
+static char *wpath_m(const uint16_t *w, const char *m) { return wpath_(w, strpbrk(m, "wa+") ? path_w : path); }
+static char *wpath_o(const uint16_t *w, int o) { return wpath_(w, o == O_RDONLY ? path : path_w); }
 static char *nrw(const uint16_t *w) { static __thread char b[64]; int i = 0; for (; w[i] && i < 63; i++) b[i] = (char)w[i]; b[i] = 0; return b; }
 static char *g_acmd; __attribute__((constructor)) static void acmd(void) { g_acmd = "app.exe"; }
 W64ADDR(msvcrt, _acmdln, &g_acmd)
@@ -342,10 +357,10 @@ C(_endthreadex, void, uint32_t c) { w64_tend(c); pthread_exit((void *)(uint64_t)
 C(_snprintf, int, char *o, uint64_t n, const char *s, ...) { mva a; __builtin_ms_va_start(a, s); int r = vfmt(o, n, s, a); __builtin_ms_va_end(a); return (uint64_t)r <= n ? r : -1; }
 C(_strtoi64, int64_t, const char *s, char **e, int b) { return strtoll(s, e, b); }
 C(_telli64, int64_t, int d) { return lseek(d, 0, SEEK_CUR); }
-C(_wfopen, void *, const uint16_t *p, const uint16_t *m) { return Fo(fopen(wpath(p), nrw(m))); }
-C(_wopen, int, const uint16_t *p, int fl, int mode) { int o = fl & 3; if (fl & 8) o |= O_APPEND; if (fl & 0x100) o |= O_CREAT; if (fl & 0x200) o |= O_TRUNC; if (fl & 0x400) o |= O_EXCL; return open(wpath(p), o, 0644); }
-C(_wmkdir, int, const uint16_t *p) { return mkdir(wpath(p), 0755); }
-C(_wchdir, int, const uint16_t *p) { return chdir(wpath(p)); }
+C(_wfopen, void *, const uint16_t *p, const uint16_t *m) { return Fo(fopen(wpath_m(p, nrw(m)), nrw(m))); }
+C(_wopen, int, const uint16_t *p, int fl, int mode) { int o = fl & 3; if (fl & 8) o |= O_APPEND; if (fl & 0x100) o |= O_CREAT; if (fl & 0x200) o |= O_TRUNC; if (fl & 0x400) o |= O_EXCL; return open(wpath_o(p, o), o, 0644); }
+C(_wmkdir, int, const uint16_t *p) { return mkdir(wpath_w(p), 0755); }
+C(_wchdir, int, const uint16_t *p) { return chdir(wpath_w(p)); }
 C(_wchmod, int, const uint16_t *p, int m) { return 0; }
 C(_wstat64, int, const uint16_t *p, uint8_t *o) { struct stat s; if (stat(wpath(p), &s)) return -1; st(o, &s); return 0; }
 C(_wutime64, int, const uint16_t *p, const int64_t *t) { return 0; }
@@ -466,21 +481,21 @@ C(fputwc, uint16_t, uint16_t c, void *f) { fputc(c, F(f)); return c; }
 C(fgetwc, uint16_t, void *f) { int c = fgetc(F(f)); return c < 0 ? 0xffff : c; }
 C(rewind, void, void *f) { rewind(F(f)); }
 C(setbuf, void, void *f, char *b) { setbuf(F(f), b); }
-C(freopen_s, int, void **o, const char *p, const char *m, void *f) { FILE *r = freopen(path(p), m, F(f)); *o = r ? Fo(r) : 0; return r ? 0 : errno; }
-C(fopen_s, int, void **o, const char *p, const char *m) { FILE *r = fopen(path(p), m); *o = r ? Fo(r) : 0; return r ? 0 : errno; }
-C(_wfopen_s, int, void **o, const uint16_t *p, const uint16_t *m) { FILE *r = fopen(wpath(p), nrw(m)); *o = r ? Fo(r) : 0; return r ? 0 : errno; }
-C(_wfreopen, void *, const uint16_t *p, const uint16_t *m, void *f) { FILE *r = freopen(wpath(p), nrw(m), F(f)); return r ? Fo(r) : 0; }
-C(_wfsopen, void *, const uint16_t *p, const uint16_t *m, int s) { FILE *r = fopen(wpath(p), nrw(m)); return r ? Fo(r) : 0; }
-C(_fsopen, void *, const char *p, const char *m, int s) { FILE *r = fopen(path(p), m); return r ? Fo(r) : 0; }
+C(freopen_s, int, void **o, const char *p, const char *m, void *f) { FILE *r = freopen(path_m(p, m), m, F(f)); *o = r ? Fo(r) : 0; return r ? 0 : errno; }
+C(fopen_s, int, void **o, const char *p, const char *m) { FILE *r = fopen(path_m(p, m), m); *o = r ? Fo(r) : 0; return r ? 0 : errno; }
+C(_wfopen_s, int, void **o, const uint16_t *p, const uint16_t *m) { FILE *r = fopen(wpath_m(p, nrw(m)), nrw(m)); *o = r ? Fo(r) : 0; return r ? 0 : errno; }
+C(_wfreopen, void *, const uint16_t *p, const uint16_t *m, void *f) { FILE *r = freopen(wpath_m(p, nrw(m)), nrw(m), F(f)); return r ? Fo(r) : 0; }
+C(_wfsopen, void *, const uint16_t *p, const uint16_t *m, int s) { FILE *r = fopen(wpath_m(p, nrw(m)), nrw(m)); return r ? Fo(r) : 0; }
+C(_fsopen, void *, const char *p, const char *m, int s) { FILE *r = fopen(path_m(p, m), m); return r ? Fo(r) : 0; }
 static int oflags(int fl) { int o = fl & 3; if (fl & 8) o |= O_APPEND; if (fl & 0x100) o |= O_CREAT; if (fl & 0x200) o |= O_TRUNC; if (fl & 0x400) o |= O_EXCL; return o; }
-C(_wsopen_s, int, int *d, const uint16_t *p, int fl, int s, int m) { *d = open(wpath(p), oflags(fl), 0644); return *d < 0 ? errno : 0; }
-C(_sopen_s, int, int *d, const char *p, int fl, int s, int m) { *d = open(path(p), oflags(fl), 0644); return *d < 0 ? errno : 0; }
-C(_sopen, int, const char *p, int fl, int s, int m) { return open(path(p), oflags(fl), 0644); }
-C(_wsopen, int, const uint16_t *p, int fl, int s, int m) { return open(wpath(p), oflags(fl), 0644); }
+C(_wsopen_s, int, int *d, const uint16_t *p, int fl, int s, int m) { *d = open(wpath_o(p, oflags(fl)), oflags(fl), 0644); return *d < 0 ? errno : 0; }
+C(_sopen_s, int, int *d, const char *p, int fl, int s, int m) { *d = open(path_o(p, oflags(fl)), oflags(fl), 0644); return *d < 0 ? errno : 0; }
+C(_sopen, int, const char *p, int fl, int s, int m) { return open(path_o(p, oflags(fl)), oflags(fl), 0644); }
+C(_wsopen, int, const uint16_t *p, int fl, int s, int m) { return open(wpath_o(p, oflags(fl)), oflags(fl), 0644); }
 /* the UCRT's _wsopen_s/_sopen_s call these: wxWidgets' wxFile opens through them (missing, every wxFile read failed and
    Audacity read its Nyquist plug-ins as ill-formed) */
-C(_wsopen_dispatch, int, const uint16_t *p, int fl, int s, int m, int *d, int sec) { *d = open(wpath(p), oflags(fl), 0644); return *d < 0 ? errno : 0; }
-C(_sopen_dispatch, int, const char *p, int fl, int s, int m, int *d, int sec) { *d = open(path(p), oflags(fl), 0644); return *d < 0 ? errno : 0; }
+C(_wsopen_dispatch, int, const uint16_t *p, int fl, int s, int m, int *d, int sec) { *d = open(wpath_o(p, oflags(fl)), oflags(fl), 0644); return *d < 0 ? errno : 0; }
+C(_sopen_dispatch, int, const char *p, int fl, int s, int m, int *d, int sec) { *d = open(path_o(p, oflags(fl)), oflags(fl), 0644); return *d < 0 ? errno : 0; }
 C(_eof, int, int d) { off_t c = lseek(d, 0, SEEK_CUR), e = c < 0 ? -1 : lseek(d, 0, SEEK_END); if (c < 0 || e < 0) return -1; lseek(d, c, SEEK_SET); return c >= e; }
 /* the positional (_p) printf forms: same output for the ordinary formats programs pass them */
 C(__stdio_common_vsprintf_p, int, uint64_t opt, char *o, uint64_t cap, const char *f, void *l, mva a) { return w_msvcrt___stdio_common_vsprintf(opt, o, cap, f, l, a); }
@@ -494,18 +509,18 @@ C(_dup, int, int d) { return dup(d); }
 C(_dup2, int, int a, int b) { return dup2(a, b) < 0 ? -1 : 0; }
 C(_kbhit, int, void) { return 0; }
 C(_getcwd, char *, char *b, int n) { const char *w64_cwdwin(void), *c = w64_cwdwin(); int k = strlen(c) + 1; if (!b) b = malloc(n > k ? n : k); else if (n < k) return 0; strcpy(b, c); return b; }
-C(_chdir, int, const char *p) { return chdir(path(p)); }
-C(_access, int, const char *p, int m) { return access(path(p), m & 6 ? m & 6 : F_OK); }
-C(_waccess, int, const uint16_t *p, int m) { return access(wpath(p), m & 6 ? m & 6 : F_OK); }
+C(_chdir, int, const char *p) { return chdir(path_w(p)); }
+C(_access, int, const char *p, int m) { return may(path(p), m); }
+C(_waccess, int, const uint16_t *p, int m) { return may(wpath(p), m); }
 C(_lock_file, void, void *f) { flockfile(F(f)); }
 C(_unlock_file, void, void *f) { funlockfile(F(f)); }
 C(_get_stream_buffer_pointers, int, void *f, void *a, void *b, void *c) { static char *z1, *z2; static int n; *(void **)a = &z1; *(void **)b = &z2; *(void **)c = &n; return 0; }
 C(_fullpath, char *, char *o, const char *p, uint64_t n) { int w64_fullpath(const char *, char *, int); char t[1100]; w64_fullpath(p, t, 1100); if (!o) { n = strlen(t) + 1; o = malloc(n); } snprintf(o, n, "%s", t); return o; }
-C(_wunlink, int, const uint16_t *p) { return unlink(wpath(p)); }
-C(_wremove, int, const uint16_t *p) { return remove(wpath(p)); }
-C(_wrmdir, int, const uint16_t *p) { return rmdir(wpath(p)); }
-C(_rmdir, int, const char *p) { return rmdir(path(p)); }
-C(_wrename, int, const uint16_t *a, const uint16_t *b) { return rename(wpath(a), wpath(b)); }
+C(_wunlink, int, const uint16_t *p) { return pe2_unlink(wpath_n(p)); }
+C(_wremove, int, const uint16_t *p) { return zap(wpath_n(p)); }
+C(_wrmdir, int, const uint16_t *p) { return pe2_rmdir(wpath_n(p)); }
+C(_rmdir, int, const char *p) { return pe2_rmdir(path_n(p)); }
+C(_wrename, int, const uint16_t *a, const uint16_t *b) { return pe2_rename(wpath_n(a), wpath_n(b)); }
 C(_umask, int, int m) { return 0; }
 C(_getdrive, int, void) { return 3; }
 /* stat with 32-bit times or sizes: {dev4 ino2 mode2 nlink2 uid2 gid2 pad2 rdev4 size4 pad4 times8x3} */
@@ -620,24 +635,24 @@ C(_execv, int64_t, void *a, void *b) { return -1; }
 
 #include <dirent.h>
 #include <fnmatch.h>
-typedef struct { DIR *d; char pat[256], dir[1024]; } ffind;
-static int fnext(ffind *h, uint8_t *o, int i32, int wide) { struct dirent *e;
-    while ((e = readdir(h->d))) { if (fnmatch(h->pat, e->d_name, FNM_CASEFOLD | FNM_NOESCAPE)) continue; char f[1300]; struct stat s; snprintf(f, sizeof f, "%s/%s", h->dir, e->d_name); if (stat(f, &s)) continue;
+typedef struct { char **v; int n, at; char pat[256], dir[1024]; } ffind;
+static int fnext(ffind *h, uint8_t *o, int i32, int wide) {
+    while (h->at < h->n) { struct { const char *d_name; } ee = {h->v[h->at++]}, *e = &ee; if (fnmatch(h->pat, e->d_name, FNM_CASEFOLD | FNM_NOESCAPE)) continue; char f[1300]; struct stat s; snprintf(f, sizeof f, "%s/%s", !strcmp(h->dir, "/") ? "" : h->dir, e->d_name); if (!pe2_visible(f, &s)) continue;
         uint32_t a = S_ISDIR(s.st_mode) ? 0x10 : 0x20; if (!(s.st_mode & 0222)) a |= 1; int64_t t[3] = {s.st_birthtime, s.st_atime, s.st_mtime}; memcpy(o, &a, 4); memcpy(o + 8, t, 24); uint64_t z = s.st_size; memcpy(o + 32, &z, i32 ? 4 : 8); uint8_t *q = o + (i32 ? 36 : 40);
         if (!wide) snprintf((char *)q, 260, "%s", e->d_name); else { void *w64_native_fn(const char *, const char *); ((WINAPI64 int (*)(uint32_t, uint32_t, const char *, int, void *, int))w64_native_fn("KERNEL32.dll", "MultiByteToWideChar"))(65001, 0, e->d_name, -1, q, 260); }
         return 0; }
     errno = ENOENT; return -1; }
 static int64_t ffirst(const char *host, uint8_t *o, int i32, int wide) { ffind *h = calloc(1, sizeof *h); snprintf(h->dir, sizeof h->dir, "%s", host); char *b = strrchr(h->dir, '/'); if (b) { snprintf(h->pat, sizeof h->pat, "%s", b + 1); *b = 0; if (!h->dir[0]) strcpy(h->dir, "/"); } else { snprintf(h->pat, sizeof h->pat, "%s", h->dir); strcpy(h->dir, "."); } if (!strcmp(h->pat, "*.*")) strcpy(h->pat, "*");
-    h->d = opendir(h->dir); if (!h->d) { free(h); errno = ENOENT; return -1; } if (fnext(h, o, i32, wide)) { closedir(h->d); free(h); errno = ENOENT; return -1; } return (int64_t)h; }
-C(_findfirst64, int64_t, const char *p, void *o) { return ffirst(path(p), o, 0, 0); }
-C(_findfirst64i32, int64_t, const char *p, void *o) { return ffirst(path(p), o, 1, 0); }
-C(_wfindfirst64, int64_t, const uint16_t *p, void *o) { return ffirst(wpath(p), o, 0, 1); }
-C(_wfindfirst64i32, int64_t, const uint16_t *p, void *o) { return ffirst(wpath(p), o, 1, 1); }
+    h->n = pe2_listdir(h->dir, &h->v); if (h->n < 0) { free(h); errno = ENOENT; return -1; } if (fnext(h, o, i32, wide)) { pe2_listdir_free(h->v, h->n); free(h); errno = ENOENT; return -1; } return (int64_t)h; }
+C(_findfirst64, int64_t, const char *p, void *o) { return ffirst(path_n(p), o, 0, 0); }
+C(_findfirst64i32, int64_t, const char *p, void *o) { return ffirst(path_n(p), o, 1, 0); }
+C(_wfindfirst64, int64_t, const uint16_t *p, void *o) { return ffirst(wpath_n(p), o, 0, 1); }
+C(_wfindfirst64i32, int64_t, const uint16_t *p, void *o) { return ffirst(wpath_n(p), o, 1, 1); }
 C(_findnext64, int, ffind *h, void *o) { return fnext(h, o, 0, 0); }
 C(_findnext64i32, int, ffind *h, void *o) { return fnext(h, o, 1, 0); }
 C(_wfindnext64, int, ffind *h, void *o) { return fnext(h, o, 0, 1); }
 C(_wfindnext64i32, int, ffind *h, void *o) { return fnext(h, o, 1, 1); }
-C(_findclose, int, ffind *h) { if ((int64_t)h == -1 || !h) return -1; closedir(h->d); free(h); return 0; }
+C(_findclose, int, ffind *h) { if ((int64_t)h == -1 || !h) return -1; pe2_listdir_free(h->v, h->n); free(h); return 0; }
 C(_get_initial_wide_environment, uint16_t **, void) { return *w_msvcrt___p__wenviron(); }
 static int g_nerr64 = 43; static const char *g_errs64[44];
 C(__sys_nerr, int *, void) { return &g_nerr64; }

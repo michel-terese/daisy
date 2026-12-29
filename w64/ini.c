@@ -6,14 +6,14 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
-int w64_hpath(const char *w, char *o, int n); int w64_wide(const uint16_t *, char *, int);
+int w64_hpath(const char *w, char *o, int n), w64_hpath_w(const char *w, char *o, int n); int w64_wide(const uint16_t *, char *, int);
 static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
 
 static char *slurp(const char *p) { FILE *f = fopen(p, "rb"); if (!f) return 0; fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
     char *b = malloc(n + 1); n = (long)fread(b, 1, n, f); fclose(f); b[n] = 0;
     if ((uint8_t)b[0] == 0xff && (uint8_t)b[1] == 0xfe) { char *u = malloc(n * 2 + 1); w64_wide((uint16_t *)(b + 2), u, (int)n * 2 + 1); free(b); return u; }   /* UTF-16 file */
     return b; }
-static int file(const uint16_t *w, char *o) { char a[1024]; if (!w || !w64_wide(w, a, 1024)) return 0; if (!strchr(a, '\\') && !strchr(a, '/')) { char t[1100]; snprintf(t, sizeof t, "C:\\Windows\\%s", a); strcpy(a, t); } return w64_hpath(a, o, 1024); }
+static int file(const uint16_t *w, char *o, int write) { char a[1024]; if (!w || !w64_wide(w, a, 1024)) return 0; if (!strchr(a, '\\') && !strchr(a, '/')) { char t[1100]; snprintf(t, sizeof t, "C:\\Windows\\%s", a); strcpy(a, t); } return write ? w64_hpath_w(a, o, 1024) : w64_hpath(a, o, 1024); }
 static void trim(char **s, char **e) { while (*s < *e && (**s == ' ' || **s == '\t')) (*s)++; while (*e > *s && ((*e)[-1] == ' ' || (*e)[-1] == '\t' || (*e)[-1] == '\r')) (*e)--; }
 
 /* walk the file: list sections (sec 0), keys of a section (key 0) or find one value; out is a double-NUL list or a value */
@@ -39,7 +39,7 @@ static int towide(const char *s, int len, uint16_t *o, int n) { int i = 0, j = 0
     return i; }
 
 W64(KERNEL32, GetPrivateProfileStringW, uint32_t, const uint16_t *sec, const uint16_t *key, const uint16_t *def, uint16_t *out, uint32_t n, const uint16_t *fn) {
-    if (!out || !n) return 0; char p[1024], s[512] = {0}, k[512] = {0}, v[32768]; char *t = file(fn, p) ? slurp(p) : 0;
+    if (!out || !n) return 0; char p[1024], s[512] = {0}, k[512] = {0}, v[32768]; char *t = file(fn, p, 0) ? slurp(p) : 0;
     if (sec) w64_wide(sec, s, sizeof s); if (key) w64_wide(key, k, sizeof k);
     int m = t ? lookup(t, sec ? s : 0, key ? k : 0, v, sizeof v) : (sec && key ? -1 : 0); free(t);
     if (!sec || !key) {   /* a list: names separated by NUL, ending in two NULs; truncated lists return n - 2 */
@@ -56,7 +56,7 @@ W64(KERNEL32, GetProfileIntW, uint32_t, const uint16_t *sec, const uint16_t *key
 
 /* write or delete one value (val 0) or a whole section (key 0), rewriting the file through a temporary copy */
 W64(KERNEL32, WritePrivateProfileStringW, int, const uint16_t *sec, const uint16_t *key, const uint16_t *val, const uint16_t *fn) {
-    char p[1024]; if (!sec || !file(fn, p)) { err(87); return 0; } char s[512], k[512] = {0}, v[8192] = {0}; w64_wide(sec, s, sizeof s); if (key) w64_wide(key, k, sizeof k); if (val) w64_wide(val, v, sizeof v);
+    char p[1024]; if (!sec || !file(fn, p, 1)) { err(87); return 0; } char s[512], k[512] = {0}, v[8192] = {0}; w64_wide(sec, s, sizeof s); if (key) w64_wide(key, k, sizeof k); if (val) w64_wide(val, v, sizeof v);
     char *t = slurp(p); if (!t) t = strdup(""); size_t cap = strlen(t) + strlen(s) + strlen(k) + strlen(v) + 64; char *o = malloc(cap), *w = o; *w = 0;
     int in = 0, done = 0, hadsec = 0; const char *q = t;
     while (*q) { const char *e = strchr(q, '\n'), *le = e ? e + 1 : q + strlen(q); char *a = (char *)q, *b = (char *)(e ? e : le); trim(&a, &b);

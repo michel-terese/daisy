@@ -48,12 +48,13 @@ void w64_timer_close(void *);
 void w64_unname(uint64_t);
 /* FILE_FLAG_DELETE_ON_CLOSE: the path to remove when the handle closes. Qt's QLockFile relies on it, and a lock that
    outlived its unlock made every later QSettings write in Audacity wait on it forever. */
+#include "drive.h"
 static char *g_doc[0x10000 - 0x100];
 /* named pipes: below, after the events they signal */
 static int pipe_is(int fd); static void pipe_close(int fd); static uint64_t pipe_open(const char *name); static void share_close(int fd);
 static int pipe_rw(int fd, void *b, uint32_t n, uint32_t *got, uint64_t *ov, int wr);
 K(CloseHandle, int, uint64_t h) { if (h > 0x10000) w64_unname(h); w64_timer_close((void *)h);
-    if (h >= 0x100 && h < 0x10000) { pipe_close((int)h - 0x100); share_close((int)h - 0x100); void w64_iocp_forget(uint64_t); w64_iocp_forget(h); int r = !close((int)h - 0x100); char *d = g_doc[h - 0x100]; if (d) { g_doc[h - 0x100] = 0; unlink(d); free(d); } return r; }
+    if (h >= 0x100 && h < 0x10000) { pipe_close((int)h - 0x100); share_close((int)h - 0x100); void w64_iocp_forget(uint64_t); w64_iocp_forget(h); int r = !close((int)h - 0x100); char *d = g_doc[h - 0x100]; if (d) { g_doc[h - 0x100] = 0; pe2_unlink(d); free(d); } return r; }
     return 1; }
 /* condition variables live in the program's 8-byte slot as a pointer */
 /* each has a wake count: a sleeper reads it under the variable's own lock before it lets the program's lock go, so a wake
@@ -133,7 +134,7 @@ K(FreeLibrary, int, void *h) { return 1; }
    by case), so the second copy had no ahead-of-time code. The file is asked for its real path (F_GETPATH); a file
    that is not there keeps the stored name. */
 #include <dirent.h>
-static int hpath(const char *w, char *o, int n);
+static int hpath(const char *w, char *o, int n), hpath_n(const char *w, char *o, int n);
 static int mod_u16(const char *s, uint16_t *o, int n) {   /* UTF-8 to UTF-16 with its NUL; returns the units before it */
     const uint8_t *p = (const uint8_t *)s; int k = 0;
     while (*p && k < n - 2) { uint32_t c = *p++;
@@ -154,13 +155,13 @@ static const char *mod_realcase(const char *nm) {
        an entry with the same name, or for a program its <name>_Data folder (Unity's), whose stem is the program's */
     if (r == nm && nc < 64) { char h[1024]; const char *dot = strrchr(nm, '.'); size_t stem = dot ? (size_t)(dot - nm) : strlen(nm);
         char w[600]; snprintf(w, sizeof w, "%s", w64_exedir());
-        DIR *d = hpath(w, h, sizeof h) ? opendir(h) : 0; struct dirent *e;
-        while (d && (e = readdir(d))) {
+        char **ls; int nl = hpath_n(w, h, sizeof h) ? pe2_listdir(h, &ls) : -1;
+        for (int i = 0; i < nl; i++) { struct { const char *d_name; } ee = {ls[i]}, *e = &ee;
             size_t n = strlen(e->d_name);
             if (!strcasecmp(e->d_name, nm)) { snprintf(c[nc].v, 256, "%s", e->d_name); c[nc].k = nm; r = c[nc++].v; break; }
             if (stem && n == stem + 5 && !strncasecmp(e->d_name, nm, stem) && !strcasecmp(e->d_name + stem, "_Data")) {
                 snprintf(c[nc].v, 256, "%.*s%s", (int)stem, e->d_name, dot ? dot : ""); c[nc].k = nm; r = c[nc++].v; break; } }
-        if (d) closedir(d); }
+        if (nl >= 0) pe2_listdir_free(ls, nl); }
 out: pthread_mutex_unlock(&lk); return r; }
 const char *w64_mod_realcase(const char *nm) { return mod_realcase(nm); }   /* loader.c: argv[0] */
 K(GetModuleFileNameA, uint32_t, void *h, char *b, uint32_t n) { const char *nm = w64_main ? w64_main->name : "app.exe"; const w64_mod *w64_mod_at(uint64_t), *q = h ? w64_mod_at((uint64_t)h) : 0; if (q) nm = q->name; else if (h && (uint64_t)h > 0x10000) nm = W64_NATNAME(h); nm = mod_realcase(nm); char s[512]; int k = snprintf(s, 512, W64_PATHFMT, w64_exedir(), nm); for (int i = 0; i <= k && i < (int)n; i++) b[i] = s[i]; if (k >= (int)n) { if (n) b[n - 1] = 0; err(122); return n; } return k; }
@@ -259,7 +260,8 @@ K(lstrcmpiA, int, const char *a, const char *b) { return strcasecmp(a, b); }
 K(GetFullPathNameA, uint32_t, const char *n, uint32_t c, char *b, char **fp) { char t[1100]; int k = w64_fullpath(n, t, 1100); if (!b || c <= (uint32_t)k) return k + 1; strcpy(b, t); if (fp) { char *r = strrchr(b, '\\'); *fp = r ? r + 1 : b; } return k; }
 K(LCMapStringW, int, uint32_t l, uint32_t f, const uint16_t *s, int n, uint16_t *o, int c) { if (n < 0) { n = 0; while (s[n]) n++; n++; } if (!c) return n; if (c < n) { err(122); return 0; } for (int i = 0; i < n && i < c; i++) o[i] = s[i] < 128 ? (f & 0x100 ? tolower(s[i]) : f & 0x200 ? toupper(s[i]) : s[i]) : s[i]; return n; }
 /* files: C:\daisy is the program's folder (W64_ROOT, default the current directory); handles are 0x100 + descriptor */
-static int hpath(const char *w, char *o, int n) { const char *r = getenv("W64_ROOT"); int k; if (!strncmp(w, "\\\\?\\", 4)) w += 4; if (!strncmp(w, "\\\\.\\", 4)) w += 4;
+/* how: 0 to read, 1 to write or create, 2 the name alone, for the pe2_ calls: which layer holds the file (overlay.c) */
+static int hpath_(const char *w, char *o, int n, int how) { w64_drive_init(); const char *r = getenv("W64_ROOT"); int k; if (!strncmp(w, "\\\\?\\", 4)) w += 4; if (!strncmp(w, "\\\\.\\", 4)) w += 4;
     /* "<the game folder or the current folder>/C:/daisy/..." - a Mac folder with a Windows path joined on (the .NET class
        library put the Mac current folder in front of "C:/daisy/x" it took for relative: Jenga's settings.json): the
        Windows path from its drive on is what was meant */
@@ -268,8 +270,13 @@ static int hpath(const char *w, char *o, int n) { const char *r = getenv("W64_RO
             if (m > 1 && !strncmp(w, pre[i], m) && w[m] == '/' && isalpha((unsigned char)w[m + 1]) && w[m + 2] == ':' && (w[m + 3] == '/' || w[m + 3] == '\\')) { w += m + 1; break; } } }
     /* the NUL device (Luanti opens io.input("NUL") unprotected: a failed open is an uncaught Lua error) */
     if (!strcasecmp(w, "NUL") || !strcasecmp(w, "NUL:")) { if (n < 10) { err(206); return 0; } strcpy(o, "/dev/null"); return 1; }
-    if ((!strncasecmp(w, "C:\\daisy", 8) || !strncasecmp(w, "C:/daisy", 8)) && !w[8]) k = snprintf(o, n, "%s", r ? r : "."); else if (!strncasecmp(w, "C:\\daisy\\", 9) || !strncasecmp(w, "C:/daisy/", 9)) k = snprintf(o, n, "%s/%s", r ? r : ".", w + 9); else k = snprintf(o, n, "%s", w[0] && w[1] == ':' ? w + 2 : w); if (k < 0 || k >= n) { err(206); return 0; } for (char *q = o; *q; q++) if (*q == '\\') *q = '/'; return 1; }
+    if ((!strncasecmp(w, "C:\\daisy", 8) || !strncasecmp(w, "C:/daisy", 8)) && !w[8]) k = snprintf(o, n, "%s", r ? r : "."); else if (!strncasecmp(w, "C:\\daisy\\", 9) || !strncasecmp(w, "C:/daisy/", 9)) k = snprintf(o, n, "%s/%s", r ? r : ".", w + 9); else k = snprintf(o, n, "%s", w[0] && w[1] == ':' ? w + 2 : w); if (k < 0 || k >= n) { err(206); return 0; } for (char *q = o; *q; q++) if (*q == '\\') *q = '/'; if (!w64_drive(o, n, how)) { err(206); return 0; } return 1; }
+static int hpath(const char *w, char *o, int n) { return hpath_(w, o, n, 0); }
+static int hpath_w(const char *w, char *o, int n) { return hpath_(w, o, n, 1); }
+static int hpath_n(const char *w, char *o, int n) { return hpath_(w, o, n, 2); }
 int w64_hpath(const char *w, char *o, int n) { return hpath(w, o, n); }
+int w64_hpath_w(const char *w, char *o, int n) { return hpath_w(w, o, n); }
+int w64_hpath_n(const char *w, char *o, int n) { return hpath_n(w, o, n); }
 static int wide(const uint16_t *w, char *o, int n) { if (!w || !w_KERNEL32_WideCharToMultiByte(65001, 0, w, -1, (uint8_t *)o, n, 0, 0)) { err(206); return 0; } return 1; }
 /* the Mac's errno as the Win32 error the same failure gives on Windows (a program branches on these: 3 makes the
    folder, 80 picks another name, 145 empties the folder first, 112 tells the user the disk is full) */
@@ -281,7 +288,7 @@ static uint32_t w32err(int e) {
     case ENAMETOOLONG: return 206; case EPIPE: return 232; case ELOOP: return 1921; case EIO: return 1117; default: return 31; } }
 static void herr(void) { err(w32err(errno)); }
 /* the same, for a call on path p: a missing file whose folder is missing too is ERROR_PATH_NOT_FOUND (3), as on Windows */
-static void herrp(const char *p) { int e = errno; if (e == ENOENT && p) { char d[1024]; snprintf(d, sizeof d, "%s", p); char *s = strrchr(d, '/'); if (s && s != d) { *s = 0; struct stat st; if (stat(d, &st) || !S_ISDIR(st.st_mode)) { err(3); return; } } } err(w32err(e)); }
+static void herrp(const char *p) { int e = errno; if (e == ENOENT && p) { char d[1024]; snprintf(d, sizeof d, "%s", p); char *s = strrchr(d, '/'); if (s && s != d) { *s = 0; struct stat st; if (!pe2_visible(d, &st) || !S_ISDIR(st.st_mode)) { err(3); return; } } } err(w32err(e)); }
 /* share modes: Windows refuses an open that conflicts with another open handle of the same file (one opened for
    writing without FILE_SHARE_WRITE, say): ERROR_SHARING_VIOLATION. A program uses it as its single-instance or
    in-use check; without it two writers wrote over each other's data. Kept per handle: the file's identity, what the
@@ -298,18 +305,19 @@ static int share_open(int fd, uint32_t acc, uint32_t sh) {
 static void share_close(int fd) { if (fd >= 0 && fd < 0x10000 - 0x100) { pthread_mutex_lock(&g_shm); g_share[fd].on = 0; pthread_mutex_unlock(&g_shm); } }
 static uint64_t cfile(const char *w, uint32_t acc, uint32_t disp, uint32_t sh) {
     if (!strncasecmp(w, "\\\\.\\pipe\\", 9) || !strncasecmp(w, "//./pipe/", 9)) return pipe_open(w + 9);
-    char p[1024]; if (!hpath(w, p, 1024)) return ~0ull; int fl = (acc & 0x40000000) || (acc & 2) ? ((acc & 0x80000000) || (acc & 1) ? O_RDWR : O_WRONLY) : O_RDONLY;
+    char p[1024]; int fl = (acc & 0x40000000) || (acc & 2) ? ((acc & 0x80000000) || (acc & 1) ? O_RDWR : O_WRONLY) : O_RDONLY;
     if (acc & 0x10000000) fl = O_RDWR;
     /* FILE_APPEND_DATA without FILE_WRITE_DATA: every write goes to the end (a log opened for appending only was
        opened read-only and its writes failed) */
     if ((acc & 4) && !(acc & 2) && !(acc & 0x50000000)) fl = ((acc & 0x80000001u) ? O_RDWR : O_WRONLY) | O_APPEND;
+    if (!hpath_(w, p, 1024, fl || disp != 3)) return ~0ull;
     int had = access(p, F_OK) == 0; if (disp == 1) fl |= O_CREAT | O_EXCL; else if (disp == 2) fl |= O_CREAT | O_TRUNC; else if (disp == 4) fl |= O_CREAT; else if (disp == 5) fl |= O_TRUNC;
     int d = open(p, fl, 0644); if (d < 0) { herrp(p); return ~0ull; }
     if (!share_open(d, acc, sh)) { close(d); err(32); return ~0ull; }
     err(had && (disp == 2 || disp == 4) ? 183 : 0); return 0x100 + d; }
 K(CreateFileA, uint64_t, const char *n, uint32_t acc, uint32_t sh, void *sa, uint32_t disp, uint32_t fl, void *t) { return cfile(n, acc, disp, sh); }
 K(CreateFileW, uint64_t, const uint16_t *n, uint32_t acc, uint32_t sh, void *sa, uint32_t disp, uint32_t fl, void *t) { char b[1024]; if (!wide(n, b, 1024)) return ~0ull; uint64_t h = cfile(b, acc, disp, sh);
-    if (h != ~0ull && (fl & 0x04000000) && h < 0x10000) { char p[1024]; if (hpath(b, p, 1024)) { free(g_doc[h - 0x100]); g_doc[h - 0x100] = strdup(p); } }
+    if (h != ~0ull && (fl & 0x04000000) && h < 0x10000) { char p[1024]; if (hpath_n(b, p, 1024)) { free(g_doc[h - 0x100]); g_doc[h - 0x100] = strdup(p); } }
     return h; }
 #define FD(h) ((int)(h) - 0x100)
 /* an overlapped read or write of a file is done at once (a local file is never slow enough to matter); as on Windows
@@ -322,7 +330,7 @@ K(GetFileSizeEx, int, uint64_t h, int64_t *o) { struct stat s; if (fstat(FD(h), 
 K(GetFileSize, uint32_t, uint64_t h, uint32_t *hi) { struct stat s; if (fstat(FD(h), &s)) { herr(); return ~0u; } if (hi) *hi = (uint32_t)(s.st_size >> 32); err(0); return (uint32_t)s.st_size; }
 K(SetFilePointer, uint32_t, uint64_t h, int32_t lo, int32_t *hi, uint32_t m) { int64_t o = hi ? (int64_t)*hi << 32 | (uint32_t)lo : lo; off_t r = lseek(FD(h), o, m); if (r < 0) { err(131); return ~0u; } if (hi) *hi = (int32_t)(r >> 32); err(0); return (uint32_t)r; }
 K(SetFilePointerEx, int, uint64_t h, int64_t o, int64_t *n, uint32_t m) { off_t r = lseek(FD(h), o, m); if (r < 0) { err(131); return 0; } if (n) *n = r; return 1; }
-K(DeleteFileW, int, const uint16_t *n) { char b[1024], p[1024]; if (!wide(n, b, 1024) || !hpath(b, p, 1024)) { if (getenv("W64_FTRACE")) fprintf(stderr, "w64: DeleteFileW(%s) bad path\n", n ? b : "(null)"); return 0; } int r = unlink(p); if (getenv("W64_FTRACE")) fprintf(stderr, "w64: DeleteFileW(%s -> %s) = %d errno %d\n", b, p, r, r ? errno : 0); if (r) { herr(); return 0; } return 1; }
+K(DeleteFileW, int, const uint16_t *n) { char b[1024], p[1024]; if (!wide(n, b, 1024) || !hpath_n(b, p, 1024)) { if (getenv("W64_FTRACE")) fprintf(stderr, "w64: DeleteFileW(%s) bad path\n", n ? b : "(null)"); return 0; } int r = pe2_unlink(p); if (getenv("W64_FTRACE")) fprintf(stderr, "w64: DeleteFileW(%s -> %s) = %d errno %d\n", b, p, r, r ? errno : 0); if (r) { herr(); return 0; } return 1; }
 typedef struct { int kind, fd; uint64_t size; uint32_t prot; } mapobj;
 static uint64_t cmap(uint64_t h, uint32_t p, uint64_t n) { mapobj *o = calloc(1, sizeof *o); o->kind = 5; o->prot = p & 0xff; if (h == ~0ull) { char t[200]; snprintf(t, sizeof t, "%sw64mapXXXXXX", w64_tmpdir()); o->fd = mkstemp(t); unlink(t); if (ftruncate(o->fd, n)) { close(o->fd); free(o); err(8); return 0; } } else { struct stat s; o->fd = dup(FD(h)); fstat(o->fd, &s); if (!n) n = s.st_size; else if (n > (uint64_t)s.st_size && p == 4 && ftruncate(o->fd, n)) { herr(); return 0; } if (!n) { close(o->fd); free(o); err(1006); return 0; } } o->size = n; err(0); return (uint64_t)o; }
 K(CreateFileMappingA, uint64_t, uint64_t h, void *sa, uint32_t p, uint32_t hi, uint32_t lo, const void *n) { return cmap(h, p, (uint64_t)hi << 32 | lo); }
@@ -581,12 +589,12 @@ K(GetFileAttributesA, uint32_t, const char *n) { char p[1024]; return hpath(n, p
 static uint64_t ft(time_t t) { return t * 10000000ull + 116444736000000000ull; }
 K(GetFileAttributesExW, int, const uint16_t *n, int l, uint8_t *o) { char b[1024], p[1024]; struct stat s; if (!wide(n, b, 1024) || !hpath(b, p, 1024)) { if (getenv("W64_FTRACE")) fprintf(stderr, "w64: GetFileAttributesExW(%s) bad path\n", n ? b : "(null)"); return 0; } if (stat(p, &s)) { if (getenv("W64_FTRACE")) fprintf(stderr, "w64: GetFileAttributesExW(%s) -> %s: %s\n", b, p, strerror(errno)); herr(); return 0; } uint32_t a = sattr(&s), hi = (uint32_t)(s.st_size >> 32), lo = (uint32_t)s.st_size; uint64_t t[3] = {ft(s.st_ctime), ft(s.st_atime), ft(s.st_mtime)}; memcpy(o, &a, 4); memcpy(o + 4, t, 24); memcpy(o + 28, &hi, 4); memcpy(o + 32, &lo, 4); return 1; }
 static int mkd(const char *p) { if (mkdir(p, 0755)) { if (errno == EEXIST) err(183); else herr(); return 0; } return 1; }
-K(CreateDirectoryA, int, const char *n, void *s) { char p[1024]; return hpath(n, p, 1024) && mkd(p); }
-K(CreateDirectoryW, int, const uint16_t *n, void *s) { char b[1024], p[1024]; return wide(n, b, 1024) && hpath(b, p, 1024) && mkd(p); }
-static int rmd(const char *p) { if (rmdir(p)) { herrp(p); return 0; } return 1; }   /* a folder with files in it: 145, as on Windows */
-K(RemoveDirectoryA, int, const char *n) { char p[1024]; return hpath(n, p, 1024) && rmd(p); }
-K(RemoveDirectoryW, int, const uint16_t *n) { char b[1024], p[1024]; return wide(n, b, 1024) && hpath(b, p, 1024) && rmd(p); }
-K(DeleteFileA, int, const char *n) { char p[1024]; if (!hpath(n, p, 1024) || unlink(p)) { herr(); return 0; } return 1; }
+K(CreateDirectoryA, int, const char *n, void *s) { char p[1024]; return hpath_w(n, p, 1024) && mkd(p); }
+K(CreateDirectoryW, int, const uint16_t *n, void *s) { char b[1024], p[1024]; return wide(n, b, 1024) && hpath_w(b, p, 1024) && mkd(p); }
+static int rmd(const char *p) { if (pe2_rmdir(p)) { herrp(p); return 0; } return 1; }   /* a folder with files in it: 145, as on Windows */
+K(RemoveDirectoryA, int, const char *n) { char p[1024]; return hpath_n(n, p, 1024) && rmd(p); }
+K(RemoveDirectoryW, int, const uint16_t *n) { char b[1024], p[1024]; return wide(n, b, 1024) && hpath_n(b, p, 1024) && rmd(p); }
+K(DeleteFileA, int, const char *n) { char p[1024]; if (!hpath_n(n, p, 1024) || pe2_unlink(p)) { herr(); return 0; } return 1; }
 /* MoveFile never replaces an existing file: without MOVEFILE_REPLACE_EXISTING (1) the move fails with
    ERROR_ALREADY_EXISTS (183), atomically (renamex_np RENAME_EXCL), as Windows does. rename(2) replaced it, so a
    program's "save to a temporary name, then move over" or "move unless it is there" lost the file it meant to keep.
@@ -597,21 +605,24 @@ K(DeleteFileA, int, const char *n) { char p[1024]; if (!hpath(n, p, 1024) || unl
 static int mv(const uint16_t *a, const uint16_t *b, uint32_t f) { char x[1024], y[1024], p[1024], q[1024];
     if (f & 4) { err(5); return 0; }
     if (!b || !b[0]) { err(87); return 0; }
-    if (!wide(a, x, 1024) || !wide(b, y, 1024) || !hpath(x, p, 1024) || !hpath(y, q, 1024)) return 0;
-    struct stat s1, s2; int same = !stat(p, &s1) && !stat(q, &s2) && s1.st_dev == s2.st_dev && s1.st_ino == s2.st_ino;
-    int r = (f & 1) || same ? rename(p, q) : renamex_np(p, q, RENAME_EXCL);
+    if (!wide(a, x, 1024) || !wide(b, y, 1024) || !hpath_n(x, p, 1024) || !hpath_n(y, q, 1024)) return 0;
+    struct stat s1, s2; int same = pe2_visible(p, &s1) && pe2_visible(q, &s2) && s1.st_dev == s2.st_dev && s1.st_ino == s2.st_ino;
+    int r;
+    if (!pe2_base) r = (f & 1) || same ? rename(p, q) : renamex_np(p, q, RENAME_EXCL);
+    else if (!(f & 1) && !same && pe2_visible(q, &s2)) { r = -1; errno = EEXIST; }
+    else r = pe2_rename(p, q);
     if (r && errno == EEXIST && !(f & 1)) { err(183); return 0; }
     if (r && errno == EXDEV && (f & 2)) {
         struct stat st; if (!stat(p, &st) && S_ISDIR(st.st_mode)) { err(17); return 0; }   /* folders do not move across volumes on Windows either */
         if (!(f & 1) && !access(q, F_OK)) { err(183); return 0; }
         if (copyfile(p, q, 0, COPYFILE_ALL)) { herrp(q); unlink(q); return 0; }
         if (f & 8) { int d = open(q, O_RDONLY); if (d >= 0) { fsync(d); close(d); } }
-        if (unlink(p)) { herrp(p); return 0; } return 1; }
-    if (r) { herrp(errno == ENOENT && access(p, F_OK) ? p : q); return 0; }
+        if (pe2_unlink(p)) { herrp(p); return 0; } return 1; }
+    if (r) { int e = errno, gone = e == ENOENT && !pe2_visible(p, 0); errno = e; herrp(gone ? p : q); return 0; }
     return 1; }
 K(MoveFileW, int, const uint16_t *a, const uint16_t *b) { return mv(a, b, 2); }
 K(MoveFileExW, int, const uint16_t *a, const uint16_t *b, uint32_t f) { return mv(a, b, f); }
-K(CopyFileW, int, const uint16_t *a, const uint16_t *b, int f) { char x[1024], y[1024], p[1024], q[1024]; if (!wide(a, x, 1024) || !wide(b, y, 1024) || !hpath(x, p, 1024) || !hpath(y, q, 1024)) return 0; if (f && access(q, F_OK) == 0) { err(80); return 0; } if (copyfile(p, q, 0, COPYFILE_DATA)) { herrp(access(p, F_OK) ? p : q); return 0; } return 1; }
+K(CopyFileW, int, const uint16_t *a, const uint16_t *b, int f) { char x[1024], y[1024], p[1024], q[1024]; if (!wide(a, x, 1024) || !wide(b, y, 1024) || !hpath(x, p, 1024) || !hpath_w(y, q, 1024)) return 0; if (f && access(q, F_OK) == 0) { err(80); return 0; } if (copyfile(p, q, 0, COPYFILE_DATA)) { herrp(access(p, F_OK) ? p : q); return 0; } return 1; }
 K(SetEndOfFile, int, uint64_t h) { off_t o = lseek(FD(h), 0, SEEK_CUR); return o >= 0 && !ftruncate(FD(h), o); }
 /* the file's data to the disk (a program that flushes before it reports a save as done, or before a rename) */
 K(FlushFileBuffers, int, uint64_t h) { if (h < 0x103 || h >= 0x10000) return 1; if (fsync(FD(h)) && errno != EINVAL && errno != ENOTSUP && errno != ENOTTY) { herr(); return 0; } return 1; }
@@ -626,7 +637,7 @@ K(AttachConsole, int, uint32_t p) { err(6); return 0; }
 /* Windows wildcards are only * and ? (fnmatch also read [ ] as a set and a backslash as an escape: "Save [1].sav"
    matched nothing); entries come back sorted by name, case-blind, as NTFS lists them (readdir's order is the disk's,
    and programs that take the first match took a different file than on Windows) */
-typedef struct { int kind; DIR *d; char pat[256], dir[1024]; char **names; int n, at; } fobj;
+typedef struct { int kind; char pat[256], dir[1024]; char **names; int n, at; } fobj;
 static int wmatch(const char *p, const char *s) {
     const char *star = 0, *ss = 0;
     while (*s) { if (*p == '?' || tolower((unsigned char)*p) == tolower((unsigned char)*s)) { p++; s++; } else if (*p == '*') { star = p++; ss = s; } else if (star) { p = star + 1; s = ++ss; } else return 0; }
@@ -635,14 +646,14 @@ static int wmatch(const char *p, const char *s) {
     if (*p == '.' && !p[1]) return 1;
     return !*p; }
 static int ncmp(const void *a, const void *b) { return strcasecmp(*(char *const *)a, *(char *const *)b); }
-static void flist(fobj *f) { struct dirent *e; int cap = 0; while ((e = readdir(f->d))) { if (!wmatch(f->pat, e->d_name)) continue; if (f->n == cap) { cap = cap ? cap * 2 : 64; f->names = realloc(f->names, sizeof *f->names * (size_t)cap); } f->names[f->n++] = strdup(e->d_name); } if (f->n) qsort(f->names, (size_t)f->n, sizeof *f->names, ncmp); }
-static int fnext(fobj *f, uint8_t *o, int w) { while (f->at < f->n) { const char *name = f->names[f->at++]; struct { const char *d_name; } ee = { name }, *e = &ee; char p[2048]; struct stat s; snprintf(p, 2048, "%s/%s", f->dir, e->d_name); if (stat(p, &s)) continue; memset(o, 0, w ? 592 : 320); uint32_t a = sattr(&s), hi = (uint32_t)(s.st_size >> 32), lo = (uint32_t)s.st_size; uint64_t t[3] = {ft(s.st_ctime), ft(s.st_atime), ft(s.st_mtime)}; memcpy(o, &a, 4); memcpy(o + 4, t, 24); memcpy(o + 28, &hi, 4); memcpy(o + 32, &lo, 4); if (w) w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)e->d_name, -1, (uint16_t *)(o + 44), 260); else strncpy((char *)o + 44, e->d_name, 259); return 1; } err(18); return 0; }
-static uint64_t ffirst(const char *n, uint8_t *o, int w) { char p[1024]; if (!hpath(n, p, 1024)) return ~0ull; fobj *f = calloc(1, sizeof *f); char *s = strrchr(p, '/'); snprintf(f->pat, 256, "%s", s ? s + 1 : p); if (s) { *s = 0; snprintf(f->dir, 1024, "%s", s == p ? "/" : p); } else strcpy(f->dir, ".");   /* "C:\*" is "/*": the directory is the root, not "" */ if (!strcmp(f->pat, "*.*")) strcpy(f->pat, "*"); f->d = opendir(f->dir); if (!f->d) { free(f); err(3); return ~0ull; } flist(f); if (!fnext(f, o, w)) { for (int i = 0; i < f->n; i++) free(f->names[i]); free(f->names); closedir(f->d); free(f); err(2); return ~0ull; } return (uint64_t)f; }
+static int flist(fobj *f) { int n = pe2_listdir(f->dir, &f->names); if (n < 0) return 0; for (int i = 0; i < n; i++) if (wmatch(f->pat, f->names[i])) f->names[f->n++] = f->names[i]; else free(f->names[i]); if (f->n) qsort(f->names, (size_t)f->n, sizeof *f->names, ncmp); return 1; }
+static int fnext(fobj *f, uint8_t *o, int w) { while (f->at < f->n) { const char *name = f->names[f->at++]; struct { const char *d_name; } ee = { name }, *e = &ee; char p[2048]; struct stat s; snprintf(p, 2048, "%s/%s", !strcmp(f->dir, "/") ? "" : f->dir, e->d_name); if (!pe2_visible(p, &s)) continue; memset(o, 0, w ? 592 : 320); uint32_t a = sattr(&s), hi = (uint32_t)(s.st_size >> 32), lo = (uint32_t)s.st_size; uint64_t t[3] = {ft(s.st_ctime), ft(s.st_atime), ft(s.st_mtime)}; memcpy(o, &a, 4); memcpy(o + 4, t, 24); memcpy(o + 28, &hi, 4); memcpy(o + 32, &lo, 4); if (w) w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)e->d_name, -1, (uint16_t *)(o + 44), 260); else strncpy((char *)o + 44, e->d_name, 259); return 1; } err(18); return 0; }
+static uint64_t ffirst(const char *n, uint8_t *o, int w) { char p[1024]; if (!hpath_n(n, p, 1024)) return ~0ull; fobj *f = calloc(1, sizeof *f); char *s = strrchr(p, '/'); snprintf(f->pat, 256, "%s", s ? s + 1 : p); if (s) { *s = 0; snprintf(f->dir, 1024, "%s", s == p ? "/" : p); } else strcpy(f->dir, ".");   /* "C:\*" is "/*": the directory is the root, not "" */ if (!strcmp(f->pat, "*.*")) strcpy(f->pat, "*"); if (!flist(f)) { free(f); err(3); return ~0ull; } if (!fnext(f, o, w)) { for (int i = 0; i < f->n; i++) free(f->names[i]); free(f->names); free(f); err(2); return ~0ull; } return (uint64_t)f; }
 K(FindFirstFileA, uint64_t, const char *n, uint8_t *o) { return ffirst(n, o, 0); }
 K(FindFirstFileW, uint64_t, const uint16_t *n, uint8_t *o) { char b[1024]; return wide(n, b, 1024) ? ffirst(b, o, 1) : ~0ull; }
 K(FindNextFileA, int, fobj *f, uint8_t *o) { return fnext(f, o, 0); }
 K(FindNextFileW, int, fobj *f, uint8_t *o) { return fnext(f, o, 1); }
-K(FindClose, int, fobj *f) { for (int i = 0; i < f->n; i++) free(f->names[i]); free(f->names); closedir(f->d); free(f); return 1; }
+K(FindClose, int, fobj *f) { for (int i = 0; i < f->n; i++) free(f->names[i]); free(f->names); free(f); return 1; }
 K(GetFullPathNameW, uint32_t, const uint16_t *n, uint32_t c, uint16_t *o, uint16_t **fp) { char b[1024], t[1100]; if (!wide(n, b, 1024)) return 0; int k = w64_fullpath(b, t, 1100); if (!o || c <= (uint32_t)k) return k + 1; w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, c); if (fp) { uint16_t *r = o; for (uint16_t *q = o; *q; q++) if (*q == '\\') r = q + 1; *fp = r; } return k; }
 K(GetTempPathW, uint32_t, uint32_t n, uint16_t *o) { char t[200]; int k = tmpw(t, sizeof t); if (!o || (uint32_t)k + 1 > n) return k + 1; return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)t, -1, o, n) - 1; }
 K(GetCurrentDirectoryW, uint32_t, uint32_t n, uint16_t *o) { return w_KERNEL32_MultiByteToWideChar(65001, 0, (uint8_t *)w64_cwdwin(), -1, o, n) - 1; }
@@ -792,13 +803,13 @@ K(FreeEnvironmentStringsW, int, void *p) { free(p); return 1; }
 K(GetEnvironmentVariableW, uint32_t, const uint16_t *n, uint16_t *o, uint32_t c) { char b[256]; if (!wide(n, b, 256)) return 0; const char *v = w64_pgetenv(b); if (!v) { err(203); return 0; } uint32_t l = (uint32_t)strlen(v); if (l >= c) return l + 1; for (uint32_t i = 0; i <= l; i++) o[i] = (uint8_t)v[i]; return l; }
 K(SetEnvironmentVariableW, int, const uint16_t *n, const uint16_t *v) { char a[256], b[2048]; if (!wide(n, a, 256)) return 0; int r = !v ? !unsetenv(a) : wide(v, b, 2048) && !setenv(a, b, 1); w64_penv_changed(); return r; }
 K(ExpandEnvironmentStringsW, uint32_t, const uint16_t *s, uint16_t *o, uint32_t n) { uint32_t l = w_KERNEL32_lstrlenW(s); if (o && l < n) memcpy(o, s, l * 2 + 2); return l + 1; }
-K(SetCurrentDirectoryW, int, const uint16_t *p) { char b[1024], q[1024]; return wide(p, b, 1024) && hpath(b, q, 1024) && !chdir(q); }
+K(SetCurrentDirectoryW, int, const uint16_t *p) { char b[1024], q[1024]; return wide(p, b, 1024) && hpath_w(b, q, 1024) && !chdir(q); }
 K(FindFirstFileExW, uint64_t, const uint16_t *n, int l, uint8_t *o, int s, void *f, uint32_t fl) { return w_KERNEL32_FindFirstFileW(n, o); }
 K(GetFileTime, int, uint64_t h, uint64_t *a, uint64_t *b, uint64_t *c) { struct stat s; if (fstat(FD(h), &s)) { herr(); return 0; } if (a) *a = ft(s.st_ctime); if (b) *b = ft(s.st_atime); if (c) *c = ft(s.st_mtime); return 1; }
 K(SetFileTime, int, uint64_t h, void *a, void *b, const uint64_t *c) { if (c) { struct timeval t[2]; t[0].tv_sec = t[1].tv_sec = (time_t)((*c - 116444736000000000ull) / 10000000); t[0].tv_usec = t[1].tv_usec = 0; futimes(FD(h), t); } return 1; }
 /* read-only: the write bits off (on, for the owner, when cleared); hidden: the Mac's hidden flag. A program that marks
    its settings read-only, or clears the flag before it writes, gets what it asked for. */
-K(SetFileAttributesW, int, const uint16_t *n, uint32_t a) { char b[1024], p[1024]; struct stat s; if (!wide(n, b, 1024) || !hpath(b, p, 1024)) return 0; if (stat(p, &s)) { herrp(p); return 0; }
+K(SetFileAttributesW, int, const uint16_t *n, uint32_t a) { char b[1024], p[1024]; struct stat s; if (!wide(n, b, 1024) || !hpath_w(b, p, 1024)) return 0; if (stat(p, &s)) { herrp(p); return 0; }
     mode_t m = a & 1 ? s.st_mode & ~0222 : s.st_mode | 0200; if ((m & 07777) != (s.st_mode & 07777) && chmod(p, m & 07777)) { herrp(p); return 0; }
     uint32_t fl = a & 2 ? s.st_flags | UF_HIDDEN : s.st_flags & ~UF_HIDDEN; if (fl != s.st_flags && chflags(p, fl)) { herrp(p); return 0; } return 1; }
 /* Qt 6 renames (QSaveFile commit) and deletes (QFile::remove, QLockFile) through the handle. Answering 1 without doing it
@@ -806,21 +817,21 @@ K(SetFileAttributesW, int, const uint16_t *n, uint32_t a) { char b[1024], p[1024
 K(SetFileInformationByHandle, int, uint64_t h, int c, void *p, uint32_t n) {
     if (c == 6) return !ftruncate(FD(h), *(int64_t *)p);                       /* FileEndOfFileInfo */
     if (c == 4 || c == 21 || c == 3 || c == 22) {
-        char cur[1024]; if (fcntl(FD(h), F_GETPATH, cur) < 0) { herr(); return 0; }
+        char cur[1024]; if (fcntl(FD(h), F_GETPATH, cur) < 0 || !w64_drive(cur, sizeof cur, 2)) { herr(); return 0; }
         if (c == 4 || c == 21) {                                                /* FileDisposition(Ex)Info: delete flag in bit 0 */
             if (!(*(uint8_t *)p & 1)) return 1;
-            if (unlink(cur)) { herr(); return 0; } return 1;
+            if (pe2_unlink(cur)) { herr(); return 0; } return 1;
         }
         uint32_t fl = *(uint32_t *)p, len = *(uint32_t *)((char *)p + 16) / 2; /* FileRename(Ex)Info: flags, root, length, name */
         int repl = c == 3 ? (fl & 0xff) != 0 : (fl & 1) != 0;
         uint16_t w[1024]; if (len > 1023) len = 1023; memcpy(w, (char *)p + 20, len * 2); w[len] = 0;
-        char b[1024], q[1024]; if (!wide(w, b, 1024) || !hpath(b, q, 1024)) { err(3); return 0; }
-        if (!repl && access(q, F_OK) == 0) { err(183); return 0; }
-        if (rename(cur, q)) { herr(); return 0; } return 1;
+        char b[1024], q[1024]; if (!wide(w, b, 1024) || !hpath_n(b, q, 1024)) { err(3); return 0; }
+        if (!repl && pe2_visible(q, 0)) { err(183); return 0; }
+        if (pe2_rename(cur, q)) { herr(); return 0; } return 1;
     }
     return 1;
 }
-K(GetFinalPathNameByHandleW, uint32_t, uint64_t h, uint16_t *o, uint32_t n, uint32_t f) { char b[1100] = "\\\\?\\C:", p[1024]; if (fcntl(FD(h), F_GETPATH, p) < 0) { herr(); return 0; } strncat(b, p, 1000); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; uint32_t l = (uint32_t)strlen(b); if (l >= n) return l + 1; for (uint32_t i = 0; i <= l; i++) o[i] = (uint8_t)b[i]; return l; }
+K(GetFinalPathNameByHandleW, uint32_t, uint64_t h, uint16_t *o, uint32_t n, uint32_t f) { char b[1100] = "\\\\?\\C:", p[1024]; if (fcntl(FD(h), F_GETPATH, p) < 0) { herr(); return 0; } w64_drive(p, sizeof p, 2); strncat(b, p, 1000); for (char *q = b; *q; q++) if (*q == '/') *q = '\\'; uint32_t l = (uint32_t)strlen(b); if (l >= n) return l + 1; for (uint32_t i = 0; i <= l; i++) o[i] = (uint8_t)b[i]; return l; }
 static void fts(uint64_t f, uint16_t *o) { time_t t = (time_t)((f - 116444736000000000ull) / 10000000); struct tm k; gmtime_r(&t, &k); o[0] = k.tm_year + 1900; o[1] = k.tm_mon + 1; o[2] = k.tm_wday; o[3] = k.tm_mday; o[4] = k.tm_hour; o[5] = k.tm_min; o[6] = k.tm_sec; o[7] = f / 10000 % 1000; }
 K(FileTimeToSystemTime, int, const uint64_t *f, uint16_t *o) { fts(*f, o); return 1; }
 K(FileTimeToLocalFileTime, int, const uint64_t *f, uint64_t *o) { time_t t = (time_t)((*f - 116444736000000000ull) / 10000000); struct tm k; localtime_r(&t, &k); *o = *f + k.tm_gmtoff * 10000000ll; return 1; }

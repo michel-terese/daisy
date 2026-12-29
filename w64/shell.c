@@ -6,7 +6,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <malloc/malloc.h>
-int w64_hpath(const char *w, char *o, int n); int w64_wide(const uint16_t *, char *, int); void *w64_native_fn(const char *, const char *);
+int w64_hpath_w(const char *w, char *o, int n); int w64_wide(const uint16_t *, char *, int); void *w64_native_fn(const char *, const char *);
 static void err(uint32_t e) { *(uint32_t *)(w64_teb() + 0x68) = e; }
 #define H WINAPI64
 #define FAILV(D, n, e, v) W64(D, n, uint64_t, void) { err(e); return v; }
@@ -128,5 +128,5 @@ FAILV(WININET, InternetCrackUrlW, 12006, 0)   /* ERROR_INTERNET_UNRECOGNIZED_SCH
 W64(SHELL32, DragQueryPoint, int, void *h, int32_t *pt) { if (pt) pt[0] = pt[1] = 0; return 1; }
 FAILV(SHELL32, SHOpenFolderAndSelectItems, 0, 0x80004005u) FAILV(SHELL32, SHParseDisplayName, 0, 0x80004005u)
 /* SHCreateDirectory (SHELL32 ordinal 165): make every missing folder on the path */
-W64(SHELL32, SHCreateDirectory, int, void *w, const uint16_t *p) { char a[1024], h[1024]; if (!p || !w64_wide(p, a, 1024) || !w64_hpath(a, h, 1024)) return 3;
+W64(SHELL32, SHCreateDirectory, int, void *w, const uint16_t *p) { char a[1024], h[1024]; if (!p || !w64_wide(p, a, 1024) || !w64_hpath_w(a, h, 1024)) return 3;
     struct stat st; if (!stat(h, &st)) return 183; for (char *q = h + 1; *q; q++) if (*q == '/') { *q = 0; mkdir(h, 0755); *q = '/'; } return mkdir(h, 0755) ? 3 : 0; }

@@ -16,9 +16,10 @@ else ARCH=x86_64; fi
 A64="$ARCH"; PARCH="$ARCH"
 R="$(cd "$(dirname "$0")" && pwd)"; K="$HOME/Library/Application Support/DAISY"; OUT="${DAISY_GAMES:-$HOME/Library/Application Support/DAISY/Games}"
 # the app goes where Mac software goes, so Launchpad and Spotlight list it. A folder in Application Support, named by
-# Contents/Resources/daisy-root, holds what the program writes: saves, settings, learned shaders. A 32-bit Windows
+# Contents/Resources/daisy-root, holds what the program writes: saves, settings, learned shaders. A Windows
 # program's own files are in the app (Contents/Resources/drive_c, runtime/overlay.c), so the app can be copied alone to
-# another Mac, and that folder is made when it is missing. The other routes still keep the program's files there too.
+# another Mac, and that folder is made when it is missing. The other routes still keep the program's files there too, and
+# so do the 64-bit programs that do not read their files through DAISY alone (Unity's Mono, Chromium, LuaJIT, .NET).
 APPS="${DAISY_APPS:-/Applications}"; [ -w "$APPS" ] || APPS="$HOME/Applications"
 [ -n "$DAISY_TMP" ] && export TMPDIR="$DAISY_TMP/"   # the compiler's own temporary files go with the build, not to the system disk
 # The converted app is boxed in (docs/SECURITY.md): a program from the internet could be malware, and rewriting it
@@ -59,12 +60,15 @@ try: d = json.load(sys.stdin)
 except ValueError: d = {}
 print("\t".join(str(d.get(k) or "-") for k in ("route", "flavour", "target", "runtime_dll", "managed", "why")))'
 }
-# a 32-bit program's DAISY folder after a conversion: what the program or the user made there stays, and so does what
+# the DAISY folder of a program whose files the app carries, after a conversion: what the program or the user made there stays, and so does what
 # they changed. A file equal to the one the app now carries goes. A folder from before the app carried the program's
 # files holds all of them (its program is there): of those, the ones newer than the app's are kept, as a reconversion
-# always did. The program goes last, so a pass cut short is taken up again by the next one.
+# always did. The program goes last, so a pass cut short is taken up again by the next one. A 64-bit program's folder never
+# held the program: there a file of the same size and date is taken for the same (the folder may hold 100 GB of them).
 settle_data() {   # settle_data <the app's drive_c> <DAISY folder> <program>
-    rm -f "$2/.entitlements.plist" "$2/.helper-entitlements.plist" "$2/build-icon.log" "$2"/learn/d3d9/*.metal   # the app has them as source, or makes them again from the recipes
+    rm -f "$2/.entitlements.plist" "$2/.helper-entitlements.plist" "$2/.launcher-entitlements.plist" "$2/build-icon.log"
+    if [ "$bits" = 64 ]; then rm -rf "$2/sc"   # what an earlier conversion built its shaders from: a copy of learn
+    else rm -f "$2"/learn/d3d9/*.metal; fi     # the app has them as source, or makes them again from the recipes
     # the shader recipes the app now carries (Contents/Resources/learn): the folder keeps only the ones met since. The next
     # conversion reads the app's, and a shader the app lacks, after it was deleted and made anew, is learned again when drawn
     local r; for r in "$2"/learn/d3d9/*.recipe; do [ -f "$r" ] && cmp -s "$r" "${1%/drive_c}/learn/d3d9/$(basename "$r")" && rm -f "$r"; done
@@ -82,6 +86,7 @@ def spare(p, b):
     if os.path.islink(p): return old and os.path.lexists(b)
     if not os.path.isfile(b): return False
     s, t = os.stat(p), os.stat(b)
+    if sys.argv[4] == "64" and s.st_size == t.st_size and int(s.st_mtime) == int(t.st_mtime): return True
     if old and s.st_mtime <= t.st_mtime: return True
     return s.st_size == t.st_size and same(p, b)
 end = []
@@ -95,12 +100,12 @@ for p in end: os.unlink(p)
 while end and end[0] != top:   # the folders that held the program
     end[0] = os.path.dirname(end[0])
     if os.listdir(end[0]): break
-    os.rmdir(end[0])' "$1" "$2" "$3" || echo "NOTE Some files of the earlier conversion are still in $2"
+    os.rmdir(end[0])' "$1" "$2" "$3" "$bits" || echo "NOTE Some files of the earlier conversion are still in $2"
 }
 install_app() {   # install_app <title> <work folder>: the .app in $1.app moves to $APPS, signed in place
     # the DAISY folder: "~/..." under the user's home, so the app names nobody and works for whoever opens it (the
     # runtime and the sandbox both resolve it against the account's home, not $HOME); elsewhere (DAISY_GAMES on
-    # another disk) its absolute path. A home-relative name is read by the 32-bit runtime only.
+    # another disk) its absolute path. The routes that keep the program's files there read an absolute path only.
     local carried=""; [ -d "$1.app/Contents/Resources/drive_c" ] && carried=1
     rh=$(dscl . -read "/Users/$(id -un)" NFSHomeDirectory 2>/dev/null | awk '{print $2}'); gd=$(cd "$2" && pwd -P)
     case "$gd/" in "$rh"/*) ek=home-relative-path; ev="${gd#"$rh"}";; *) ek=absolute-path; ev="$gd";; esac
@@ -1045,7 +1050,7 @@ ep="$f/$exe"; [ -f "$ep" ] || ep=$(find "$f" -iname "$(basename "$exe")" 2>/dev/
 mkdir -p "$B/$n.app/Contents/Resources"; "$PY" -I -B "$K/kit/tools/exeicon.py" "$ep" "$B/$n.app/Contents/Resources/AppIcon.icns" 2>>"$B/build-icon.log" || rm -f "$B/$n.app/Contents/Resources/AppIcon.icns"
 echo "PROGRESS 99"
 echo "STAGE Finishing"
-if [ "$bits" = 32 ]; then
+if [ "$bits" = 32 ] || { [ "$bits" = 64 ] && grep -q '^drive C: in two layers' "$B/build.log" 2>/dev/null; }; then
     # the program's files go in the app; its DAISY folder is left as it is (settle_data tidies it at the end)
     mkdir -p "$B/$n.app/Contents/Resources/drive_c" "$D"; find "$B/data" -name .DS_Store -delete
     mv "$B/data" "$B/$n.app/Contents/Resources/drive_c/data" || { echo "FAILED: could not put the program's files in the app"; exit 1; }

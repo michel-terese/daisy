@@ -338,10 +338,31 @@ if host == 'local':   # build on this Mac: the app and the program's files go to
                     try: n += os.lstat(os.path.join(r, f)).st_size
                     except OSError: pass
         return n
+    def clones(src, dst, skip):
+        """the program's files as APFS clones, which take no time and no space; what cannot be one (another disk) is left to rsync"""
+        import ctypes
+        c = ctypes.CDLL(None, use_errno=True); b = os.fsencode; n = 0
+        for r, ds, fs in os.walk(src):
+            t = os.path.join(dst, os.path.relpath(r, src)); os.makedirs(t, exist_ok=True)
+            for f in fs:
+                p, q = os.path.join(r, f), os.path.join(t, f)
+                if f.lower() in skip or f.lower().endswith('.exe') or os.path.islink(p) or os.path.lexists(q): continue
+                if c.clonefile(b(p), b(q), 0):
+                    if ctypes.get_errno() == 18: return n   # EXDEV: not on this disk
+                    continue
+                z = c.listxattr(b(q), None, ctypes.c_size_t(0), 0)   # rsync brings none, and the app's signature refuses some
+                if z > 0:
+                    v = ctypes.create_string_buffer(z); z = c.listxattr(b(q), v, ctypes.c_size_t(z), 0)
+                    if any(c.removexattr(b(q), a, 0) for a in v.raw[:max(z, 0)].split(b'\0') if a and a != b'com.apple.provenance'): os.unlink(q); continue
+                n += 1
+        return n
+    if not COMPANION: print('program files: %d cloned' % clones(top, L + '/data', {x.lower() for x in cef_out} & set(CEF)), flush=True)
     tot = 0 if COMPANION else tree_bytes(top); cp = subprocess.Popen(['true'] if COMPANION else ['rsync', '-a', '--exclude', '*.exe', *[a for x in cef_out if x.lower() in CEF for a in ('--exclude', x)], top.rstrip('/') + '/', L + '/data/'])
     while cp.poll() is None: progress('data', tree_bytes(L + '/data'), tot); time.sleep(0.5)
     if cp.returncode: sys.exit('could not copy the program files')
     progress('data', 1, 1)
+    # these read the program's files by themselves, not through w64/k32.c and crt.c: they need them in one folder
+    if not (_cefb or _lj or UNITY): print('drive C: in two layers', flush=True)   # app/convert.sh puts them in the app (w64/overlay.c)
     # compile each source on its own, in parallel, so the progress bar can count them; then link
     os.chdir(L); shutil.rmtree('obj', ignore_errors=True); os.makedirs('obj')
     srcs = sorted([f'src/{f}' for f in os.listdir('src') if f.endswith(('.c', '.m')) or (f.startswith('m') and f.endswith('.s'))] + [f'src/w64/{f}' for f in os.listdir('src/w64') if f.endswith(('.c', '.s', '.m'))])

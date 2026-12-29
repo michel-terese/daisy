@@ -5,7 +5,13 @@
 #include <wchar.h>
 
 const char *w64_exedir(void); int w64_hpath(const char *w, char *o, int n);
-const char *st_exe_dir(void) { static char b[1100]; if (!b[0] && !w64_hpath(w64_exedir(), b, sizeof b)) b[0] = 0; return b; }
+/* where steam_appid.txt is (the program's folder, or up to two above it), in whichever layer holds it (overlay.c) */
+const char *st_exe_dir(void) {
+    static char b[1100]; if (b[0]) return b;
+    for (int up = 0; up < 3; up++) {
+        char w[1100]; snprintf(w, sizeof w, "%s%s\\steam_appid.txt", w64_exedir(), &"\\..\\.."[6 - 3 * up]);
+        if (w64_hpath(w, b, sizeof b) && !access(b, R_OK)) { *strrchr(b, '/') = 0; return b; } }
+    if (!w64_hpath(w64_exedir(), b, sizeof b)) b[0] = 0; return b; }
 
 static void *st_wrap(const char *ver, void *u);
 #define STEAM_BRIDGE_64

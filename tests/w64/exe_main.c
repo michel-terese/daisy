@@ -11,6 +11,8 @@ extern const w64_mod *const app_mods[];
 #include <sys/stat.h>
 #include <unistd.h>
 #include <libgen.h>
+#include <pwd.h>
+int pe2_mkdirs(const char *), pe2_unlink(const char *); void w64_drive_init(void);   /* w64/overlay.c */
 /* A converted program opened from the Finder (its parent is launchd) has nowhere to print: its messages go to
    ~/Library/Logs/DAISY/<program>.log, newest run only, where DAISY's Send logs button collects them. Started from a
    terminal or by the converter's own checks, it prints as before. */
@@ -35,17 +37,24 @@ int main(int argc, char **argv) {
     daisy_log_to_file(argv[0]);
 #endif
     /* a bundled app finds the program's files in the data folder next to it */
-    char p[2048]; uint32_t n = sizeof p; char *a; if (!getenv("W64_ROOT") && !_NSGetExecutablePath(p, &n) && (a = strstr(p, ".app/Contents/MacOS/"))) {
+    char p[2048]; uint32_t n = sizeof p; char *a = _NSGetExecutablePath(p, &n) ? 0 : strstr(p, ".app/Contents/MacOS/");
+    /* the program's files in the app itself: C:\daisy is those and the data folder below, which takes every write
+       (w64/overlay.c) and is made here when it is not there yet (the app was copied to another Mac) */
+    char bd[2200]; int carried = 0; struct stat bs; if (a) { snprintf(bd, sizeof bd, "%.*s.app/Contents/Resources/drive_c/data", (int)(a - p), p); carried = !stat(bd, &bs) && S_ISDIR(bs.st_mode); if (carried) setenv("W64_BASE", bd, 0); }
+    if (!getenv("W64_ROOT") && a) {
         /* an installed app names the folder that holds its files in Contents/Resources/daisy-root */
         { char rf[2100], line[1500] = ""; snprintf(rf, sizeof rf, "%.*s.app/Contents/Resources/daisy-root", (int)(a - p), p); FILE *rfp = fopen(rf, "r");
           if (rfp) { if (!fgets(line, sizeof line, rfp)) line[0] = 0; fclose(rfp); } line[strcspn(line, "\n")] = 0;
+          /* "~/": the home of who runs it, the account's, since $HOME is the sandbox's container */
+          if (!strncmp(line, "~/", 2)) { struct passwd *w = getpwuid(getuid()); char t[1500]; snprintf(t, sizeof t, "%s%s", w ? w->pw_dir : "", line + 1); strcpy(line, t); }
           if (line[0]) { snprintf(p, sizeof p, "%s/z.app/Contents/MacOS/", line); a = strstr(p, ".app/Contents/MacOS/"); } }
         *a = 0; char *s = strrchr(p, '/'); if (s) { strcpy(s, "/data"); setenv("W64_ROOT", p, 1);
-        strcpy(s, "/learn"); if (!getenv("W64_LEARN_DIR") && !access(p, W_OK)) setenv("W64_LEARN_DIR", p, 1); } }   /* where shaders met for the first time are recorded and their Metal source kept */
+        if (carried && !pe2_mkdirs(p)) { fprintf(stderr, "w64: cannot make the program's folder %s\n", p); return 1; }
+        strcpy(s, "/learn"); if (carried) mkdir(p, 0755); if (!getenv("W64_LEARN_DIR") && !access(p, W_OK)) setenv("W64_LEARN_DIR", p, 1); } }   /* where shaders met for the first time are recorded and their Metal source kept */
     
 #ifdef EXE_SUB
     /* --fresh: a file the program's own launcher resets before every start (a benchmark's "finished" status file) */
-    if (EXE_FRESH[0] && getenv("W64_ROOT")) { char fp[2300]; snprintf(fp, sizeof fp, "%s/%s", getenv("W64_ROOT"), EXE_FRESH); unlink(fp); }
+    if (EXE_FRESH[0] && getenv("W64_ROOT")) { char fp[2300]; w64_drive_init(); snprintf(fp, sizeof fp, "%s/%s", getenv("W64_ROOT"), EXE_FRESH); pe2_unlink(fp); }
     if (EXE_SUB[0]) setenv("W64_SUB", EXE_SUB, 0); if (EXE_ARGS[0]) setenv("W64_ARGS", EXE_ARGS, 0);
 #endif
     static char *av[64]; const char *x = getenv("W64_ARGS"); if (x && *x) { const char *sep = *x == 0x1f ? "\x1f" : ","; char *c = strdup(x), *t; int k = 1; av[0] = argv[0]; for (t = strtok(c, sep); t && k < 63; t = strtok(0, sep)) av[k++] = t; argc = k; argv = av; }   /* intake.py winargs: commas, or 0x1f when an argument holds a comma */

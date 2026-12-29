@@ -18,9 +18,10 @@ internet. Without this an app built on the Mac carried no quarantine and was nev
 
 ## 3. The converted app runs in the App Sandbox
 Every converted app is signed with the App Sandbox (`app/convert.sh`, `install_app`):
-- its own DAISY folder (`~/Library/Application Support/DAISY/Games/<title>`: its `C:\daisy`, saves, learned files). A 32-bit
+- its own DAISY folder (`~/Library/Application Support/DAISY/Games/<title>`: its `C:\daisy`, saves, learned files). A
   Windows program's own files are in the app, under its signature, where nothing can write: what it changes is copied
-  to that folder first (`runtime/overlay.c`). It may also make the folder and the two above it when they are missing,
+  to that folder first (`runtime/overlay.c`, `w64/overlay.c`). The 64-bit programs that read files without DAISY's layer
+  (.NET, Unity's Mono, Chromium, LuaJIT) keep them in that folder. A program whose files are in the app may also make the folder and the two above it when they are missing,
   as on a Mac the app was copied to; it can read the names of the other games' folders, not what is in them;
 - files the user picks in an open or save panel;
 - game controllers;
