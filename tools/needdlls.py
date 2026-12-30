@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """needdlls.py <game folder> <program>: the libraries a Windows program needs that its folder does not have and DAISY does
 not supply. Their setup program puts them in Windows' own folders, so a copied game folder lacks them, and the converted
-program stops at the first call. Prints one line for each, tab-separated: need|maybe, the library, where it comes from.
-  need    the program, or a library it loads, imports it;
-  maybe   it is loaded while the program runs (a delayed import, or its name is in the program): not always asked for.
+program stops at the first call. Prints one line for each, tab-separated: need|maybe, the library, where it comes from,
+what asks for it.
+  need    the program cannot start without it: it imports it, or a library that it imports does;
+  maybe   it is optional: loaded while the program runs (a delayed import, or its name is in the program), or imported by
+          a library that is itself loaded that way, which Windows refuses to open without it and the program goes on.
 What DAISY supplies is read from its own sources (runtime/, w64/): a library of which it has only some functions counts
 when the program uses another one. A library that is part of Windows itself is never listed: DAISY answers for those.
-  needdlls.py --note <game folder> <program>    the same as one sentence, for the app's last message
+  needdlls.py --note <game folder> <program>    the needed ones as one sentence, for the app's last message, and whether
+                                                there are optional ones
+  needdlls.py --summary <game folder> <program> all of them, for the end of the build log
   needdlls.py --selftest"""
 import functools, glob, gzip, json, os, re, struct, sys
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -81,7 +85,7 @@ def windows():
     except OSError: return set()
 
 def needs(folder, exe):
-    """[(need|maybe, library, source)] for a program in a folder"""
+    """[(need|maybe, library, source, [what asks for it])] for a program in a folder"""
     idx = {}
     for r, ds, fs in os.walk(folder):
         ds.sort()
@@ -95,37 +99,48 @@ def needs(folder, exe):
         for p in idx.get(d, []):
             i = image(p)
             if i and i[0] == bits and not re.match(rb'wine (builtin|placeholder) dll', i[3][64:96]): return i   # Wine's own copy calls Wine: no use here
-    dlls = {d: own(d) for d in idx if d.endswith('.dll')}; me = 'the program'; q = [(me, main)]
+    dlls = {d: own(d) for d in idx if d.endswith('.dll')}; me = os.path.basename(start).lower(); q = [(me, main)]
+    must, w = {me}, [main]; users = {}   # what is loaded before the program starts: its imports, followed through
+    while w:
+        for d in w.pop()[1]:
+            if dlls.get(d) and d not in must: must.add(d); w.append(dlls[d])
     while q:
         who, (_, imp, late, raw) = q.pop(); redist = source(who, cpu)   # what Microsoft's own libraries may load is not the program's need
-        for to, t in ((need, imp),) if redist else ((need, imp), (maybe, late)):
+        first = need if who in must else maybe
+        for to, t in ((first, imp),) if redist else ((first, imp), (maybe, late)):
             for d, fns in t.items():
                 if dlls.get(d):
                     if d not in seen: seen.add(d); q.append((d, dlls[d]))
-                elif d.endswith('.dll'): to.setdefault(d, set()).update(fns)
+                elif d.endswith('.dll'): to.setdefault(d, set()).update(fns); users.setdefault(d, set()).add(who)
         for d, i in dlls.items():   # a library it loads by name
             if i and d not in seen and (d.encode() in raw or d.encode('utf-16le') in raw): seen.add(d); q.append((d, i))
         for w in [] if redist else re.findall(rb'[a-z0-9_]{3,20}\.dll', raw) + [x.replace(b'\0', b'') for x in re.findall(rb'(?:[a-z0-9_]\0){3,20}\.\0d\0l\0l\0', raw)]:
             d = w.decode(); s = source(d, cpu)
-            if s and 'Windows PC' not in s and not dlls.get(d) and d not in need: maybe.setdefault(d, set()).add('?')
+            if s and 'Windows PC' not in s and not dlls.get(d) and d not in need: maybe.setdefault(d, set()).add('?'); users.setdefault(d, set()).add(who)
     out = []; kin = lambda d: re.match(r'[a-z]+\d?', d).group() if '_' in d else d   # d3dx9_31 is d3dx9_42's kin: one is enough
     got = {kin(d) for d in [*need, *(d for d in seen if dlls.get(d))]}; maybe = {d: f for d, f in maybe.items() if f != {'?'} or kin(d) not in got}
     for kind, t in (('need', need), ('maybe', maybe)):
         for d in sorted(t):
             s = source(d, cpu)
             if (kind == 'maybe' and d in need) or IGNORE.match(d) or (not s and d in windows()) or has(d, t[d] - {'?'}, bits): continue
-            out.append((kind, d, s or 'not part of Windows: the program, or something its setup installs, brings it'))
+            out.append((kind, d, s or 'not part of Windows: the program, or something its setup installs, brings it', sorted(users[d])))
     return out
 
 def note(l, exe):
-    def part(k):
-        by = {}
-        for kind, d, s in l:
-            if kind == k: by.setdefault(s, []).append(d)
-        return '; '.join(f'{", ".join(v)} ({s})' for s, v in by.items())
-    n, m = part('need'), part('maybe'); exe = os.path.basename(exe)
-    if n: return f'{exe} needs libraries that are not in its folder: {n}. Put them beside {exe} and convert it again.' + (f' It may also load: {m}.' if m else '')
-    return f'{exe} may load libraries that are not in its folder: {m}. If it stops, put them beside {exe} and convert it again.' if m else ''
+    """for DAISY's window: what stops the program, by name; what does not is only mentioned"""
+    by = {}; exe = os.path.basename(exe)
+    for kind, d, s, _ in l:
+        if kind == 'need': by.setdefault(s, []).append(d)
+    n = '; '.join(f'{", ".join(v)} ({s})' for s, v in by.items())
+    return ' '.join(x for x in (f'{exe} needs libraries that are not in its folder: {n}. Put them beside {exe} and convert it again.' if n else '',
+                                'Some optional DLLs were not converted. The full list is at the end of last-build.log.' if any(x[0] == 'maybe' for x in l) else '') if x)
+def summary(l, exe):
+    """for the end of the build log: every one, with what asks for it and where it comes from"""
+    exe = os.path.basename(exe); out = []
+    for kind, head in (('need', f'REQUIRED: {exe} does not start, or stops, without them. Put them beside {exe} and convert it again.'),
+                       ('maybe', f'OPTIONAL: {exe} starts without them. There is nothing to do, unless one of its features is missing or it stops: then put them beside {exe} and convert it again.')):
+        if any(x[0] == kind for x in l): out += ['', head] + [f'  {d} - asked for by {", ".join(who)} - from: {s}' for k, d, s, who in l if k == kind]
+    return '\n'.join([f'==== DLLs that are not in the folder of {exe} ====', *out[1:]]) if out else ''
 
 def _pe(path, bits, imports, tail=b''):
     """a PE with nothing but an import table, {library: [function or number]}"""
@@ -149,12 +164,14 @@ def selftest():
             nonlocal bad
             d = tempfile.mkdtemp(dir=T)
             for n, (b, i, *t) in files.items(): _pe(os.path.join(d, n), b, i, *t)
-            got = [(k, n) for k, n, _ in needs(d, 'Game.EXE')]; ok = got == want; bad += not ok; print('ok  ' if ok else 'FAIL', what, '' if ok else got)
+            got = [(k, n) for k, n, *_ in needs(d, 'Game.EXE')]; ok = got == want; bad += not ok; print('ok  ' if ok else 'FAIL', what, '' if ok else got)
         k = {'KERNEL32.dll': ['CreateFileA'], 'USER32.dll': ['CreateWindowExA'], 'MSVCR90.dll': ['malloc'], 'XINPUT1_3.dll': [2, 3]}
         case("Windows, the C runtime and XInput are DAISY's", 32, {'game.exe': (32, k)}, [])
         case('the C++ library and D3DX are named', 32, {'game.exe': (32, {**k, 'MSVCP90.dll': ['x'], 'd3dx9_42.dll': ['D3DXCreateTexture']})}, [('need', 'd3dx9_42.dll'), ('need', 'msvcp90.dll')])
         case('the functions of D3DX that DAISY has need no library', 32, {'game.exe': (32, {'d3dx9_42.dll': ['D3DXCreateFontA']})}, [])
         case("a library in the folder is not named, what it needs is", 32, {'game.exe': (32, {'engine.dll': ['a']}), 'Engine.dll': (32, {'msvcp100.dll': ['x']})}, [('need', 'msvcp100.dll')])
+        case('what a library loaded by name needs is optional', 32, {'game.exe': (32, k, b'\0engine.dll\0'), 'Engine.dll': (32, {'msvcp100.dll': ['x']})}, [('maybe', 'msvcp100.dll')])
+        case('and needed when an imported library needs it too', 32, {'game.exe': (32, {'core.dll': ['a']}, b'\0engine.dll\0'), 'Engine.dll': (32, {'msvcp100.dll': ['x']}), 'core.dll': (32, {'msvcp100.dll': ['x']})}, [('need', 'msvcp100.dll')])
         case('a 64-bit copy does not serve a 32-bit program', 32, {'game.exe': (32, {'msvcp90.dll': ['x']}), 'msvcp90.dll': (64, {})}, [('need', 'msvcp90.dll')])
         w = os.path.join(T, 'wine'); os.mkdir(w); _pe(w + '/game.exe', 32, {'msvcp90.dll': ['x']}); _pe(w + '/msvcp90.dll', 32, {}); b = bytearray(open(w + '/msvcp90.dll', 'rb').read())
         b[64:] = b'Wine builtin DLL'.ljust(64, b'\0') + b[64:]; struct.pack_into('<I', b, 60, 128); so = 128 + 24 + 224; struct.pack_into('<I', b, so + 20, 0x440); open(w + '/msvcp90.dll', 'wb').write(b)
@@ -164,10 +181,17 @@ def selftest():
         case('another version of a D3DX it imports is not a second need', 32, {'game.exe': (32, {'d3dx9_42.dll': ['D3DXCreateTexture']}, b'\0d3dx9_30.dll\0')}, [('need', 'd3dx9_42.dll')])
         case('a library of no known origin is named', 32, {'game.exe': (32, {'somelib.dll': ['a']})}, [('need', 'somelib.dll')])
         case('a 64-bit program', 64, {'game.exe': (64, {'KERNEL32.dll': ['CreateFileW'], 'MSVCP120.dll': ['x'], 'XINPUT1_3.dll': ['XInputGetState']})}, [('need', 'msvcp120.dll')])
+    n, m = ('need', 'a.dll', 'X', ['game.exe']), ('maybe', 'b.dll', 'Y', ['c.dll'])
+    for what, ok in (('the window names what is needed, not what is optional', 'a.dll (X)' in note([n, m], 'game.exe') and 'b.dll' not in note([n, m], 'game.exe') and 'optional' in note([n, m], 'game.exe')),
+                     ('only optional ones: nothing to put beside the program', 'beside' not in note([m], 'game.exe') and note([m], 'game.exe').startswith('Some optional')),
+                     ('only needed ones: no optional one is mentioned', 'optional' not in note([n], 'game.exe')), ('nothing missing: nothing said', note([], 'game.exe') == summary([], 'game.exe') == ''),
+                     ('the log has both, apart', 0 < summary([n, m], 'game.exe').find('REQUIRED') < summary([n, m], 'game.exe').find('  a.dll') < summary([n, m], 'game.exe').find('OPTIONAL') < summary([n, m], 'game.exe').find('  b.dll - asked for by c.dll'))):
+        bad += not ok; print('ok  ' if ok else 'FAIL', what)
     print('needdlls: ' + (f'{bad} failed' if bad else 'all passed')); return bad != 0
 if __name__ == '__main__':
     a = sys.argv[1:]
     if a[:1] == ['--selftest']: sys.exit(selftest())
     if a[:1] == ['--note'] and len(a) == 3: s = note(needs(a[1], a[2]), a[2]); s and print(s); sys.exit(0)
+    if a[:1] == ['--summary'] and len(a) == 3: s = summary(needs(a[1], a[2]), a[2]); s and print('\n' + s); sys.exit(0)
     if len(a) != 2: sys.exit(__doc__)
-    for x in needs(*a): print('\t'.join(x))
+    for *x, who in needs(*a): print('\t'.join([*x, ', '.join(who)]))

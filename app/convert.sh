@@ -831,7 +831,8 @@ fi
 # one protected against copying, stops here with the tool's name rather than deep in the rewrite with none
 why=$("$PY" -I -B "$K/kit/tools/intake.py" --packer-stop "$f" "$exe" 2>&1)
 [ -z "$why" ] || { echo "FAILED: $why"; exit 1; }
-# libraries the program needs that are neither in its folder nor DAISY's: named now, and in the app's last message
+# libraries the program needs that are neither in its folder nor DAISY's: named now, and in the app's last message. Of the
+# optional ones that message only says that there are some: listed with the others, they passed for what stops the program
 [ -n "$(get managed)" ] || { need=$("$PY" -I -B "$K/kit/tools/needdlls.py" --note "$top" "$f/$exe" 2>/dev/null); [ -z "$need" ] || echo "NOTE $need"; }
 echo "PROGRESS 12"
 
@@ -1014,7 +1015,10 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
     fi
     rm -rf "$B/o32"
 fi
-cp "$B/build.log" "$K/last-build.log" 2>/dev/null && echo "LOG $K/last-build.log"   # kept: $B goes at the end
+cp "$B/build.log" "$K/last-build.log" 2>/dev/null && {   # kept: $B goes at the end
+    # its last lines list the missing libraries, needed and optional. Only in the copy: the search for a reason, below, reads the other
+    [ -z "$need" ] || "$PY" -I -B "$K/kit/tools/needdlls.py" --summary "$top" "$f/$exe" >> "$K/last-build.log" 2>/dev/null
+    echo "LOG $K/last-build.log"; }
 # the reason, not just that it failed: Python stops the rewrite with a plain sentence ("... not a 64-bit x86 program"),
 # and ld names its problem without the word "error"
 [ -x "$B/$n.app/Contents/MacOS/$n" ] || { { grep -E "error|Undefined|failed|cannot|not a |ld: |Error|refused|stopped by signal|stopped with error" "$B/build.log" || grep -v "^@P" "$B/build.log" | tail -3; } | head -8; echo "FAILED: the build did not make an app"; exit 1; }
