@@ -8,6 +8,10 @@ DATA = os.environ.get('DAISY_DATA') or os.path.join(os.path.dirname(os.path.dirn
 DXC = os.environ.get('DAISY_DXC', os.path.join(DATA, 'sc/bin/dxc'))
 LIB = os.environ.get('DAISY_DXLIB', os.path.join(DATA, 'sc/lib/libdxcompiler.dylib'))
 ASM = os.environ.get('DAISY_DXASM', os.path.join(DATA, 'dxilconv/dxasm'))
+def runs(tool):
+    """this Mac can start the tool: it is there, for this processor, or for Intel with Rosetta installed (macOS itself is asked)"""
+    try: subprocess.run([tool], stdin=subprocess.DEVNULL, capture_output=True); return True
+    except OSError: return False
 def text(p): return subprocess.run([DXC, '-dumpbin', p], capture_output=True, text=True, errors='replace').stdout
 def md(t): return {int(m[1]): m[2] for m in re.finditer(r'^!(\d+) = (?:distinct )?!\{(.*)\}\s*$', t, re.M)}
 def refs(s): return [None if x.strip() == 'null' else int(x.strip()[1:]) for x in s.split(',')]
@@ -117,7 +121,7 @@ def passgs(vs, n, d, vh):
 def dxbc11(d):
     """Shaders learned from a Direct3D 11 game are DXBC: converted to DXIL in place, each stage's registers moved to its own space,
     because the stages are merged into one shader and every stage has its own b0, t0 and s0."""
-    if not os.path.exists(D2D): return   # without that converter they stay as they are (tools/daisy64.py rewrites them to Metal), and the rest is still merged
+    if not runs(D2D): return   # without that converter they stay as they are (tools/daisy64.py rewrites them to Metal), and the rest is still merged
     n = bad = 0
     for f in sorted(glob.glob(d + '/*.dxc')):
         b = open(f, 'rb').read()
@@ -141,6 +145,13 @@ def dxbc11(d):
             os.replace(t + '/b.dxc', f); n += 1
     if n or bad: print(f'{n} Direct3D 11 shaders converted to DXIL, {bad} not')
 def main(d):
+    # these tools exist for Intel only (tools/msc12/build_sc.sh): on Apple silicon without Rosetta nothing is merged. The
+    # shaders of model 5 are then left to tools/dxone.py, which runs on both, instead of the first one ending all this
+    if not (runs(DXC) and runs(ASM)):
+        n = 0
+        for p in glob.glob(d + '/*.req[mx]'): h = os.path.basename(p)[:-5].split('_'); n += not glob.glob(f'{d}/v[sx]_{h[0]}_{h[-1]}.req')
+        if n: print(f'{n} geometry/tessellation stages not merged: the tools for it do not run on this Mac (Intel programs, which need Rosetta)')
+        return
     dxbc11(d); ok = bad = 0
     for p in sorted(glob.glob(d + '/*.reqm')):
         mh, vh, gh, rs = os.path.basename(p)[:-5].split('_'); req = f'{d}/vs_{mh}_{rs}.req'

@@ -23,6 +23,8 @@ if __name__ == '__main__':
     open(i + f'/{3:016x}.dxc', 'wb').write(struct.pack('<4s16s4I4s2I', b'DXBC', b'', 1, 48, 1, 36, b'SHEX', 4, 0x50)); open(i + f'/ps_{3:016x}_{9:016x}.req', 'w').close()
     r = subprocess.run([w + '/conv12', i, o], capture_output=True, text=True); ok = r.returncode == 0 and '3 converted, 0 already there, 1 not' in r.stdout
     print('ok  ' if ok else 'FAIL', f'model 5 left out (exit {r.returncode})', '' if ok else r.stdout + r.stderr); bad += not ok
+    open(o + f'/ps_{3:016x}_{9:016x}.metal', 'w').close(); r = subprocess.run([w + '/conv12', i, o], capture_output=True, text=True); ok = r.stdout == '0 converted, 4 already there, 0 not\n'
+    print('ok  ' if ok else 'FAIL', 'once dxone.py has made it, it is not reported', '' if ok else r.stdout + r.stderr); bad += not ok
     for n, (k, entry) in enumerate((('vs', 'VSMain'), ('ps', 'PSMain')), 1):
         b = f'{o}/{k}_{n:016x}_{9:016x}'; ok = os.path.exists(b + '.metallib') and open(b + '.metallib', 'rb').read(4) == b'MTLB' and json.load(open(b + '.json'))['EntryPoint'] == entry
         ok = ok and [(x['Type'], x['Slot']) for x in json.load(open(b + '.json'))['TopLevelArgumentBuffer']] == [('CBV', 0)]

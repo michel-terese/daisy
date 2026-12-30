@@ -25,7 +25,7 @@ int main(int c, char **v) {
         int cs = !strcmp(k, "cs"); if (cs) strlcat(nm, "_b", sizeof nm);
         snprintf(p, 1200, "%s/%s.metallib", v[2], nm); struct stat st; if (!stat(p, &st)) { had++; continue; }
         size_t n, m; snprintf(p, 1200, "%s/%s.dxc", v[1], sh); uint8_t *b = rd(p, &n); snprintf(p, 1200, "%s/%s.rts", v[1], rs); uint8_t *r = rd(p, &m); if (!b || !r) { printf("%s: no input\n", nm); bad++; continue; }
-        if (!dxil(b, n)) { printf("%s: no DXIL\n", nm); bad++; free(b); free(r); continue; }
+        if (!dxil(b, n)) { free(b); free(r); snprintf(p, 1200, "%s/%s.metal", v[2], nm); if (!stat(p, &st)) had++; else { printf("%s: model 5, left to dxone.py\n", nm); bad++; } continue; }
         IRError *er = 0; IRVersionedRootSignatureDescriptor *rd_ = IRVersionedRootSignatureDescriptorCreateFromBlob(r, m, &er);
         if (!rd_) { printf("%s: root signature %d\n", nm, er ? IRErrorGetCode(er) : -1); bad++; continue; }
         IRRootParameter1 xp[96]; if (!strcmp(k, "vx")) { /* merged stages: the hidden buffers come after the game's own root parameters */
