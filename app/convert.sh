@@ -4,7 +4,7 @@
 # and install <title>.app in /Applications (~/Applications when that is not writable), its files in
 # ~/Library/Application Support/DAISY/Games/<title>.
 # Python, capstone and 7-Zip ship inside the app; only Apple's compiler (Command Line Tools) comes from the system.
-# Output the app reads: "STAGE <text>", "PROGRESS <0-100>", and last "DONE <folder>" or "FAILED: <reason>".
+# Output the app reads: "STAGE <text>", "PROGRESS <0-100>", "LOG <file>" (the build log being written), and last "DONE <folder>" or "FAILED: <reason>".
 # The machine code of a converted program, for 32-bit and 64-bit programs alike: native code for the Mac it is
 # converted on (arm64 on Apple silicon, x86_64 on Intel). hw.optional.arm64 is 1 on Apple silicon even when this script
 # runs under Rosetta. DAISY_ARCH overrides it: arm64, x86_64 (for Intel Macs), or universal (both in one app: each Mac
@@ -246,6 +246,10 @@ check() {
 [ -e "$1" ] || { echo "FAILED: nothing at $1"; exit 1; }
 check >/dev/null || { echo "FAILED: Apple's developer tools are not installed yet"; exit 1; }
 
+# the Mac does not go to sleep on its own during a conversion, which lasts over an hour for a big game: with the display
+# off it slept, and the conversion stood still. The display may still turn off, and closing the lid still sleeps. It ends
+# with this script (-w), however that ends; in a subshell, so that no "wait" here waits for it
+( /usr/bin/caffeinate -i -w $$ >/dev/null 2>&1 </dev/null & )
 echo "STAGE Preparing"; echo "PROGRESS 0"
 # the shared kit copy is brought up to date by one conversion at a time (two at once rsync --delete'd each other's
 # files mid-copy); a lock left by a conversion that died is taken over
@@ -297,7 +301,7 @@ plugins_run() {   # converts and installs everything in PLUGS, then ends the run
         kind="${E%%|*}"; V="${E#*|}"; k=$((k + 1))
         t=$(basename "$V"); t="${t%.*}"
         n=$(printf '%s' "$t" | tr -cd 'A-Za-z0-9._ -' | sed 's/^[-. ]*//' | cut -c1-48); [ -n "$n" ] || continue   # a leading '-' would be read by plutil as an option
-        B=$(mktemp -d "${DAISY_TMP:-/tmp}/daisy.XXXXXX") || exit 1
+        B=$(mktemp -d "${DAISY_TMP:-/tmp}/daisy.XXXXXX") || exit 1; : > "$B/build.log"; echo "LOG $B/build.log"
         RES=""; DATA=""
         case "$kind" in
         mac)
@@ -502,7 +506,7 @@ if [ -d "$MA/Contents/MacOS" ] && [ "$HOSTARCH" = arm64 ]; then
     case " $m64ar " in *" x86_64 "*)
         t=$(basename "${MA%/}"); t="${t%.app}"; t=$(printf '%s' "$t" | tr -d '/:'); n=$(printf '%s' "$t" | tr -cd 'A-Za-z0-9' | cut -c1-24); [ -n "$n" ] || n=game
         case "$t" in ''|.|..|-*|*/*) t="$n";; esac
-        D="$OUT/$t"; B=$(mktemp -d "${DAISY_TMP:-/tmp}/daisy.XXXXXX") || exit 1; : > "$B/build.log"
+        D="$OUT/$t"; B=$(mktemp -d "${DAISY_TMP:-/tmp}/daisy.XXXXXX") || exit 1; : > "$B/build.log"; echo "LOG $B/build.log"
         trap 'rm -rf "$B"' EXIT
         # an app built on a language runtime (Electron, a bundled Java, self-contained .NET, a Node helper): the runtime
         # becomes its arm64 build of the same version (tools/rt_swap.py); what x86-64 code is left - native modules and
@@ -581,7 +585,7 @@ fi
 if [ -d "$MA/Contents/MacOS" ]; then
     t=$(basename "${MA%/}"); t="${t%.app}"; t=$(printf '%s' "$t" | tr -d '/:'); n=$(printf '%s' "$t" | tr -cd 'A-Za-z0-9' | cut -c1-24); [ -n "$n" ] || n=game
     case "$t" in ''|.|..|-*|*/*) t="$n";; esac
-    D="$OUT/$t"; B=$(mktemp -d "${DAISY_TMP:-/tmp}/daisy.XXXXXX") || exit 1; : > "$B/build.log"
+    D="$OUT/$t"; B=$(mktemp -d "${DAISY_TMP:-/tmp}/daisy.XXXXXX") || exit 1; : > "$B/build.log"; echo "LOG $B/build.log"
     echo "STAGE Reading $t"; echo "PROGRESS 5"
     main=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$MA/Contents/Info.plist" 2>/dev/null); ok=""; any32=""; has64=""
     # The libraries the app ships inside it (Frameworks): rewritten with the program, 32-bit Intel ones only.
@@ -695,7 +699,7 @@ if [ $rc = 0 ] && [ -n "$j" ] && [ "$(get kind)" = java ]; then
     t="${DAISY_TITLE:-$(get title)}"; [ -n "$t" ] || t=$(basename "$jar" .jar); t=$(printf '%s' "$t" | tr -d '/:')
     n=$(printf '%s' "$t" | tr -cd 'A-Za-z0-9' | cut -c1-24); [ -n "$n" ] || n=program
     case "$t" in ''|.|..|-*|*/*) t="$n";; esac
-    D="$OUT/$t"; B=$(mktemp -d "${DAISY_TMP:-/tmp}/daisy.XXXXXX") || exit 1; trap 'rm -rf "$B"' EXIT
+    D="$OUT/$t"; B=$(mktemp -d "${DAISY_TMP:-/tmp}/daisy.XXXXXX") || exit 1; trap 'rm -rf "$B"' EXIT; : > "$B/build.log"; echo "LOG $B/build.log"
     echo "STAGE Compiling $(basename "$jar") for the Mac"; echo "PROGRESS 15"
     "$PY" -I -B "$K/kit/tools/java2mac.py" "$lf" "$jar" "$B/o" --name "$n" --fetch > "$B/build.log" 2>&1
     NET=1   # a jar's classes are compressed: its network use cannot be read from its bytes
@@ -734,7 +738,7 @@ if [ $rc = 0 ] && [ -n "$j" ] && [ "$(get kind)" = linux ]; then
     t="${DAISY_TITLE:-$(get title)}"; [ -n "$t" ] || t=$(basename "$lexe"); t=$(printf '%s' "$t" | tr -d '/:')
     n=$(printf '%s' "$t" | tr -cd 'A-Za-z0-9' | cut -c1-24); [ -n "$n" ] || n=program
     case "$t" in ''|.|..|-*|*/*) t="$n";; esac   # the folder below is replaced: it must be a plain child of OUT
-    D="$OUT/$t"; B=$(mktemp -d "${DAISY_TMP:-/tmp}/daisy.XXXXXX") || exit 1; trap 'rm -rf "$B"' EXIT
+    D="$OUT/$t"; B=$(mktemp -d "${DAISY_TMP:-/tmp}/daisy.XXXXXX") || exit 1; trap 'rm -rf "$B"' EXIT; : > "$B/build.log"; echo "LOG $B/build.log"
     echo "STAGE Rewriting $(basename "$lexe")"; echo "PROGRESS 15"
     # an installed Flatpak app: its runtime (what the app sees as /usr) is the second library folder
     lkit=$(get kit); set -- ; [ -n "$lkit" ] && set -- --kit "$lkit"
@@ -844,12 +848,27 @@ fi
 # Game") was an unclosed quote, so the name was never set
 t="${DAISY_TITLE:-$in}"; t=$(printf '%s' "$t" | tr -d '/:'); n=$(printf '%s' "$t" | tr -cd 'A-Za-z0-9' | cut -c1-24); [ -n "$n" ] || n=game
 case "$t" in ''|.|..|-*|*/*) t="$n";; esac   # the folder below is replaced: it must be a plain child of OUT
-D="$OUT/$t"; B=$(mktemp -d "${DAISY_TMP:-/tmp}/daisy.XXXXXX") || exit 1
+D="$OUT/$t"; B=$(mktemp -d "${DAISY_TMP:-/tmp}/daisy.XXXXXX") || exit 1; : > "$B/build.log"; echo "LOG $B/build.log"
 # a failed conversion leaves its copy of the game behind; four of them filled a 1 TB disk and the next conversion
 # could not even copy its files. On success the folder has been moved into place, so this removes nothing.
 trap 'rm -rf "$B"' EXIT
 [ -n "$(get managed)" ] || echo "STAGE Rewriting $exe"
-# daisy64 prints "@P <stage> <fraction>"; each stage owns a slice of the bar: rewrite 12-50, copy 50-60, compile 60-97
+# daisy64.py and build.py print "@P <stage> <fraction>" for each program they build. The programs share the bar by size: a
+# second game takes as long as the first (the bar stood at 97 meanwhile), a chess engine a moment. bar <done> <size> <all>
+# <from> <to> <rewrite> <copy> <name> reads one program's output, <done> being the sizes before it and <all> the sum: its
+# stages end at <rewrite>, <copy> and <to> of the bar it would have alone. The rest goes to the build log, with
+# a line for each percent of a stage: compiling writes nothing else there
+bar() {
+    /usr/bin/awk -v lf="$B/build.log" -v k="$1" -v me="$2" -v all="$3" -v a="$4" -v z="$5" -v rw="$6" -v cp="$7" -v nm="$8" '
+        BEGIN { lo["rewrite"] = a; hi["rewrite"] = rw; lo["data"] = rw; hi["data"] = cp; lo["compile"] = cp; hi["compile"] = z
+                if (k == 0) name["data"] = "Copying game files"; name["compile"] = "Building " nm }
+        $1 == "@P" { if ($2 != last) { last = $2; pct = -1; if ($2 in name) print "STAGE " name[$2] }
+                     if ($2 in lo) print "PROGRESS " int(a + (k * (z - a) + me * (lo[$2] - a + (hi[$2] - lo[$2]) * $3)) / all + 0.000001); fflush()
+                     if (int($3 * 100) != pct) { pct = int($3 * 100); print "@P " $2 " " pct "%" >> lf; fflush(lf) }
+                     next }
+        { print >> lf; fflush(lf) }'
+}
+size() { local z; z=$(find "$1" -maxdepth 4 -iname "$(basename "$2")" -type f -exec /usr/bin/stat -f %z {} + 2>/dev/null | head -1); echo "${z:-1}"; }   # size <folder> <program>: a companion's name comes in lower case
 known=$("$PY" -I -B -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.argv[2].lower(), ""))' "$K/kit/tools/known.json" "$exe" 2>/dev/null)   # start-up settings a known program needs
 [ -n "$known" ] || known=$(get args)   # else the arguments the store's launch entry gives it (GOG playTasks, Epic LaunchCommand)
 # libraries in sub-folders (add-ins the program loads by name: "plugins", Qt "platforms"...) are built in too
@@ -906,21 +925,20 @@ if [ "$uroute" = aot ]; then
         || { unity_failed; exit 1; }
     ua=(--unity-aot "$B/unity")
 fi   # any other Unity route (IL2CPP, and the Mono kinds unity.py lists as work) goes on as a native program
+# the other programs it starts (the second game of a collection) are converted too, below
+others=(); [ -z "$plug" ] && [ ${#ua[@]} -eq 0 ] && while IFS= read -r c; do [ -n "$c" ] && others+=("$c"); done < <("$PY" -I -B "$K/kit/tools/daisy64.py" --companions "$f" "$exe" 2>/dev/null)
+z0=$(size "$f" "$exe"); all=$z0; for c in ${others[@]+"${others[@]}"}; do all=$((all + $(size "$f" "$c"))); done
 MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAISY_OUT="$B" DAISY_SYS="$K/kit/sys" "$PY" -I -B "$K/kit/tools/daisy64.py" "$f" "$exe" "$n" --top "$top" --arch "$A64" ${known:+--args "$known"} $plug ${sc[@]+"${sc[@]}"} ${ua[@]+"${ua[@]}"} 2>&1 \
-  | /usr/bin/awk -v lf="$B/build.log" 'BEGIN { lo["rewrite"]=12; hi["rewrite"]=50; lo["data"]=50; hi["data"]=60; lo["compile"]=60; hi["compile"]=97
-          name["data"]="Copying game files"; name["compile"]="Building the Mac app" }
-       $1 == "@P" { if ($2 != last) { last = $2; if ($2 in name) print "STAGE " name[$2] }
-                    print "PROGRESS " int(lo[$2] + (hi[$2] - lo[$2]) * $3); fflush(); next }
-       { print > lf; fflush(lf) }'
+  | bar 0 $z0 $all 12 97 50 60 "the Mac app"
     rc=${PIPESTATUS[0]}; if [ "$rc" -gt 128 ]; then echo "the converter was stopped by signal $((rc - 128)) (out of memory, or a crash)" >> "$B/build.log"; elif [ "$rc" -ne 0 ]; then echo "the converter stopped with error code $rc" >> "$B/build.log"; fi
-    # the other programs it starts (the second game of a collection) are converted too and go beside it, where the
-    # runtime looks for them (w64/process.c). One that does not convert is left out, and the program is told it is not there
-    [ "$rc" = 0 ] && [ -z "$plug" ] && [ ${#ua[@]} -eq 0 ] && while IFS= read -r c; do
-        [ -n "$c" ] || continue; echo "STAGE Rewriting $c, which $exe starts"; mkdir -p "$B/with"
-        MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAISY_OUT="$B/with" DAISY_SYS="$K/kit/sys" "$PY" -I -B "$K/kit/tools/daisy64.py" "$f" "$c" "$n" --top "$top" --arch "$A64" --companion >> "$B/build.log" 2>&1 \
-            && cp "$B/with/bin" "$B/$n.app/Contents/MacOS/$c" || echo "NOTE $c, which $exe starts, could not be converted: what needs it will not work"
-        rm -rf "$B/with"
-    done < <("$PY" -I -B "$K/kit/tools/daisy64.py" --companions "$f" "$exe" 2>/dev/null)
+    # the others go beside it, where the runtime looks for them (w64/process.c). One that does not convert is left out,
+    # and the program is told it is not there
+    [ "$rc" = 0 ] && for c in ${others[@]+"${others[@]}"}; do
+        zc=$(size "$f" "$c"); echo "STAGE Rewriting $c, which $exe starts"; mkdir -p "$B/with"
+        MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-13.0} DAISY_HOST=local DAISY_OUT="$B/with" DAISY_SYS="$K/kit/sys" "$PY" -I -B "$K/kit/tools/daisy64.py" "$f" "$c" "$n" --top "$top" --arch "$A64" --companion 2>&1 | bar $z0 $zc $all 12 97 50 60 "$c"
+        [ "${PIPESTATUS[0]}" = 0 ] && cp "$B/with/bin" "$B/$n.app/Contents/MacOS/$c" || echo "NOTE $c, which $exe starts, could not be converted: what needs it will not work"
+        rm -rf "$B/with"; z0=$((z0 + zc))
+    done
 else   # 32-bit: the program and its libraries are rewritten and linked with the 32-bit runtime; its folder stays whole beside the app
     # the rewritten modules are kept per program (build.py reuses each one whose file and rewriter are unchanged), so
     # converting the same game again after a DAISY update rewrites only what changed; the 12 newest are kept
@@ -971,9 +989,10 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
     echo "PROGRESS 20"; echo "STAGE Rewriting $exe"
     # a program that reads its own code (learned when it ran) is rewritten keeping every code address original
     cat "$D/learn/code-read.txt" "$APPS/$t.app/Contents/Resources/learn/code-read.txt" "$APPS/$t (DAISY).app/Contents/Resources/learn/code-read.txt" 2>/dev/null | grep -qx "\*" && export DAISY_ORIGINAL_CODE_PTRS=1
+    others=(); while IFS= read -r c; do [ -n "$c" ] && others+=("$c"); done < <("$PY" -I -B "$K/kit/tools/build.py" --companions "$B/data" "$exe" 2>/dev/null)
+    z0=$(size "$B/data" "$exe"); all=$z0; for c in ${others[@]+"${others[@]}"}; do all=$((all + $(size "$B/data" "$c"))); done
     MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$O32" "$exe" --auto ${uextra[@]+"${uextra[@]}"} --arch "$ARCH" 2>&1 \
-      | /usr/bin/awk -v lf="$B/build.log" '$1 == "@P" { print "PROGRESS " int(($2 == "rewrite" ? 20 : 90) + ($2 == "rewrite" ? 70 : 7) * $3); if ($2 == "compile") print "STAGE Building the Mac app"; fflush(); next }
-           { print > lf; fflush(lf) }'
+      | bar 0 $z0 $all 20 97 90 90 "the Mac app"
     rc=${PIPESTATUS[0]}; if [ "$rc" -gt 128 ]; then echo "the converter was stopped by signal $((rc - 128)) (out of memory, or a crash)" >> "$B/build.log"; elif [ "$rc" -ne 0 ]; then echo "the converter stopped with error code $rc" >> "$B/build.log"; fi
     x=$(printf '%s' "${exe%.*}" | tr 'A-Z' 'a-z')
     if [ "$rc" = 0 ] && [ -x "$O32/$x" ]; then   # the cache holds the last good build: a failed one must not ship it
@@ -986,15 +1005,16 @@ else   # 32-bit: the program and its libraries are rewritten and linked with the
         # the other programs it starts (Chessmaster's chess engine, TheKing350.exe) are converted too, with only the
         # libraries they use themselves, and go beside it: the runtime looks for them there (runtime/k32_core.c
         # start_process). One that does not convert is left out, and the program is told it could not be started.
-        while IFS= read -r c; do
-            [ -n "$c" ] || continue; echo "STAGE Rewriting $c, which $exe starts"; co="$O32/with_${c%.exe}"; mkdir -p "$co"
-            MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$co" "$c" --auto --companion --arch "$ARCH" >> "$B/build.log" 2>&1 \
-                && cp "$co/${c%.exe}" "$B/$n.app/Contents/MacOS/$c" || echo "NOTE $c, which $exe starts, could not be converted: what needs it will not work"
-        done < <("$PY" -I -B "$K/kit/tools/build.py" --companions "$B/data" "$exe" 2>/dev/null)
+        for c in ${others[@]+"${others[@]}"}; do
+            zc=$(size "$B/data" "$c"); echo "STAGE Rewriting $c, which $exe starts"; co="$O32/with_${c%.exe}"; mkdir -p "$co"
+            MACOSX_DEPLOYMENT_TARGET=13.0 "$PY" -I -B "$K/kit/tools/build.py" "$B/data" "$co" "$c" --auto --companion --arch "$ARCH" 2>&1 | bar $z0 $zc $all 20 97 90 90 "$c"
+            [ "${PIPESTATUS[0]}" = 0 ] && cp "$co/${c%.exe}" "$B/$n.app/Contents/MacOS/$c" || echo "NOTE $c, which $exe starts, could not be converted: what needs it will not work"
+            z0=$((z0 + zc))
+        done
     fi
     rm -rf "$B/o32"
 fi
-cp "$B/build.log" "$K/last-build.log" 2>/dev/null   # kept for a failed conversion
+cp "$B/build.log" "$K/last-build.log" 2>/dev/null && echo "LOG $K/last-build.log"   # kept: $B goes at the end
 # the reason, not just that it failed: Python stops the rewrite with a plain sentence ("... not a 64-bit x86 program"),
 # and ld names its problem without the word "error"
 [ -x "$B/$n.app/Contents/MacOS/$n" ] || { { grep -E "error|Undefined|failed|cannot|not a |ld: |Error|refused|stopped by signal|stopped with error" "$B/build.log" || grep -v "^@P" "$B/build.log" | tail -3; } | head -8; echo "FAILED: the build did not make an app"; exit 1; }

@@ -1,7 +1,7 @@
 #!/bin/bash
 # app/update_app.sh <DAISY.app>: put this checkout's converter into a DAISY.app that is already built, in place. Enough
-# after any change to the runtime, the rewriter, the tools or convert.sh: every conversion compiles the runtime anew.
-# build_app.sh is needed only for a first build, or when the app itself (app/main.m) or what it bundles changes.
+# after any change to the runtime, the rewriter, the tools, convert.sh or the app's window: every conversion compiles the
+# runtime anew. build_app.sh is needed only for a first build, or when what the app bundles changes.
 set -e; H="$(cd "$(dirname "$0")/.." && pwd)"; A="${1%/}"; R="$A/Contents/Resources"
 [ -d "$R/kit/runtime" ] && [ -f "$R/convert.sh" ] || { echo "usage: app/update_app.sh <DAISY.app>" >&2; exit 1; }
 for d in pe2mac runtime w64 m32 games; do rsync -aL --delete --exclude __pycache__ --exclude '*.pyc' --exclude .DS_Store "$H/$d/" "$R/kit/$d/"; done
@@ -16,6 +16,7 @@ clang -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 -O2 -w -Wl,-headerpad_m
     -L"$R/kit/sc/lib" -lmetalirconverter -Wl,-rpath,@executable_path/../lib   # Direct3D 12 shaders to Metal
 codesign -s - -f "$R/kit/sc/bin/conv12" 2>/dev/null
 bash "$H/launcher/build.sh" "$R/kit/launcher/launcher"                           # the window of a converted game that has options
+clang -arch x86_64 -arch arm64 -O2 -fobjc-arc -mmacosx-version-min=12.0 -ffile-prefix-map="$H"=. -framework Cocoa -framework WebKit "$H/app/main.m" -o "$A/Contents/MacOS/DAISY"   # as build_app.sh
 cp "$H/app/convert.sh" "$H/app/ui.html" "$R/"
 codesign -s - -f --deep "$A" 2>/dev/null || { echo "could not sign $A" >&2; exit 1; }
 echo "updated $A from $(git -C "$H" rev-parse --abbrev-ref HEAD 2>/dev/null)"

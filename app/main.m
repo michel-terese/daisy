@@ -5,7 +5,7 @@
 @class App;
 NSAlert *flaggedAlert(NSString *json);
 @interface App : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, NSOpenSavePanelDelegate>
-@property NSWindow *win; @property WKWebView *web; @property NSURL *src; @property NSTask *task; @property NSString *done; @property int checkRc;
+@property NSWindow *win; @property WKWebView *web; @property NSURL *src; @property NSTask *task; @property NSString *done, *log; @property int checkRc;
 @property BOOL loaded, checked, converting; @property NSTimer *poll;
 @property BOOL fullAccess;   // the game runs without the sandbox (the user's choice, docs/SECURITY.md)
 @property BOOL allowFlagged;   // the user chose Allow Anyway for what the malware check flagged (this conversion only)
@@ -162,7 +162,7 @@ NSAlert *flaggedAlert(NSString *json) {
     return al;
 }
 - (void)convert {
-    if (!self.src || self.converting) return; self.converting = YES; self.done = nil; __weak App *me = self; __block NSString *fail = nil;
+    if (!self.src || self.converting) return; self.converting = YES; self.done = self.log = nil; __weak App *me = self; __block NSString *fail = nil;
     NSMutableString *all = [NSMutableString new];   // the whole run, kept next to the tools for a failed conversion
     NSMutableString *notes = [NSMutableString new];
     NSMutableDictionary *env = [NSMutableDictionary new]; if (self.exeChoice) env[@"DAISY_EXE"] = self.exeChoice;
@@ -176,8 +176,10 @@ NSAlert *flaggedAlert(NSString *json) {
         else if ([l hasPrefix:@"NOTE "]) [notes appendFormat:@" %@", [l substringFromIndex:5]];   /* sandbox, quarantine */
         else if ([l hasPrefix:@"FLAGGED "]) flagged = [l substringFromIndex:8];   /* the malware check's findings (JSON) */
         else if ([l hasPrefix:@"STAGE "]) [me call:[NSString stringWithFormat:@"daisy.stage(%@)", js([l substringFromIndex:6])]];
+        else if ([l hasPrefix:@"LOG "]) { me.log = [l substringFromIndex:4]; [me call:[NSString stringWithFormat:@"daisy.log(%@)", js(me.log)]]; }
         else if ([l hasPrefix:@"PROGRESS "]) [me call:[NSString stringWithFormat:@"daisy.progress(%d)", [l substringFromIndex:9].intValue]];
     } then:^(int rc) { me.converting = NO;
+        if (me.log && ![NSFileManager.defaultManager fileExistsAtPath:me.log]) [me call:@"daisy.log('')"];   /* it went with the build's folder */
         [all appendFormat:@"exit %d\n", rc];
         [all writeToFile:[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/DAISY/last-run.log"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
         /* plug-ins: "DONE <Plug-Ins folder> (<n> plug-ins: A.vst A.component ...)"; Show opens that folder */
