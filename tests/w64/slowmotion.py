@@ -3,7 +3,8 @@
 The program times half a second by the date, which stays the Mac's, three times: before the key, after it, and after it
 again. QueryPerformanceCounter, GetTickCount64, timeGetTime and rdtsc have to count half a second, then half of that at
 50 %, then half a second again, and the first of them never goes back, also while the key is pressed. It ends with 42, or
-with 10 times the measure (1 to 3) and the clock that is wrong (1 to 4; 5: it went back). Without the variables the same key changes nothing. Shows a small window for five seconds, three times."""
+with 10 times the measure (1 to 3) and the clock that is wrong (1 to 4; 5: it went back). Without the variables the same key changes nothing. The window says for 2.5 seconds that
+slow motion is on; with W64_SLOW_STAYS=1, for as long as it is. A small library put in the program reads that. Shows a small window for five seconds, five times."""
 import os, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import fibers
 IMPORTS = {'KERNEL32.dll': 'QueryPerformanceCounter GetTickCount64 GetSystemTimeAsFileTime ExitProcess'.split(), 'WINMM.dll': ['timeGetTime'], 'USER32.dll': ['RegisterClassA', 'CreateWindowExA', 'DefWindowProcA']}
@@ -33,6 +34,11 @@ WINDOW = ''' sub $104, %rsp
 '''
 CODE = WINDOW + spin(1) + measure(1, 470, 560) + spin(1500) + measure(2, 230, 290) + spin(1500) + measure(3, 470, 560) + \
     ' mov $42, %ecx\nLquit: call *LiExitProcess(%rip)\n int3\n'
+LOOK = '''#import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
+__attribute__((constructor)) static void go(void) { for (int i = 0; i < 3; i++) dispatch_after(dispatch_time(0, (int[]){10, 25, 43}[i] * 100000000ll), dispatch_get_main_queue(), ^{ const char *s = "nothing";
+    for (NSWindow *w in NSApp.windows) for (CALayer *l in w.contentView.layer.sublayers) if ([l.name isEqual:@"slow motion"] && l.opacity > 0) s = [[((CATextLayer *)l.sublayers.firstObject).string string] UTF8String]; fprintf(stderr, "message: %s\\n", s); }); }
+'''
 if __name__ == '__main__':
     if len(sys.argv) != 2: sys.exit(__doc__)
     w = os.path.abspath(sys.argv[1]); keys = {'W64_TEST_KEYS': '1500:k100,w1500,k100'}; os.makedirs(w, exist_ok=True)
@@ -40,4 +46,12 @@ if __name__ == '__main__':
     if not fibers.run(w, 'slowmotion', fibers.program(CODE, DATA, IMPORTS), 'the key slows every clock of the program, then gives it its time back'): sys.exit(1)
     def alone(**more): return subprocess.run([w + '/slowmotion.out/slowmotion.app/Contents/MacOS/slowmotion'], env={**{k: v for k, v in os.environ.items() if not k.startswith('W64_SLOW')}, 'W64_NOALERT': '1', **more}, capture_output=True, timeout=60).returncode
     none, other = alone(), alone(W64_SLOW_KEY='101', W64_SLOW='50'); ok = none == other == 24
-    print('ok  ' if ok else 'FAIL', f'slowmotion: without the option, or with another key, nothing slows (exits {none} and {other})'); sys.exit(not ok)
+    print('ok  ' if ok else 'FAIL', f'slowmotion: without the option, or with another key, nothing slows (exits {none} and {other})'); 
+    if not ok: sys.exit(1)
+    open(w + '/look.m', 'w').write(LOOK); subprocess.run(['clang', '-arch', 'arm64', '-dynamiclib', '-framework', 'Cocoa', '-framework', 'QuartzCore', w + '/look.m', '-o', w + '/look.dylib'], check=True)
+    def says(**more):
+        r = subprocess.run([w + '/slowmotion.out/slowmotion.app/Contents/MacOS/slowmotion'], env={**os.environ, 'W64_NOALERT': '1', 'W64_TEST_KEYS': '1500:k100', 'DYLD_INSERT_LIBRARIES': w + '/look.dylib', **more}, capture_output=True, text=True, timeout=60)
+        return [l[9:] for l in r.stderr.splitlines() if l.startswith('message: ')]
+    # before the key, one second after it, and later than the message lasts
+    on = ('Slow Motion ON', 'Ralenti activé'); a, b = says(), says(W64_SLOW_STAYS='1'); ok = len(a) == len(b) == 3 and a[0] == b[0] == a[2] == 'nothing' and a[1] in on and b[1] == b[2] == a[1]
+    print('ok  ' if ok else 'FAIL', f'slowmotion: the message comes and goes, or stays when asked to ({a}, {b})'); sys.exit(not ok)

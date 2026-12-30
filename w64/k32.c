@@ -107,11 +107,11 @@ uint64_t w64_now(void) { static _Atomic uint32_t n, d; if (!d) { mach_timebase_i
 void w64_clock_speed(uint32_t pct) {
     static pthread_mutex_t k = PTHREAD_MUTEX_INITIALIZER; pthread_mutex_lock(&k); uint64_t t0 = g_ckseq ? 0 : mach_absolute_time(); if (t0) g_ckmac = g_ckown = t0;
     g_ckseq++; uint64_t t = mach_absolute_time(), o = g_ckown + (t - g_ckmac) * g_ckpct / 100; g_ckown = o; g_ckmac = t; g_ckpct = pct; g_ckseq++; pthread_mutex_unlock(&k); }
-/* the slow motion key: 1 when this key is that one, which the program then never sees */
+/* the slow motion key: 0 when this key is another one. The program never sees it. 2: it turned slow motion on, 3: off */
 int w64_slow_key(int code, int down, int repeat) {
     static int key = -2, pct; static int slow; if (key == -2) { const char *k = getenv("W64_SLOW_KEY"), *p = getenv("W64_SLOW"); pct = p ? atoi(p) : 0; key = k && *k && pct >= 5 && pct < 100 ? atoi(k) : -1; }
     if (code != key) return 0;
-    if (down && !repeat) { slow = !slow; w64_clock_speed(slow ? (uint32_t)pct : 100); fprintf(stderr, "w64: slow motion %s (%d%%)\n", slow ? "on" : "off", slow ? pct : 100); }
+    if (down && !repeat) { slow = !slow; w64_clock_speed(slow ? (uint32_t)pct : 100); fprintf(stderr, "w64: slow motion %s (%d%%)\n", slow ? "on" : "off", slow ? pct : 100); return slow ? 2 : 3; }
     return 1; }
 K(QueryPerformanceCounter, int, int64_t *v) { *v = w64_now() / 100; return 1; }
 K(QueryPerformanceFrequency, int, int64_t *v) { *v = 10000000; return 1; }

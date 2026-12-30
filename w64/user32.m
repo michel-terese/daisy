@@ -344,7 +344,22 @@ static void mouse_watch(void) {   /* main thread, once */
 #define SLOW_KEY(code, down, repeat) 0
 #else
 int w64_slow_key(int code, int down, int repeat);   /* k32.c: the slow motion key, which is not the program's */
-#define SLOW_KEY(code, down, repeat) w64_slow_key(code, down, repeat)
+/* What the key did, said at the top right of the window for 2.5 s of the Mac's time, in the Mac's language: a layer above the
+   one of the frames, so that the program knows nothing of it. W64_SLOW_STAYS=1: it stays while slow motion is on. */
+static void slow_notice(int on) {   /* main thread */
+    static CALayer *box; static int shown; int me = ++shown; w64win *f0 = g_focus; while (f0 && f0->parent) f0 = f0->parent; NSWindow *n = f0 && f0->win ? f0->win : NSApp.keyWindow; NSView *v = n.contentView; if (!v) return;
+    int fr = [NSLocale.preferredLanguages.firstObject hasPrefix:@"fr"]; NSString *s = on ? fr ? @"Ralenti activé" : @"Slow Motion ON" : fr ? @"Ralenti désactivé" : @"Slow Motion OFF";
+    double H = v.bounds.size.height, size = fmax(13, H / 45), pad = size * 0.6; NSFont *f = [NSFont systemFontOfSize:size weight:NSFontWeightSemibold];
+    NSAttributedString *a = [[[NSAttributedString alloc] initWithString:s attributes:@{NSFontAttributeName: f, NSForegroundColorAttributeName: NSColor.whiteColor}] autorelease]; NSSize z = a.size;
+    double w = ceil(z.width) + 2 * pad, h = ceil(z.height) + pad; NSRect r = {{v.bounds.size.width - w - size, v.isFlipped ? size : H - h - size}, {w, h}};
+    [CATransaction begin]; [CATransaction setDisableActions:YES]; [box removeFromSuperlayer]; [box release]; box = [CALayer new]; box.name = @"slow motion";
+    v.wantsLayer = YES; box.frame = [v convertRectToLayer:r]; box.zPosition = 1000; box.cornerRadius = pad * 0.8; box.backgroundColor = [NSColor colorWithWhite:0 alpha:0.55].CGColor;
+    CATextLayer *t = [CATextLayer layer]; t.string = a; t.contentsScale = n.backingScaleFactor; t.frame = CGRectMake(pad, pad / 2, w - 2 * pad + 1, h - pad); [box addSublayer:t]; [v.layer addSublayer:box]; [CATransaction commit]; [CATransaction flush];
+    static int stays = -1; if (stays < 0) stays = getenv("W64_SLOW_STAYS") != 0; if (on && stays) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (me != shown) return;
+        [CATransaction begin]; [CATransaction setAnimationDuration:0.4]; box.opacity = 0; [CATransaction commit]; [CATransaction flush]; }); }
+static int slow_key(int code, int down, int repeat) { int r = w64_slow_key(code, down, repeat); if (r > 1) slow_notice(r == 2); return r; }
+#define SLOW_KEY(code, down, repeat) slow_key(code, down, repeat)
 #endif
 static void klay_refresh(void);   /* the keyboard layout, read here on the main thread (end of this file) */
 static void events_until(double secs) {   /* Cocoa's events until one comes or secs pass; 0: only those waiting */

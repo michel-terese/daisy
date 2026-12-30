@@ -125,7 +125,7 @@ check(first.value(of: option("loading")) == .on, "a value of another kind is not
 first.play()
 check(started == [beside.executable.path] && first.problem == nil, "Play starts the game")
 let text = try String(contentsOf: beside.optionsFile, encoding: .utf8)
-check(text == "launcher=off\ncores=10\nfps=90\nlogos=on\nloading=on\ngalaxy=on\nslow_key=100\nslow=50\ngpu=off\nlog=off\n", "what is written")
+check(text == "launcher=off\ncores=10\nfps=90\nlogos=on\nloading=on\ngalaxy=on\nslow_key=100\nslow=50\nslow_stays=off\ngpu=off\nlog=off\n", "what is written")
 let second = model()
 check(second.value(of: option("cores")) == .number(10) && second.hidesLauncher && !second.hasDefaults, "the choices come back")
 second.restoreDefaults()

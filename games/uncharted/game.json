@@ -50,6 +50,13 @@
       "help": { "en": "At 50%, a jump lasts twice as long.",
                 "fr": "À 50 %, un saut dure deux fois plus longtemps." }
     },
+    {
+      "id": "slow_stays", "type": "switch", "variables": ["W64_SLOW_STAYS"],
+      "on": "1", "off": null, "default": false,
+      "label": { "en": "Keep the slow motion message on screen", "fr": "Garder le message du ralenti à l’écran" },
+      "help": { "en": "It stays at the top right while slow motion is on. Otherwise it goes away after a few seconds.",
+                "fr": "Il reste en haut à droite tant que le ralenti est actif. Sinon, il disparaît après quelques secondes." }
+    },
     { "id": "fps", "variables": ["PE2_MAX_FPS", "W64_FPS_SYNCED"] }
   ]
 }

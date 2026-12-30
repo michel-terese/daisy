@@ -81,7 +81,8 @@ UNCHARTED has a key (F8 unless another is chosen) that slows the game down, for 
 `w64_now` in `w64/k32.c` is the clock a 64-bit program reads: QueryPerformanceCounter, GetTickCount, timeGetTime, rdtsc on
 Apple silicon and the times that come with sound. `W64_SLOW=50` makes it run at 50 % once the key `W64_SLOW_KEY` was pressed (its Mac code). The
 game draws as many frames as before, each a shorter step of its own time. The date, the waits and the sound keep the Mac's
-time, so voices and effects are heard at their usual speed. An option of type `key` is chosen in the launcher by pressing
+time, so voices and effects are heard at their usual speed. A message at the top
+right says what the key did, in the Mac's language; `W64_SLOW_STAYS=1` keeps it while the game is slow. An option of type `key` is chosen in the launcher by pressing
 the key; the game never sees that one. On an Intel Mac, a program that reads rdtsc itself is not slowed.
 
 ## The number of cores
