@@ -5,6 +5,8 @@ struct GameOption: Decodable, Identifiable, Equatable {
     enum Kind: Equatable {
         case toggle
         case integer(range: ClosedRange<Int>, unlimited: Bool, warnBelow: Int?)
+        /// A key of the keyboard, by its Mac code.
+        case key
     }
 
     let id: String
@@ -36,7 +38,13 @@ struct GameOption: Decodable, Identifiable, Equatable {
         help = try values.decode(LocalizedText.self, forKey: .help)
         warning = try values.decodeIfPresent(LocalizedText.self, forKey: .warning)
         offPreference = try values.decodeIfPresent(String.self, forKey: .offPreference)
-        guard try values.decode(String.self, forKey: .type) == "integer" else {
+        let type = try values.decode(String.self, forKey: .type)
+        if type == "key" {
+            kind = .key
+            defaultValue = .number(try values.decode(Int.self, forKey: .defaultValue))
+            return
+        }
+        guard type == "integer" else {
             kind = .toggle
             defaultValue = try values.decode(Bool.self, forKey: .defaultValue) ? .on : .off
             return
@@ -63,6 +71,9 @@ struct GameOption: Decodable, Identifiable, Equatable {
             if text == "game" { return defaultValue == .game ? .game : nil }
             guard !text.isEmpty, text.allSatisfy({ $0.isASCII && $0.isNumber }), let number = Int(text) else { return nil }
             return .number(number == 0 && unlimited ? 0 : min(max(number, range.lowerBound), range.upperBound))
+        case .key:
+            guard !text.isEmpty, text.allSatisfy({ $0.isASCII && $0.isNumber }), let code = Int(text) else { return nil }
+            return .number(min(code, GameKey.codes.upperBound))
         }
     }
 

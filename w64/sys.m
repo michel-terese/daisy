@@ -109,7 +109,7 @@ WM(waveOutMessage, uint32_t, uint64_t d, uint32_t m, uint64_t a, uint64_t b) { r
 WM(waveInMessage, uint32_t, uint64_t d, uint32_t m, uint64_t a, uint64_t b) { return 8; }
 WM(timeBeginPeriod, uint32_t, uint32_t p) { return 0; }
 WM(timeEndPeriod, uint32_t, uint32_t p) { return 0; }
-WM(timeGetTime, uint32_t, void) { return (uint32_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); }
+WM(timeGetTime, uint32_t, void) { return (uint32_t)(w64_now() / 1000000); }
 /* ---- sockets: start-up and byte order only; there is no network yet, and calls say so */
 /* ---- random numbers, shell, COM not present, version, registry */
 W64(advapi32, SystemFunction036, uint8_t, void *p, uint32_t n) { arc4random_buf(p, n); return 1; }

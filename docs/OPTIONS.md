@@ -75,6 +75,15 @@ Chessmaster has "Sharp board": `PE2_BACKBUFFER=2:4:4:0.7` draws its Direct3D 9 b
 with 4 samples a pixel, and makes its flat drawings (letters, icons, 2D pieces) 4 times larger as they are loaded; 0.7 is the
 part of its round icons it shows, which cut them off (`runtime/d3d9_device.m art_fit`). The game's own setting, `antialiasing_samples`, is read by none of its files.
 
+## Slow motion
+
+UNCHARTED has a key (F8 unless another is chosen) that slows the game down, for its jumps, and gives it its speed back.
+`w64_now` in `w64/k32.c` is the clock a 64-bit program reads: QueryPerformanceCounter, GetTickCount, timeGetTime, rdtsc on
+Apple silicon and the times that come with sound. `W64_SLOW=50` makes it run at 50 % once the key `W64_SLOW_KEY` was pressed (its Mac code). The
+game draws as many frames as before, each a shorter step of its own time. The date, the waits and the sound keep the Mac's
+time, so voices and effects are heard at their usual speed. An option of type `key` is chosen in the launcher by pressing
+the key; the game never sees that one. On an Intel Mac, a program that reads rdtsc itself is not slowed.
+
 ## The number of cores
 
 `games/cores.c` stands in for `sysctlbyname`, by which both runtimes learn the number of processors, whatever function

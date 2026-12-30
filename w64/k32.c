@@ -94,10 +94,29 @@ K(DecodePointer, void *, void *p) { return p; }
 K(GetCurrentProcessId, uint32_t, void) { return getpid(); }
 K(GetCurrentThreadId, uint32_t, void) { return *(uint32_t *)(w64_teb() + 0x48); }
 K(GetSystemTimeAsFileTime, void, uint64_t *t) { struct timeval v; gettimeofday(&v, 0); *t = (v.tv_sec * 1000000ull + v.tv_usec) * 10 + 116444736000000000ull; }
-K(QueryPerformanceCounter, int, int64_t *v) { *v = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 100; return 1; }
+/* The program's own clock: the Mac's, until the slow motion key slows it (W64_SLOW, a percentage, and W64_SLOW_KEY, the Mac's
+   code of the key; user32.m sees the key). Every clock that counts from the start of the system reads it, so that they
+   agree; the date and the waits keep the Mac's time, and so does all that DAISY times for itself. A change starts from the
+   time reached, and a reader that meets one reads again: the clock never goes back, whatever the thread. */
+static _Atomic uint32_t g_ckseq, g_ckpct = 100; static _Atomic uint64_t g_ckmac, g_ckown;
+uint64_t w64_ticks(void) {
+    for (;;) { uint32_t s = __c11_atomic_load(&g_ckseq, __ATOMIC_ACQUIRE); if (!s) return mach_absolute_time(); if (s & 1) continue;
+        uint64_t m = g_ckmac, o = g_ckown; uint32_t p = g_ckpct; uint64_t t = mach_absolute_time(); __c11_atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (g_ckseq == s) return o + (t - m) * p / 100; } }
+uint64_t w64_now(void) { static _Atomic uint32_t n, d; if (!d) { mach_timebase_info_data_t b; mach_timebase_info(&b); n = b.numer; d = b.denom; } return (uint64_t)((unsigned __int128)w64_ticks() * n / d); }
+void w64_clock_speed(uint32_t pct) {
+    static pthread_mutex_t k = PTHREAD_MUTEX_INITIALIZER; pthread_mutex_lock(&k); uint64_t t0 = g_ckseq ? 0 : mach_absolute_time(); if (t0) g_ckmac = g_ckown = t0;
+    g_ckseq++; uint64_t t = mach_absolute_time(), o = g_ckown + (t - g_ckmac) * g_ckpct / 100; g_ckown = o; g_ckmac = t; g_ckpct = pct; g_ckseq++; pthread_mutex_unlock(&k); }
+/* the slow motion key: 1 when this key is that one, which the program then never sees */
+int w64_slow_key(int code, int down, int repeat) {
+    static int key = -2, pct; static int slow; if (key == -2) { const char *k = getenv("W64_SLOW_KEY"), *p = getenv("W64_SLOW"); pct = p ? atoi(p) : 0; key = k && *k && pct >= 5 && pct < 100 ? atoi(k) : -1; }
+    if (code != key) return 0;
+    if (down && !repeat) { slow = !slow; w64_clock_speed(slow ? (uint32_t)pct : 100); fprintf(stderr, "w64: slow motion %s (%d%%)\n", slow ? "on" : "off", slow ? pct : 100); }
+    return 1; }
+K(QueryPerformanceCounter, int, int64_t *v) { *v = w64_now() / 100; return 1; }
 K(QueryPerformanceFrequency, int, int64_t *v) { *v = 10000000; return 1; }
-K(GetTickCount, uint32_t, void) { return (uint32_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000); }
-K(GetTickCount64, uint64_t, void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000; }
+K(GetTickCount, uint32_t, void) { return (uint32_t)(w64_now() / 1000000); }
+K(GetTickCount64, uint64_t, void) { return w64_now() / 1000000; }
 /* a program this one started (process.c): waited for like a thread, by its handle; size holds its number */
 void *w64_started_new(int pid) { obj *o = calloc(1, sizeof *o); o->kind = 1; o->size = (uint64_t)pid; o->tid = (uint32_t)pid; pthread_mutex_init(&o->m, 0); pthread_cond_init(&o->c, 0); return o; }
 void w64_started_end(void *h, uint32_t r) { obj *o = h; pthread_mutex_lock(&o->m); o->done = 1; o->code = r; pthread_cond_broadcast(&o->c); pthread_mutex_unlock(&o->m); w64_wake(); }

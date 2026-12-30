@@ -9,7 +9,8 @@ A console program has none of this: it runs in a Terminal, or for another progra
 
 An option:
   id          its name in options.txt, the file the launcher writes and the program reads
-  type        "integer" (min, max, both included; max "cpus" is the Mac's number of logical processors) or "switch"
+  type        "integer" (min, max, both included; max "cpus" is the Mac's number of logical processors) or "switch",
+              or "key", a key of the keyboard: the Mac code of the key, 0 to 127
   default     an integer, "cpus", "game" (no variable: the program does as it would alone), or true/false
   unlimited   an integer option that also takes 0, for no limit
   variables   the environment variables it sets; on/off are a switch's values, null leaves the variable out
@@ -82,6 +83,7 @@ def table(g):
     for o in g['options']:
         if 'off_preference' in o: continue
         v = '{%s}' % ', '.join([s(x) for x in o['variables']] + ['NULL'])
+        if o['type'] == 'key': o = {**o, 'min': 0, 'max': 127}
         if o['type'] == 'switch': rows += f'    {{"{o["id"]}", {v}, .on = {s(o["on"])}, .off = {s(o["off"])}, .is_switch = 1, .def = {int(o["default"])}}},\n'
         else:
             rows += (f'    {{"{o["id"]}", {v}, .min = {o["min"]}, .max = {"CPUS" if o["max"] == "cpus" else o["max"]}, .unlimited = {int(o.get("unlimited", False))}, '
@@ -125,6 +127,8 @@ def wrong_options(opts):
             if type(lo) is not int or lo < 1 or (hi != 'cpus' and (type(hi) is not int or hi <= lo)): bad.append(f'{i}: min and max')
             elif de != 'game' and not (de == hi == 'cpus') and (type(de) is not int or de < lo or (hi != 'cpus' and de > hi)): bad.append(f'{i}: the default is out of bounds')
             if 'warn_below' in o: text('warning')
+        elif o.get('type') == 'key':
+            if type(o.get('default')) is not int or not 0 <= o['default'] <= 127: bad.append(f'{i}: the default is the code of a key')
         else: bad.append(f'{i}: type')
     return bad
 def problems(d, g):
@@ -159,6 +163,7 @@ def selftest():
                              ('arguments that are not words', lambda x: x['programs'][min(x['programs'])].update(arguments='a "b')),
                              ('a macOS that is not a version', lambda x: x.update(macos='Tahoe')),
                              ('an unknown program', lambda x: x['options'][0].update(programs=['no.exe'])), ('a missing source', lambda x: x['options'][0].update(source='no.c')),
+                             ('a key that is not one', lambda x: x['options'].append(dict(x['options'][0], id='other', type='key', default=128))),
                              ('the same id twice', lambda x: x['options'].append(x['options'][0]))):
             b = copy.deepcopy(g); change(b); ok(problems(d, b), f'{os.path.basename(d)}: {what} is seen')
     with tempfile.TemporaryDirectory() as t:

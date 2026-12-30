@@ -76,4 +76,6 @@ int   w64_load(const w64_mod *m);           /* bind imports, TLS, DllMain; 0 on 
 void  w64_prepare(const w64_mod *m, int argc, char **argv);   /* the program's module and arguments, before loading */
 void *w64_export(const w64_mod *m, const char *name);
 const char *w64_tmpdir(void);              /* this user's own temporary folder, ends in '/' */
+uint64_t w64_now(void);                     /* the program's clock, in nanoseconds: the Mac's, or slower (k32.c) */
+uint64_t w64_ticks(void);                   /* the same in the units of mach_absolute_time */
 uint8_t *w64_teb(void);

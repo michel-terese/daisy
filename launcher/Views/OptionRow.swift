@@ -19,6 +19,8 @@ struct OptionRow: View {
                 } else {
                     NumberSlider(label: option.label.text(in: language), number: number(default: range.upperBound), range: range)
                 }
+            case .key:
+                KeyControl(label: option.label.text(in: language), texts: model.texts, code: number(default: 0))
             }
             Text(option.help.text(in: language))
                 .font(.callout)

@@ -20,6 +20,7 @@ struct Texts {
     var gameSetting: String { pick("Game’s setting", "Réglage du jeu") }
     var limited: String { pick("Limited to", "Limité à") }
     var unlimited: String { pick("No limit", "Sans limite") }
+    var pressKey: String { pick("Press a key…", "Appuyez sur une touche…") }
     var importDone: String { pick("Saves imported", "Sauvegardes importées") }
     var alreadyTheSaves: String { pick("These are already the saves the game uses.", "Ce sont déjà les sauvegardes utilisées par le jeu.") }
     var backup: String { pick("Backup", "Archivage") }

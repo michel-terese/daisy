@@ -37,6 +37,19 @@
       "help": { "en": "When GOG Galaxy is not running, the game starts about 14 seconds sooner.",
                 "fr": "Quand GOG Galaxy n’est pas ouvert, le jeu démarre environ 14 secondes plus tôt." }
     },
+    {
+      "id": "slow_key", "type": "key", "variables": ["W64_SLOW_KEY"], "default": 100,
+      "label": { "en": "Slow motion key", "fr": "Touche du ralenti" },
+      "help": { "en": "Press it before a difficult jump to slow the game down, and again to go back to normal speed. The game does not see this key.",
+                "fr": "Appuyez avant un saut difficile pour ralentir le jeu, puis de nouveau pour reprendre la vitesse normale. Le jeu ne voit pas cette touche." }
+    },
+    {
+      "id": "slow", "type": "integer", "variables": ["W64_SLOW"],
+      "min": 20, "max": 90, "default": 50,
+      "label": { "en": "Speed in slow motion (%)", "fr": "Vitesse au ralenti (%)" },
+      "help": { "en": "At 50%, a jump lasts twice as long.",
+                "fr": "À 50 %, un saut dure deux fois plus longtemps." }
+    },
     { "id": "fps", "variables": ["PE2_MAX_FPS", "W64_FPS_SYNCED"] }
   ]
 }

@@ -340,6 +340,12 @@ static void mouse_watch(void) {   /* main thread, once */
 #define W64_MOUSE_EVENTS (NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp | NSEventMaskRightMouseDown | NSEventMaskRightMouseUp | \
     NSEventMaskOtherMouseDown | NSEventMaskOtherMouseUp | NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | \
     NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged | NSEventMaskScrollWheel)
+#ifdef DAISY_W32
+#define SLOW_KEY(code, down, repeat) 0
+#else
+int w64_slow_key(int code, int down, int repeat);   /* k32.c: the slow motion key, which is not the program's */
+#define SLOW_KEY(code, down, repeat) w64_slow_key(code, down, repeat)
+#endif
 static void klay_refresh(void);   /* the keyboard layout, read here on the main thread (end of this file) */
 static void events_until(double secs) {   /* Cocoa's events until one comes or secs pass; 0: only those waiting */
     if (!g_main_tid) { g_main_tid = self(); klay_refresh(); } __atomic_store_n(&g_wakeq, 0, __ATOMIC_RELEASE);
@@ -347,7 +353,8 @@ static void events_until(double secs) {   /* Cocoa's events until one comes or s
     while ((e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES])) { until = nil; w64win *w = of(e.window); if (!w && !(e.window && (NSEventMaskFromType(e.type) & W64_MOUSE_EVENTS))) w = g_focus; int fwd = 1;
         /* a press on the title bar or an edge of a game's window is the window's own */
         int bar = w && w->fs && g_fswin && (NSEventMaskFromType(e.type) & (NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown | NSEventMaskMouseMoved)) && !NSPointInRect([NSEvent mouseLocation], fs_content(w));
-        if (bar) ; else if (w) { NSPoint p = e.window == w->win ? e.locationInWindow : [w->win convertPointFromScreen:[NSEvent mouseLocation]]; double H = w->win.contentView.bounds.size.height;
+        if ((e.type == NSEventTypeKeyDown || e.type == NSEventTypeKeyUp) && !(e.modifierFlags & NSEventModifierFlagCommand) && SLOW_KEY(e.keyCode, e.type == NSEventTypeKeyDown, e.type == NSEventTypeKeyDown && e.isARepeat)) fwd = 0;
+        else if (bar) ; else if (w) { NSPoint p = e.window == w->win ? e.locationInWindow : [w->win convertPointFromScreen:[NSEvent mouseLocation]]; double H = w->win.contentView.bounds.size.height;
             if (w->fs) { NSRect c = fs_content(w); double x = (p.x + c.origin.x - g_fsx) / g_fsk, y = (H - p.y + w64_screen().height - NSMaxY(c) - g_fsy) / g_fsk; p.x = fmax(0, fmin(x, w->mw - 1)); p.y = H - fmax(0, fmin(y, w->mh - 1)); }
             int ix = 0, iy = 0; if (NSEventMaskFromType(e.type) & (NSEventMaskMouseMoved | NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged | NSEventMaskOtherMouseDragged)) { static double fx, fy; fx += e.deltaX; fy += e.deltaY; ix = (int)fx; iy = (int)fy; fx -= ix; fy -= iy; held_put(ix, iy, 1); }
             { int32_t q[2]; if (held_at(q)) { w_user32_ScreenToClient(w, q); p = NSMakePoint(q[0], H - q[1]); } }
@@ -937,6 +944,9 @@ static void *test_keys(void *a) {
             dispatch_async(dispatch_get_main_queue(), ^{ for (int i = 0; i < 32 && !ok; i++) if (g_tray[i]) { int32_t q[2]; w_user32_GetCursorPos(q); [g_tray[i] post:0x204 at:q]; [g_tray[i] post:0x205 at:q]; if (g_tray[i]->ver >= 3) [g_tray[i] post:0x7B at:q]; ok = 1; } dispatch_semaphore_signal(sem); });
             int late = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC)) != 0;
             fprintf(stderr, "w64: test tray menu %s\n", late ? "missing: the main thread did not answer in 10 s" : ok ? "opened" : "missing: no tray icon"); }
+        else if (*p == 'k') {   /* "k<code>": the key with this Mac code goes down and up in this program's own event queue, as the keyboard's do */
+            unsigned short code = (unsigned short)strtoul(p + 1, (char **)&p, 0);
+            dispatch_async(dispatch_get_main_queue(), ^{ for (int up = 0; up < 2; up++) [NSApp postEvent:[NSEvent keyEventWithType:up ? NSEventTypeKeyUp : NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:code] atStart:NO]; }); }
         else if (*p == 'n') { p++; test_seen_now(); }
         else if (*p == 'p') { p++;   /* "p": the Mac pasteboard's types now (a later step may replace what the program put there) */
             NSString *ty = [[[NSPasteboard generalPasteboard] types] componentsJoinedByString:@","] ?: @"";

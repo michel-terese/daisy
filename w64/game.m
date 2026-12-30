@@ -129,7 +129,7 @@ static H uint32_t ar_get(com *c, uint32_t n, void **o) { SND("ar_get"); acl *a =
 static H uint32_t ar_rel(com *c, uint32_t n, uint32_t fl) { SND("ar_rel"); acl *a = OF(c, ren); if (fl & 2) memset(a->tmp, a->bits == 8 ? 0x80 : 0, n * a->al); if (a->mute || a->v < .999f) { uint32_t k = n * a->ch; float v = a->mute ? 0 : a->v; if (a->bits == 32) for (uint32_t i = 0; i < k; i++) ((float *)a->tmp)[i] *= v; else if (a->bits == 16) for (uint32_t i = 0; i < k; i++) ((int16_t *)a->tmp)[i] *= v; }
     pthread_mutex_lock(&a->m); uint32_t wr = (a->rd + a->fill) % a->frames; for (uint32_t k = 0; k < n;) { uint32_t m = n - k, e = a->frames - wr; if (m > e) m = e; memcpy(a->ring + wr * a->al, a->tmp + k * a->al, m * a->al); wr = (wr + m) % a->frames; k += m; } a->fill += n; pthread_mutex_unlock(&a->m); return 0; }
 static H uint32_t ck_freq(com *c, uint64_t *f) { SND("ck_freq"); *f = OF(c, clk)->rate; return 0; }
-static H uint32_t ck_pos(com *c, uint64_t *p, uint64_t *q) { SND("ck_pos"); *p = OF(c, clk)->played; if (q) *q = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 100; return 0; }
+static H uint32_t ck_pos(com *c, uint64_t *p, uint64_t *q) { SND("ck_pos"); *p = OF(c, clk)->played; if (q) *q = w64_now() / 100; return 0; }
 static H uint32_t ck_ch(com *c, uint32_t *o) { SND("ck_ch"); *o = 0; return 0; }
 static H uint32_t sv_set(com *c, float v, void *g) { SND("sv_set"); OF(c, svol)->v = v; return 0; }
 static H uint32_t sv_get(com *c, float *v) { SND("sv_get"); *v = OF(c, svol)->v; return 0; }
@@ -145,7 +145,7 @@ static H uint32_t cc_get(com *c, uint8_t **d, uint32_t *n, uint32_t *fl, uint64_
     pthread_mutex_lock(&a->m); uint32_t k = a->fill < a->per ? a->fill : a->per;
     if (!k) { pthread_mutex_unlock(&a->m); *d = 0; *n = 0; if (fl) *fl = 0; return 0x08890001u; }   /* AUDCLNT_S_BUFFER_EMPTY */
     for (uint32_t j = 0, r = a->rd; j < k;) { uint32_t m = k - j, e = a->frames - r; if (m > e) m = e; memcpy(a->tmp + j * a->al, a->ring + r * a->al, m * a->al); r = (r + m) % a->frames; j += m; }
-    if (fl) *fl = a->silence ? 1 : 0; a->silence = 0; if (pos) *pos = a->played; if (qpc) *qpc = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 100;
+    if (fl) *fl = a->silence ? 1 : 0; a->silence = 0; if (pos) *pos = a->played; if (qpc) *qpc = w64_now() / 100;
     a->held = k; pthread_mutex_unlock(&a->m); *d = a->tmp; *n = k; return 0; }
 static H uint32_t cc_rel(com *c, uint32_t n) { SND("cc_rel"); acl *a = OF(c, capc); pthread_mutex_lock(&a->m); if (n > a->fill) n = a->fill; a->rd = (a->rd + n) % a->frames; a->fill -= n; a->played += n; a->held = 0; pthread_mutex_unlock(&a->m); return 0; }
 static H uint32_t cc_next(com *c, uint32_t *n) { SND("cc_next"); acl *a = OF(c, capc); pthread_mutex_lock(&a->m); *n = a->fill < a->per ? a->fill : a->per; pthread_mutex_unlock(&a->m); return 0; }

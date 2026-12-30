@@ -73,6 +73,9 @@ check(option("cores").warning(for: .number(11)) != nil && option("cores").warnin
 check(option("fps").value(from: "0") == .number(0) && option("fps").value(from: "20") == .number(30) && option("fps").value(from: "500") == .number(120), "fps: no limit, and the bounds")
 check(option("cores").value(from: "0") == .number(4) && option("cores").value(from: "game") == nil, "cores: no \"no limit\", no \"game\"")
 check(["", "-5", "+5", " 5", "5 ", "0x10", "٣٠", "99999999999999999999"].allSatisfy { option("fps").value(from: $0) == nil }, "fps: what is not a number")
+check(option("slow_key").kind == .key && option("slow_key").defaultValue == .number(100), "a key: its code")
+check(option("slow_key").value(from: "0") == .number(0) && option("slow_key").value(from: "200") == .number(127) && ["", "-1", "F8", "game"].allSatisfy { option("slow_key").value(from: $0) == nil }, "a key: A is the first one, and what is not a code")
+check(GameKey(code: 100).name == "F8" && GameKey(code: 49).name == "␣" && !GameKey(code: 18).name.isEmpty && GameKey(code: 0).isUsable && !GameKey(code: 53).isUsable, "a key: its name, and Escape is left to the game")
 check(option("loading").value(from: "on") == .on && option("loading").value(from: "1") == nil, "a switch is on or off")
 
 // a game's folder: beside the app, named with ~, named in full
@@ -122,7 +125,7 @@ check(first.value(of: option("loading")) == .on, "a value of another kind is not
 first.play()
 check(started == [beside.executable.path] && first.problem == nil, "Play starts the game")
 let text = try String(contentsOf: beside.optionsFile, encoding: .utf8)
-check(text == "launcher=off\ncores=10\nfps=90\nlogos=on\nloading=on\ngalaxy=on\ngpu=off\nlog=off\n", "what is written")
+check(text == "launcher=off\ncores=10\nfps=90\nlogos=on\nloading=on\ngalaxy=on\nslow_key=100\nslow=50\ngpu=off\nlog=off\n", "what is written")
 let second = model()
 check(second.value(of: option("cores")) == .number(10) && second.hidesLauncher && !second.hasDefaults, "the choices come back")
 second.restoreDefaults()
