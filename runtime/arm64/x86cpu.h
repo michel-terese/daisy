@@ -44,7 +44,15 @@ static inline uint64_t f32_to_f16(xmm_t v, uint32_t rc) {
                      : "=&r"(old), "=&r"(set), "=&w"(h) : "w"(s), "r"(rm));
     return vget_lane_u64(vreinterpret_u64_f16(h), 0);
 }
+/* MXCSR's flush to zero (bit 15), with which programs set "denormals are zero" (bit 6), is FPCR.FZ: it does both, for
+   operands and results. A program can depend on it: UNCHARTED spaces its particles by a step it compares with 0, and one
+   of 1e-40 kept as it is had it go round 16 million times. Bit 6 alone has no counterpart every Mac has, and is left out.
+   Whatever changes c->mxcsr calls this; FPCR belongs to the thread, as MXCSR does. */
+static inline uint64_t x86_fpcr(void) { uint64_t v; __asm__ volatile("mrs %0, fpcr" : "=r"(v)); return v; }
+static inline void x86_fpcr_set(uint64_t w) { if (w != x86_fpcr()) __asm__ volatile("msr fpcr, %0" : : "r"(w) : "memory"); }
+static inline void x86_fz(uint32_t mxcsr) { x86_fpcr_set((x86_fpcr() & ~(1ull << 24)) | (uint64_t)(mxcsr >> 15 & 1) << 24); }
 #else   /* the Linux route also compiles lifted code for x86_64 (docs/LINUX.md), where F16C itself may be missing */
+static inline void x86_fz(uint32_t mxcsr) { (void)mxcsr; }
 static inline uint32_t f16_to_f32_1(uint32_t h) {
     uint32_t s = (h & 0x8000) << 16, e = h >> 10 & 31, m = h & 0x3ff;
     if (e == 31) return s | 0x7f800000 | m << 13 | (m ? 0x400000 : 0);

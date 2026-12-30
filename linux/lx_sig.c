@@ -260,7 +260,7 @@ static void fxsave(const cpu_t *c, uint8_t *x) {
 static void fxrstor(cpu_t *c, const uint8_t *x) {
     c->fcw = r16(x); uint16_t sw = r16(x + 2); c->top = (sw >> 11) & 7; c->fsw = sw & ~0x3800u;
     for (int k = 0; k < 8; k++) c->ftag[k] = !((x[4] >> k) & 1);
-    c->mxcsr = r32(x + 24);
+    x86_fz(c->mxcsr = r32(x + 24));
     for (int i = 0; i < 8; i++) c->st[(c->top + i) & 7] = get80(x + 32 + 16 * i);
     memcpy(c->x, x + 160, 256);
 }

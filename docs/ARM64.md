@@ -182,6 +182,11 @@ render target).
 `tests/w64/fibers.py <work>` makes a fiber on one thread and runs it on two others: `gs:` belongs to the thread, so
 `a64_fiber_switch` keeps it when it swaps the register files.
 
+MXCSR's flush to zero (bit 15, which programs set with "denormals are zero", bit 6) becomes FPCR.FZ (`x86_fz`), wherever
+`c->mxcsr` changes: `ldmxcsr`, `fxrstor`, `xrstor`, a switch of fibers, an exception or `longjmp`, a signal's return. FZ acts
+on x87 instructions too, which on x86 keep their denormals. `tests/w64/flushzero.py <work>` checks it with one fiber that
+sets the bits and one that does not.
+
 `tests/w64/winsize.py <work>` places a window where it already is, from its own `WM_SIZE`: nothing changed, so no
 message is sent; `tests/w64/curthread.py <work>` asks about a thread by `GetCurrentThread`'s handle. Like `fibers.py`, they need no
 Windows compiler: clang assembles the code and the test writes the .exe.

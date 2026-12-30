@@ -312,7 +312,7 @@ C(_isnan, int, double x) { return isnan(x); }
 C(_fpclass, int, double x) { int s = signbit(x) != 0; switch (fpclassify(x)) { case FP_NAN: return 2; case FP_INFINITE: return s ? 4 : 0x200; case FP_ZERO: return s ? 0x20 : 0x40; case FP_SUBNORMAL: return s ? 0x10 : 0x80; default: return s ? 8 : 0x100; } }
 #if W64_LIFTED
 #define STMXCSR(m) ((m) = a64_cpu()->mxcsr)   /* the program's SSE status lives in its register file */
-#define LDMXCSR(m) (a64_cpu()->mxcsr = (m))
+#define LDMXCSR(m) (a64_cpu()->mxcsr = (m))   /* the exception flags only: FPCR (x86_fz) stays as it is */
 #elif defined(__aarch64__)   /* a .NET program on arm64: no SSE; the status a caller sets is kept per thread */
 static __thread uint32_t g_mxcsr = 0x1f80;
 #define STMXCSR(m) ((m) = g_mxcsr)

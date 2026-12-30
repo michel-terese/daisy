@@ -1216,7 +1216,7 @@ class Lifter:
     def xstate_sse(self, ea, save, mx=True):
         n = 16 if self.bits == 64 else 8
         out = []
-        if mx: out.append(f'ST32(M, {ea} + 24, c->mxcsr); ST32(M, {ea} + 28, 0xffbfu);' if save else f'c->mxcsr = LD32(M, {ea} + 24);')
+        if mx: out.append(f'ST32(M, {ea} + 24, c->mxcsr); ST32(M, {ea} + 28, 0xffbfu);' if save else f'x86_fz(c->mxcsr = LD32(M, {ea} + 24));')
         for k in range(n):
             loc = f'a64x{k}' if f'xmm{k}' in getattr(self, 'xloc', ()) else None
             if save: out.append(f'STX(M, {ea} + {160 + 16 * k}, &{loc or f"c->x[{k}]"});')
@@ -1252,7 +1252,7 @@ class Lifter:
         return [f'{{ {self.A} fxa = {a}; uint64_t rfbm = {self.xsave_mask()}, bv = LD64(M, fxa + 512);',
                 'if (rfbm & 1) { if (bv & 1) {'] + self.xstate_x87('fxa', False) + \
                ['} else { c->fcw = 0x37f; c->fsw = 0; c->top = 0; memset(c->ftag, 1, 8); } }',
-                'if (rfbm & 6) c->mxcsr = LD32(M, fxa + 24);', 'if (rfbm & 2) { if (bv & 2) {'] + \
+                'if (rfbm & 6) x86_fz(c->mxcsr = LD32(M, fxa + 24));', 'if (rfbm & 2) { if (bv & 2) {'] + \
                self.xstate_sse('fxa', False, mx=False) + ['} else {'] + init_sse + ['} }',
                 f'if (rfbm & 4) for (int k = 0; k < {n}; k++) {{ if (bv & 4) LDX(M, fxa + 576 + 16 * k, &c->yh[k]); else c->yh[k] = (xmm_t){{0}}; }} }}']
     i_xrstor64 = i_xrstor
@@ -1554,7 +1554,7 @@ class Lifter:
         pre, s = self.xsrc(o[1]); d = self.xr(o[0])
         return ['{'] + pre + [f'xmm_t d_ = {{0}}; for (int h = 0; h < 2; h++) {{ uint32_t t = 0; for (int k = 0; k < 8; k++) {{ int v = (int){d}.b[8 * h + k] - {s}.b[8 * h + k]; t += (uint32_t)(v < 0 ? -v : v); }} d_.q[h] = t; }} {d} = d_; }}']
 
-    def i_ldmxcsr(self, i, o): return [f'c->mxcsr = LD32(M, {self.ea(o[0])});']
+    def i_ldmxcsr(self, i, o): return [f'x86_fz(c->mxcsr = LD32(M, {self.ea(o[0])}));']
     def i_stmxcsr(self, i, o): return [f'ST32(M, {self.ea(o[0])}, c->mxcsr);']
     def i_movnti(self, i, o): return [self.wr(o[0], self.rd(o[1]))]
 

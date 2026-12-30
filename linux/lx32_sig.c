@@ -341,7 +341,7 @@ static void get_sc(const uint8_t *sc, cpu_t *c) {
         /* the x87/SSE state saved at delivery (this layer's own layout, lx32_deliver) */
         const cpu_t *s = G2H(fp);
         memcpy(c->st, s->st, sizeof c->st); c->top = s->top; c->fcw = s->fcw; c->fsw = s->fsw;
-        memcpy(c->ftag, s->ftag, sizeof c->ftag); c->mxcsr = s->mxcsr; memcpy(c->x, s->x, sizeof c->x);
+        memcpy(c->ftag, s->ftag, sizeof c->ftag); x86_fz(c->mxcsr = s->mxcsr); memcpy(c->x, s->x, sizeof c->x);
         memcpy(c->mm, s->mm, sizeof c->mm); memcpy(c->yh, s->yh, sizeof c->yh);
     }
 }

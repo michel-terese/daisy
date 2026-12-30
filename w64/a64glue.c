@@ -148,14 +148,14 @@ cpu_t *a64_cpu(void) {
 static void enter(cpu_t *c) { a64_go(A64_LOAD(c)); }   /* the registers are in cpu_t again when it returns (go_far) */
 /* one level: a call from here into the program (or to a function of ours by its address) */
 static uint64_t run(uint64_t fn, int n, const uint64_t *args, const uint8_t *marker) {
-    cpu_t *c = a64_cpu(); cpu_t save = *c;
+    cpu_t *c = a64_cpu(); cpu_t save = *c; uint64_t fpcr = x86_fpcr();   /* a sound thread of the Mac's has its own */
     uint64_t sp = a64_frame(c, fn, n, args, (uint64_t)(uintptr_t)marker); c->depth++;
     level lv; lv.up = t_lv; lv.entry_rsp = sp; t_lv = &lv;
     _setjmp(lv.jb);                              /* (no signal mask: a system call per callback) a resume (exception, longjmp) into this level comes back here */
     enter(t_cpu);
     t_lv = lv.up;
     uint64_t rax = t_cpu->r[0]; t_x0 = t_cpu->x[0];
-    *t_cpu = save;
+    *t_cpu = save; x86_fpcr_set(fpcr);
     return rax;
 }
 uint64_t a64_call64(uint64_t fn, int n, const uint64_t *args) { return run(fn, n, args, a64_end); }
@@ -164,7 +164,7 @@ uint64_t a64_call64(uint64_t fn, int n, const uint64_t *args) { return run(fn, n
 void *a64_level_mark(void) { return t_lv; }
 /* xmm0 as the last call into the program left it: a callback that returns floating point (tools/cef_bridge.c) */
 uint64_t a64_last_x0(void) { return t_x0.q[0]; }
-void a64_level_restore(void *mark, const cpu_t *save) { t_lv = mark; if (t_cpu && save) *t_cpu = *save; }
+void a64_level_restore(void *mark, const cpu_t *save) { t_lv = mark; if (t_cpu && save) { *t_cpu = *save; x86_fz(save->mxcsr); } }
 /* continue the program at the state in the register file, on whichever level holds that stack frame. Levels entered
    below the frame on its own stack are over. One entered on another stack is not, whatever its address: it is the one
    that switched to this fiber and runs it, and a fiber's stack can lie on either side of the thread's */
@@ -173,7 +173,7 @@ static __attribute__((noreturn)) void resume(cpu_t *c) {
     int known = sp > lo && sp <= hi;             /* else a stack the program switched to by itself: only the addresses are left to go by */
     while (l && sp >= l->entry_rsp && !(known && (l->entry_rsp <= lo || l->entry_rsp > hi))) l = l->up;
     if (!l) { fprintf(stderr, "w64: resume at %#llx: no call level holds stack %#llx\n", (unsigned long long)c->eip, (unsigned long long)sp); _exit(71); }
-    t_lv = l; _longjmp(l->jb, 1);
+    t_lv = l; x86_fz(c->mxcsr); _longjmp(l->jb, 1);
 }
 
 /* ---------------------------------------------------------------- the dispatcher */
@@ -361,6 +361,7 @@ void a64_fiber_switch(void **save, void *to) {
        fibers on one thread and runs them on others), and reads that thread's block and thread storage */
     greg_t teb = c->fsbase;
     memcpy(*save, c, sizeof *c); memcpy(c, to, sizeof *c); c->fsbase = teb;
+    x86_fz(c->mxcsr);                            /* each fiber has its own, and FPCR is the thread's */
 }
 
 /* ---------------------------------------------------------------- calls into the program from native code */
